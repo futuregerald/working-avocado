@@ -284,6 +284,103 @@ App_Settings :: struct {
 	op_secret_ref:        string,
 	backup_dir:           string,
 	last_backup_at:       string,
+	voice_stt_mode:       Voice_STT_Mode,
+	voice_model_preset:   Voice_Model_Preset,
+	voice_cloud_opt_in:   bool,
+	voice_cloud_provider: string,
+	voice_whisper_bin:    string,
+}
+
+Schedule_Cadence :: enum u8 {
+	Daily,
+	Weekdays,
+	Weekly,
+	Interval_Hours,
+}
+
+Voice_STT_Mode :: enum u8 {
+	Local,
+	Cloud,
+}
+
+Voice_Model_Preset :: enum u8 {
+	Tiny_En,
+	Base_En,
+}
+
+Hunt_Schedule :: struct {
+	id:                  i64,
+	profile_id:          i64,
+	name:                string,
+	cadence:             Schedule_Cadence,
+	interval_hours:      int,
+	weekday:             int,
+	run_hour:            int,
+	run_minute:          int,
+	timezone_offset_min: int,
+	include_stale_audit: bool,
+	custom_queries:      string,
+	enabled:             bool,
+	last_run_at:         i64,
+	next_run_at:         i64,
+	last_status:         string,
+	last_summary:        string,
+	created_at:          string,
+	updated_at:          string,
+}
+
+Schedule_Run :: struct {
+	id:              i64,
+	profile_id:      i64,
+	schedule_id:     i64,
+	started_at:      i64,
+	finished_at:     i64,
+	status:          string,
+	sources_checked: int,
+	new_roles:       int,
+	new_sources:     int,
+	stale_flagged:   int,
+	summary:         string,
+	err_msg:         string,
+}
+
+AI_Action_Log :: struct {
+	id:          i64,
+	profile_id:  i64,
+	tool_name:   string,
+	target_kind: string,
+	target_id:   i64,
+	summary:     string,
+	status:      string,
+	origin:      string,
+	created_at:  string,
+}
+
+Role_Field_Patch :: struct {
+	has_company:      bool,
+	company:          string,
+	has_title:        bool,
+	title:            string,
+	has_comp:         bool,
+	comp_display:     string,
+	has_pay_max_k:    bool,
+	pay_max_k:        int,
+	has_location:     bool,
+	location:         string,
+	has_work_mode:    bool,
+	work_mode:        Work_Mode,
+	has_apply_url:    bool,
+	apply_url:        string,
+	has_stage:        bool,
+	stage:            Stage,
+	has_stage_note:   bool,
+	stage_note:       string,
+	has_org_note:     bool,
+	org_note:         string,
+	has_why_fits:     bool,
+	why_fits:         string,
+	has_stretch_note: bool,
+	stretch_note:     string,
 }
 
 Stale_Audit_Update :: struct {
@@ -356,6 +453,11 @@ default_settings :: proc(allocator := context.allocator) -> App_Settings {
 		op_secret_ref        = "",
 		backup_dir           = "",
 		last_backup_at       = "",
+		voice_stt_mode       = .Local,
+		voice_model_preset   = .Tiny_En,
+		voice_cloud_opt_in   = false,
+		voice_cloud_provider = strings.clone("openai", allocator),
+		voice_whisper_bin    = "",
 	}
 }
 
@@ -655,6 +757,79 @@ destroy_settings :: proc(s: ^App_Settings, alloc := context.allocator) {
 	free_str(&s.op_secret_ref, alloc)
 	free_str(&s.backup_dir, alloc)
 	free_str(&s.last_backup_at, alloc)
+	free_str(&s.voice_cloud_provider, alloc)
+	free_str(&s.voice_whisper_bin, alloc)
+}
+
+schedule_cadence_label :: proc(c: Schedule_Cadence) -> string {
+	switch c {
+	case .Daily:          return "daily"
+	case .Weekdays:       return "weekdays"
+	case .Weekly:         return "weekly"
+	case .Interval_Hours: return "interval_hours"
+	}
+	return "daily"
+}
+
+schedule_cadence_from_label :: proc(label: string) -> (Schedule_Cadence, bool) {
+	t := strings.to_lower(strings.trim_space(label), context.temp_allocator)
+	switch t {
+	case "daily":                          return .Daily, true
+	case "weekdays", "weekday":            return .Weekdays, true
+	case "weekly":                         return .Weekly, true
+	case "interval_hours", "interval":     return .Interval_Hours, true
+	}
+	return .Daily, false
+}
+
+voice_stt_mode_label :: proc(m: Voice_STT_Mode) -> string {
+	return "cloud" if m == .Cloud else "local"
+}
+
+voice_stt_mode_from_label :: proc(label: string) -> Voice_STT_Mode {
+	if strings.to_lower(strings.trim_space(label), context.temp_allocator) == "cloud" {
+		return .Cloud
+	}
+	return .Local
+}
+
+voice_model_preset_label :: proc(p: Voice_Model_Preset) -> string {
+	return "base.en" if p == .Base_En else "tiny.en"
+}
+
+voice_model_preset_from_label :: proc(label: string) -> Voice_Model_Preset {
+	t := strings.to_lower(strings.trim_space(label), context.temp_allocator)
+	if t == "base.en" || t == "base" {
+		return .Base_En
+	}
+	return .Tiny_En
+}
+
+destroy_hunt_schedule :: proc(sc: ^Hunt_Schedule, alloc := context.allocator) {
+	if sc == nil { return }
+	free_str(&sc.name, alloc)
+	free_str(&sc.custom_queries, alloc)
+	free_str(&sc.last_status, alloc)
+	free_str(&sc.last_summary, alloc)
+	free_str(&sc.created_at, alloc)
+	free_str(&sc.updated_at, alloc)
+}
+
+destroy_schedule_run :: proc(sr: ^Schedule_Run, alloc := context.allocator) {
+	if sr == nil { return }
+	free_str(&sr.status, alloc)
+	free_str(&sr.summary, alloc)
+	free_str(&sr.err_msg, alloc)
+}
+
+destroy_ai_action_log :: proc(entry: ^AI_Action_Log, alloc := context.allocator) {
+	if entry == nil { return }
+	free_str(&entry.tool_name, alloc)
+	free_str(&entry.target_kind, alloc)
+	free_str(&entry.summary, alloc)
+	free_str(&entry.status, alloc)
+	free_str(&entry.origin, alloc)
+	free_str(&entry.created_at, alloc)
 }
 
 destroy_csv_role_import :: proc(c: ^CSV_Role_Import, alloc := context.allocator) {

@@ -1112,3 +1112,108 @@ archive_stale_roles :: proc(s: ^Store, profile_id: i64) -> (int, db.Error) {
 	}
 	return int(res.rows_affected), {}
 }
+
+@(private="file")
+Update_Role_Fields_Ctx :: struct {
+	profile_id: i64,
+	role_id:    i64,
+	patch:      model.Role_Field_Patch,
+	omit_notes: bool,
+}
+
+update_role_fields :: proc(
+	s: ^Store,
+	profile_id: i64,
+	role_id: i64,
+	patch: model.Role_Field_Patch,
+) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	if patch.has_company && len(strings.trim_space(patch.company)) == 0 {
+		return db.make_error(.Invalid_Arg, "company cannot be empty")
+	}
+	if patch.has_title && len(strings.trim_space(patch.title)) == 0 {
+		return db.make_error(.Invalid_Arg, "title cannot be empty")
+	}
+	if patch.has_pay_max_k && patch.pay_max_k < 0 {
+		return db.make_error(.Invalid_Arg, "pay_max_k cannot be negative")
+	}
+
+	ctx := Update_Role_Fields_Ctx{
+		profile_id = profile_id,
+		role_id    = role_id,
+		patch      = patch,
+		omit_notes = is_encrypted(s),
+	}
+	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Update_Role_Fields_Ctx)u
+		sb: strings.Builder
+		strings.builder_init_len_cap(&sb, 0, 256, context.temp_allocator)
+		args := make([dynamic]db.Value, 0, 14, context.temp_allocator)
+		strings.write_string(&sb, "UPDATE roles SET updated_at = datetime('now')")
+
+		if p.patch.has_company {
+			strings.write_string(&sb, ", company = ?")
+			append(&args, db.arg(strings.trim_space(p.patch.company)))
+		}
+		if p.patch.has_title {
+			strings.write_string(&sb, ", title = ?")
+			append(&args, db.arg(strings.trim_space(p.patch.title)))
+		}
+		if p.patch.has_comp {
+			strings.write_string(&sb, ", comp_display = ?")
+			append(&args, db.arg(strings.trim_space(p.patch.comp_display)))
+		}
+		if p.patch.has_pay_max_k {
+			strings.write_string(&sb, ", pay_max_k = ?")
+			append(&args, db.arg(p.patch.pay_max_k))
+		}
+		if p.patch.has_location {
+			strings.write_string(&sb, ", location = ?")
+			append(&args, db.arg(strings.trim_space(p.patch.location)))
+		}
+		if p.patch.has_work_mode {
+			strings.write_string(&sb, ", work_mode = ?")
+			append(&args, db.arg(model.work_mode_label(p.patch.work_mode)))
+		}
+		if p.patch.has_apply_url {
+			canon := model.canonicalize_job_url(p.patch.apply_url, context.temp_allocator)
+			strings.write_string(&sb, ", apply_url = ?")
+			append(&args, db.arg(canon))
+		}
+		if p.patch.has_stage {
+			strings.write_string(&sb, ", stage = ?")
+			append(&args, db.arg(model.stage_label(p.patch.stage)))
+		}
+		if p.patch.has_stage_note {
+			strings.write_string(&sb, ", stage_note = ?")
+			append(&args, db.arg(strings.trim_space(p.patch.stage_note)))
+		}
+		if p.patch.has_org_note {
+			strings.write_string(&sb, ", org_note = ?")
+			append(&args, db.arg(strings.trim_space(p.patch.org_note)))
+		}
+		if p.patch.has_why_fits {
+			strings.write_string(&sb, ", why_fits = ?")
+			append(&args, db.arg(strings.trim_space(p.patch.why_fits)))
+		}
+		if p.patch.has_stretch_note {
+			strings.write_string(&sb, ", stretch_note = ?")
+			append(&args, db.arg(strings.trim_space(p.patch.stretch_note)))
+		}
+
+		strings.write_string(&sb, " WHERE id = ? AND profile_id = ?")
+		append(&args, db.arg(p.role_id))
+		append(&args, db.arg(p.profile_id))
+
+		res, uerr := db.exec_slice(c, strings.to_string(sb), args[:])
+		if !db.error_ok(uerr) {
+			return uerr
+		}
+		if res.rows_affected == 0 {
+			return db.make_error(.Not_Found, "role not found in profile")
+		}
+		return sync_role_fts_locked(c, p.role_id, p.omit_notes)
+	})
+}
