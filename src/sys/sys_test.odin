@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "jatelo:platform"
 
 @(test)
 test_validate_external_url :: proc(t: ^testing.T) {
@@ -59,19 +60,19 @@ test_reveal_path_validation_and_bundle_detection :: proc(t: ^testing.T) {
 		testing.expect(t, os.write_entire_file(file_path, transmute([]u8)string("pdf")) == nil)
 		testing.expect(t, os.symlink(file_path, link_path) == nil)
 
-		tgt, is_dir, ok := validate_reveal_target_posix(file_path)
+		tgt, is_dir, ok := platform.validate_reveal_target_posix(file_path)
 		testing.expect(t, ok && !is_dir && tgt == file_path)
 
-		_, _, ok_sym := validate_reveal_target_posix(link_path)
+		_, _, ok_sym := platform.validate_reveal_target_posix(link_path)
 		testing.expect(t, !ok_sym)
 
-		_, _, ok_dash := validate_reveal_target_posix("-a /Applications/Calculator.app")
+		_, _, ok_dash := platform.validate_reveal_target_posix("-a /Applications/Calculator.app")
 		testing.expect(t, !ok_dash)
 
-		_, _, ok_ctrl := validate_reveal_target_posix("/tmp/bad\npath")
+		_, _, ok_ctrl := platform.validate_reveal_target_posix("/tmp/bad\npath")
 		testing.expect(t, !ok_ctrl)
 
-		_, _, ok_dotdot := validate_reveal_target_posix("/tmp/../etc/passwd")
+		_, _, ok_dotdot := platform.validate_reveal_target_posix("/tmp/../etc/passwd")
 		testing.expect(t, !ok_dotdot)
 	}
 }
