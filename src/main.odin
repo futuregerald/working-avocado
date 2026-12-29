@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import jatelo "jatelo:."
 import cav "jatelo:cavendish"
 import "jatelo:db"
@@ -13,6 +14,7 @@ import "jatelo:platform"
 import "jatelo:ui"
 import "./ai"
 import "./hunt"
+import "./model"
 import "./sec"
 import store "./store"
 import "./sys"
@@ -58,6 +60,18 @@ g_open_prep_on_start: bool
 g_open_trends_on_start: bool
 
 @(private="file")
+g_run_scheduled: bool
+
+@(private="file")
+g_schedule_force: bool
+
+@(private="file")
+g_schedule_id_filter: i64
+
+@(private="file")
+g_profile_filter: string
+
+@(private="file")
 g_dark_override: Maybe(bool)
 
 @(private="file")
@@ -94,8 +108,21 @@ parse_cli_args :: proc() {
 			g_open_browser_on_start = true
 		} else if arg == "--open-prep" {
 			g_open_prep_on_start = true
-		} else if arg == "--open-trends" {
+		} else if arg == "--open-trends" || arg == "--open-schedules" {
 			g_open_trends_on_start = true
+		} else if arg == "--run-scheduled" {
+			g_run_scheduled = true
+		} else if arg == "--force" {
+			g_schedule_force = true
+		} else if strings.has_prefix(arg, "--schedule-id=") {
+			if v, ok := strconv.parse_i64(arg[14:]); ok && v > 0 {
+				g_schedule_id_filter = v
+			}
+		} else if strings.has_prefix(arg, "--profile=") {
+			if len(g_profile_filter) > 0 {
+				delete(g_profile_filter)
+			}
+			g_profile_filter = strings.clone(strings.trim_space(arg[10:]))
 		} else if strings.has_prefix(arg, "--db=") {
 			if len(g_db_path) > 0 {
 				delete(g_db_path)
@@ -107,7 +134,7 @@ parse_cli_args :: proc() {
 				delete(g_db_path)
 			}
 			g_db_path = strings.clone(os.args[i])
-		} else if strings.has_prefix(arg, "--profile") {
+		} else if arg == "--profile" || strings.has_prefix(arg, "--profile-budget-ms=") {
 			continue
 		}
 	}
@@ -172,6 +199,216 @@ app_destroy :: proc() {
 		delete(g_db_path)
 		g_db_path = ""
 	}
+	if len(g_profile_filter) > 0 {
+		delete(g_profile_filter)
+		g_profile_filter = ""
+	}
+}
+
+run_scheduled_cli :: proc(
+	s: ^store.Store,
+	profile_filter: string,
+	schedule_id_filter: i64,
+	force_run: bool,
+	transport: jnet.Transport = {},
+	now_unix: i64 = 0,
+	dns_resolver: ai.DNS_Resolver_Proc = nil,
+	dns_user: rawptr = nil,
+) -> (executed: int, total_new_roles: int, total_stale: int, ok: bool) {
+	if s == nil {
+		return 0, 0, 0, false
+	}
+	eff_now := now_unix if now_unix > 0 else time.to_unix_seconds(time.now())
+	eff_transport := transport
+	if eff_transport.send == nil {
+		eff_transport = jnet.default_transport()
+	}
+
+	profiles, perr := store.list_profiles(s, context.allocator)
+	if !db.error_ok(perr) {
+		return 0, 0, 0, false
+	}
+	defer {
+		for i in 0 ..< len(profiles) {
+			model.destroy_profile(&profiles[i])
+		}
+		delete(profiles)
+	}
+
+	trimmed_filter := strings.trim_space(profile_filter)
+	all_ok := true
+
+	for prof in profiles {
+		if len(trimmed_filter) > 0 {
+			id_str := fmt.tprintf("%d", prof.id)
+			if prof.slug != trimmed_filter && id_str != trimmed_filter {
+				continue
+			}
+		}
+
+		scheds, serr := store.list_schedules(s, prof.id, context.allocator)
+		if !db.error_ok(serr) {
+			all_ok = false
+			continue
+		}
+		defer {
+			for i in 0 ..< len(scheds) {
+				model.destroy_hunt_schedule(&scheds[i])
+			}
+			delete(scheds)
+		}
+
+		sources, src_err := store.list_job_sources(s, prof.id, true, context.allocator)
+		if !db.error_ok(src_err) {
+			all_ok = false
+			continue
+		}
+		defer {
+			for i in 0 ..< len(sources) {
+				model.destroy_job_source(&sources[i])
+			}
+			delete(sources)
+		}
+
+		taste, _, terr := store.get_profile_taste(s, prof.id, context.allocator)
+		if !db.error_ok(terr) {
+			all_ok = false
+			continue
+		}
+		defer model.destroy_profile_taste(&taste)
+
+		res, has_res, rerr := store.get_primary_resume(s, prof.id, context.allocator)
+		if !db.error_ok(rerr) {
+			all_ok = false
+			continue
+		}
+		defer if has_res {
+			model.destroy_resume_record(&res)
+		}
+		resume_txt := res.body_text if has_res else ""
+
+		for sched in scheds {
+			if !sched.enabled {
+				continue
+			}
+			if schedule_id_filter > 0 && sched.id != schedule_id_filter {
+				continue
+			}
+			if !force_run && !hunt.is_schedule_due(sched, eff_now) {
+				continue
+			}
+
+			existing_roles, rl_err := store.list_roles(s, prof.id, context.allocator, true)
+			if !db.error_ok(rl_err) {
+				all_ok = false
+				continue
+			}
+			existing_urls := make([dynamic]string, 0, len(existing_roles), context.temp_allocator)
+			existing_keys := make([dynamic]string, 0, len(existing_roles), context.temp_allocator)
+			for er in existing_roles {
+				if len(er.apply_url) > 0 {
+					append(&existing_urls, er.apply_url)
+				}
+				append(&existing_keys, fmt.tprintf("%s|%s", er.company, er.title))
+			}
+
+			queries := hunt.parse_custom_queries(sched.custom_queries, context.temp_allocator)
+			opts := hunt.Fetch_Options{
+				transport         = eff_transport,
+				dns_resolver      = dns_resolver,
+				dns_resolver_user = dns_user,
+			}
+
+			started_at := eff_now
+			batch := hunt.run_hunt_sync(
+				prof.id,
+				prof.subtitle,
+				resume_txt,
+				taste,
+				sources,
+				queries,
+				existing_urls[:],
+				existing_keys[:],
+				opts,
+				sched.id,
+				context.allocator,
+			)
+			for i in 0 ..< len(existing_roles) {
+				model.destroy_role(&existing_roles[i])
+			}
+			delete(existing_roles)
+
+			src_updates := make([]store.Source_Status_Update, len(batch.source_outcomes), context.temp_allocator)
+			for oc, idx in batch.source_outcomes {
+				src_updates[idx] = store.Source_Status_Update{
+					source_id  = oc.source_id,
+					last_error = oc.err_msg,
+				}
+			}
+
+			new_roles, new_sources, aerr := store.apply_hunt_batch(s, prof.id, src_updates, batch.discovered_sources, batch.roles)
+			checked_cnt := batch.checked_count
+			batch_err := strings.clone(batch.err_msg, context.temp_allocator) if len(batch.err_msg) > 0 else ""
+			hunt.destroy_hunt_batch_result(&batch)
+
+			stale_flagged := 0
+			if db.error_ok(aerr) && sched.include_stale_audit {
+				audit_roles, ar_err := store.list_roles(s, prof.id, context.allocator, false)
+				if db.error_ok(ar_err) {
+					updates := hunt.audit_stale_links(audit_roles, opts, nil, context.allocator)
+					for u in updates {
+						if u.is_stale {
+							stale_flagged += 1
+						}
+					}
+					_ = store.update_roles_stale_status(s, prof.id, updates)
+					for i in 0 ..< len(updates) {
+						if len(updates[i].stale_reason) > 0 {
+							delete(updates[i].stale_reason)
+						}
+					}
+					delete(updates)
+					for i in 0 ..< len(audit_roles) {
+						model.destroy_role(&audit_roles[i])
+					}
+					delete(audit_roles)
+				}
+			}
+
+			finished_at := eff_now
+			status_str := "ok"
+			err_str := batch_err
+			if !db.error_ok(aerr) {
+				status_str = "error"
+				ae := aerr
+				err_str = db.error_msg(&ae)
+				all_ok = false
+			}
+			summary := fmt.tprintf("Checked %d sources, %d new roles, %d stale flagged", checked_cnt, new_roles, stale_flagged)
+			next_ts := hunt.compute_next_run_unix(sched, finished_at)
+			_, rec_err := store.record_schedule_run(s, prof.id, model.Schedule_Run{
+				schedule_id     = sched.id,
+				started_at      = started_at,
+				finished_at     = finished_at,
+				status          = status_str,
+				sources_checked = checked_cnt,
+				new_roles       = new_roles,
+				new_sources     = new_sources,
+				stale_flagged   = stale_flagged,
+				summary         = summary,
+				err_msg         = err_str,
+			}, next_ts)
+			if !db.error_ok(rec_err) {
+				all_ok = false
+			}
+
+			executed += 1
+			total_new_roles += new_roles
+			total_stale += stale_flagged
+		}
+	}
+
+	return executed, total_new_roles, total_stale, all_ok
 }
 
 @(private="file")
@@ -272,6 +509,33 @@ main :: proc() {
 		if db.error_ok(perr) && len(existing) == 0 {
 			_ = store.seed_demo_profiles(g_store)
 		}
+	}
+
+	if g_run_scheduled {
+		exec_cnt, new_cnt, stale_cnt, ok := run_scheduled_cli(
+			g_store,
+			g_profile_filter,
+			g_schedule_id_filter,
+			g_schedule_force,
+			jnet.default_transport(),
+		)
+		fmt.printf("scheduled_hunts executed=%d new_roles=%d stale_flagged=%d\n", exec_cnt, new_cnt, stale_cnt)
+		store.close_store(g_store)
+		g_store = nil
+		sec.cipher_destroy(&g_cipher)
+		if g_use_demo_secrets {
+			sec.mock_secret_store_destroy(&g_demo_secrets)
+			g_use_demo_secrets = false
+		}
+		if len(g_db_path) > 0 {
+			delete(g_db_path)
+			g_db_path = ""
+		}
+		if len(g_profile_filter) > 0 {
+			delete(g_profile_filter)
+			g_profile_filter = ""
+		}
+		os.exit(0 if ok else 1)
 	}
 
 	headless_or_smoke := os.get_env("JATELO_HEADLESS", context.temp_allocator) == "1" ||
