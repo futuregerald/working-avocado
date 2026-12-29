@@ -23,6 +23,7 @@ Message_Role :: enum u8 {
 Prompt_Mode :: enum u8 {
 	Ask_Avocado,
 	Cover_Letter,
+	Interview_Prep,
 }
 
 DEFAULT_MAX_TOOL_ROUNDS :: 4

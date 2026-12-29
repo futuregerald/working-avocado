@@ -89,4 +89,9 @@ test_discovery_tool_executor_all_five_tools_and_ssrf_block :: proc(t: ^testing.T
 	r_unk := exec.execute(exec.user, ai.Tool_Call{id = "7", name = "unknown_tool", arguments_json = `{}`}, &cancel, context.allocator)
 	defer ai.destroy_tool_result(&r_unk)
 	testing.expect(t, r_unk.is_error)
+
+	r_prep := exec.execute(exec.user, ai.Tool_Call{id = "8", name = "research_interview_questions", arguments_json = `{"company":"Acme Cloud","title":"Director of Platform","focus":"architecture"}`}, &cancel, context.allocator)
+	defer ai.destroy_tool_result(&r_prep)
+	testing.expect(t, !r_prep.is_error)
+	testing.expect(t, strings.contains(r_prep.content, "Acme Cloud"))
 }

@@ -126,7 +126,7 @@ wrap_untrusted_web_data :: proc(raw: string, source_tag: string, allocator := co
 }
 
 discovery_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
-	defs := make([]Tool_Def, 5, allocator)
+	defs := make([]Tool_Def, 6, allocator)
 	defs[0] = Tool_Def{
 		name              = "search_ats_board",
 		description       = "Fetch open job postings from an Ashby, Greenhouse, or Lever company board.",
@@ -151,6 +151,11 @@ discovery_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
 		name              = "get_taste_profile",
 		description       = "Return the active workspace candidate's target titles, compensation floor, work mode, and learned taste summary.",
 		input_schema_json = `{"type":"object","properties":{}}`,
+	}
+	defs[5] = Tool_Def{
+		name              = "research_interview_questions",
+		description       = "Research public interview discussion signals and synthesize likely role-specific interview questions for a company and role.",
+		input_schema_json = `{"type":"object","properties":{"company":{"type":"string"},"title":{"type":"string"},"focus":{"type":"string"}},"required":["company","title"]}`,
 	}
 	return defs
 }

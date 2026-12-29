@@ -257,6 +257,48 @@ execute_discovery_tool :: proc(
 			content      = strings.to_string(sb),
 			is_error     = false,
 		}
+
+	case "research_interview_questions":
+		company, cok := extract_json_string_arg(call.arguments_json, "company", context.temp_allocator)
+		title, tok := extract_json_string_arg(call.arguments_json, "title", context.temp_allocator)
+		focus, _ := extract_json_string_arg(call.arguments_json, "focus", context.temp_allocator)
+		if !cok || len(strings.trim_space(company)) == 0 || !tok || len(strings.trim_space(title)) == 0 {
+			return ai.Tool_Result{
+				tool_call_id = strings.clone(call.id, allocator),
+				content      = strings.clone("Missing required company or title parameter", allocator),
+				is_error     = true,
+			}
+		}
+		synth := generate_study_prep(0, model.Role{company = company, title = title, full_jd_requirements = focus}, "", nil, opts, context.temp_allocator)
+		sb: strings.Builder
+		strings.builder_init_len_cap(&sb, 0, 1024, allocator)
+		fmt.sbprintf(&sb, "Interview prep signals for %s (%s)", strings.trim_space(company), strings.trim_space(title))
+		if len(strings.trim_space(focus)) > 0 {
+			fmt.sbprintf(&sb, " [focus: %s]", strings.trim_space(focus))
+		}
+		strings.write_string(&sb, ":\n")
+		if synth.used_offline_fallback {
+			strings.write_string(&sb, "- Offline synthesis active; grounded in role focus and leadership themes.\n")
+		} else {
+			fmt.sbprintf(&sb, "- Incorporated %d public discussion signal(s).\n", synth.online_signals_count)
+		}
+		strings.write_string(&sb, "\nSuggested questions:\n")
+		shown := 0
+		for item in synth.items {
+			if item.kind != .Question {
+				continue
+			}
+			fmt.sbprintf(&sb, "- [%s] %s (%s)\n", item.source, item.prompt, item.hint)
+			shown += 1
+			if shown >= 5 {
+				break
+			}
+		}
+		return ai.Tool_Result{
+			tool_call_id = strings.clone(call.id, allocator),
+			content      = strings.to_string(sb),
+			is_error     = false,
+		}
 	}
 
 	return ai.Tool_Result{

@@ -195,7 +195,7 @@ test_context_builder_opt_in_and_injection_neutralization :: proc(t: ^testing.T) 
 		vault_items = vault[:],
 	}
 
-	for mode in ([2]Prompt_Mode{.Ask_Avocado, .Cover_Letter}) {
+	for mode in ([3]Prompt_Mode{.Ask_Avocado, .Cover_Letter, .Interview_Prep}) {
 		built := build_role_prompt_context(ctx, mode, context.allocator)
 		defer delete(built.system_prompt)
 
