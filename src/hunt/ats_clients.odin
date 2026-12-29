@@ -368,7 +368,7 @@ parse_lever_json :: proc(
 			work_mode                = wm,
 			comp_display             = strings.clone(jd.comp_display, allocator),
 			pay_max_k                = jd.pay_max_k,
-			apply_url                = canonicalize_job_url(job_url, allocator),
+			apply_url                = sanitize_discovered_https_url(job_url, allocator),
 			source_label             = strings.clone("Lever", allocator),
 			age_label                = strings.clone("Today", allocator),
 			full_jd_mandate          = strings.clone(jd.mandate, allocator),

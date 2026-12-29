@@ -237,25 +237,42 @@ validate_webview_url :: proc(raw_url: string) -> bool {
 	}
 
 	host := authority
-	if authority[0] == '[' {
+	is_bracketed := authority[0] == '['
+	if is_bracketed {
 		close_idx := strings.index_byte(authority, ']')
 		if close_idx <= 1 {
 			return false
 		}
 		host = authority[1:close_idx]
 		tail := authority[close_idx + 1:]
-		if len(tail) > 0 && tail[0] != ':' {
-			return false
-		}
-	} else if colon := strings.index_byte(authority, ':'); colon >= 0 {
-		host = authority[:colon]
-		port_part := authority[colon + 1:]
-		if len(port_part) == 0 || len(port_part) > 5 {
-			return false
-		}
-		for i in 0 ..< len(port_part) {
-			if port_part[i] < '0' || port_part[i] > '9' {
+		if len(tail) > 0 {
+			if tail[0] != ':' {
 				return false
+			}
+			port_part := tail[1:]
+			if len(port_part) == 0 || len(port_part) > 5 {
+				return false
+			}
+			for i in 0 ..< len(port_part) {
+				if port_part[i] < '0' || port_part[i] > '9' {
+					return false
+				}
+			}
+		}
+	} else {
+		if strings.index_byte(authority, '[') >= 0 || strings.index_byte(authority, ']') >= 0 {
+			return false
+		}
+		if colon := strings.index_byte(authority, ':'); colon >= 0 {
+			host = authority[:colon]
+			port_part := authority[colon + 1:]
+			if len(port_part) == 0 || len(port_part) > 5 {
+				return false
+			}
+			for i in 0 ..< len(port_part) {
+				if port_part[i] < '0' || port_part[i] > '9' {
+					return false
+				}
 			}
 		}
 	}
@@ -269,7 +286,7 @@ validate_webview_url :: proc(raw_url: string) -> bool {
 		wv_has_suffix_ci(host, ".internal") {
 		return false
 	}
-	if wv_looks_non_canon_ip4(host) {
+	if !is_bracketed && wv_looks_non_canon_ip4(host) {
 		return false
 	}
 	host_buf: [256]u8
@@ -277,7 +294,18 @@ validate_webview_url :: proc(raw_url: string) -> bool {
 		host_buf[i] = wv_ascii_lower(host[i])
 	}
 	host_lower := string(host_buf[:len(host)])
-	if addr := net.parse_address(host_lower); addr != nil {
+	addr := net.parse_address(host_lower)
+	if is_bracketed {
+		if addr == nil {
+			return false
+		}
+		if _, is_v6 := addr.(net.IP6_Address); !is_v6 {
+			return false
+		}
+		if wv_is_blocked_ip(addr) {
+			return false
+		}
+	} else if addr != nil {
 		if wv_is_blocked_ip(addr) {
 			return false
 		}

@@ -219,6 +219,10 @@ test_ats_and_hn_clients_parse_fixtures :: proc(t: ^testing.T) {
 	testing.expect_value(t, lv_roles[0].work_mode, model.Work_Mode.Hybrid)
 	testing.expect_value(t, lv_roles[0].pay_max_k, 275)
 
+	lv_bad, lv_bad_ok := parse_lever_json(`[{"text":"Bad URL Role","hostedUrl":"http://evil.example.com/job"}]`, "Evil", context.temp_allocator)
+	testing.expect(t, lv_bad_ok && len(lv_bad) == 1)
+	testing.expect_value(t, lv_bad[0].apply_url, "")
+
 	hn_roles, hn_srcs, h_err, h_ok := fetch_hn_algolia("remote director & platform", opts)
 	defer destroy_discovered_roles(hn_roles)
 	defer free_sources(hn_srcs)
