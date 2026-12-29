@@ -170,6 +170,29 @@ test_model_download_allowlist_and_sha256_verification :: proc(t: ^testing.T) {
 	defer if len(good_err) > 0 { delete(good_err) }
 	testing.expect(t, good_ok)
 	testing.expect(t, os.exists(fpath))
+
+	_, cap_ok, cap_err := download_stt_model(TINY_EN_MODEL_URL, good_sha, dir, TINY_EN_MODEL_FILENAME, jnet.mock_transport_as_transport(&mt), nil, nil, nil, voice_test_dns, nil, context.allocator, max_bytes = 8)
+	defer if len(cap_err) > 0 { delete(cap_err) }
+	testing.expect(t, !cap_ok)
+
+	mt_ssrf: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt_ssrf)
+	defer jnet.mock_transport_destroy(&mt_ssrf)
+	jnet.mock_on(&mt_ssrf, .Get, TINY_EN_MODEL_URL, 302, "", headers = []jnet.Header{{name = "Location", value = "https://127.0.0.1/evil.bin"}})
+	_, ssrf_ok, ssrf_err := download_stt_model(TINY_EN_MODEL_URL, good_sha, dir, TINY_EN_MODEL_FILENAME, jnet.mock_transport_as_transport(&mt_ssrf), nil, nil, nil, voice_test_dns, nil, context.allocator)
+	defer if len(ssrf_err) > 0 { delete(ssrf_err) }
+	testing.expect(t, !ssrf_ok)
+
+	mt_hops: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt_hops)
+	defer jnet.mock_transport_destroy(&mt_hops)
+	jnet.mock_on(&mt_hops, .Get, TINY_EN_MODEL_URL, 302, "", headers = []jnet.Header{{name = "Location", value = "https://cdn.example.com/h1"}})
+	jnet.mock_on(&mt_hops, .Get, "https://cdn.example.com/h1", 302, "", headers = []jnet.Header{{name = "Location", value = "https://cdn.example.com/h2"}})
+	jnet.mock_on(&mt_hops, .Get, "https://cdn.example.com/h2", 302, "", headers = []jnet.Header{{name = "Location", value = "https://cdn.example.com/h3"}})
+	jnet.mock_on(&mt_hops, .Get, "https://cdn.example.com/h3", 302, "", headers = []jnet.Header{{name = "Location", value = "https://cdn.example.com/h4"}})
+	_, hops_ok, hops_err := download_stt_model(TINY_EN_MODEL_URL, good_sha, dir, TINY_EN_MODEL_FILENAME, jnet.mock_transport_as_transport(&mt_hops), nil, nil, nil, voice_test_dns, nil, context.allocator)
+	defer if len(hops_err) > 0 { delete(hops_err) }
+	testing.expect(t, !hops_ok)
 }
 
 @(test)

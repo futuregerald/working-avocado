@@ -20,20 +20,25 @@ Voice_Target :: enum u8 {
 	Notes_Composer,
 }
 
+@(private="file")
+is_shared_tmp_dir :: proc(d: string) -> bool {
+	c := strings.trim_right(strings.trim_space(d), "/")
+	return c == "/tmp" || c == "/private/tmp" || c == "/var/tmp" || c == "/private/var/tmp"
+}
+
 app_state_voice_data_dir :: proc(st: ^App_State, allocator := context.temp_allocator) -> string {
 	if st != nil && st.db_store != nil && len(st.db_store.db_path) > 0 && st.db_store.db_path != ":memory:" {
 		d := os.dir(st.db_store.db_path)
-		if len(d) > 0 && d != "." {
+		if len(d) > 0 && d != "." && !is_shared_tmp_dir(d) {
 			return strings.clone(d, allocator)
 		}
 	}
 	if dir, ok := sys.default_app_data_dir(allocator); ok {
 		return dir
 	}
-	return strings.clone("/tmp/working-avocado-voice", allocator)
+	return ""
 }
 
-@(private="file")
 resolve_voice_cloud_api_key :: proc(st: ^App_State, allocator := context.temp_allocator) -> string {
 	if st == nil || !st.settings.voice_cloud_opt_in || st.settings.voice_stt_mode != .Cloud {
 		return ""
@@ -41,10 +46,15 @@ resolve_voice_cloud_api_key :: proc(st: ^App_State, allocator := context.temp_al
 	prov := strings.to_lower(strings.trim_space(st.settings.voice_cloud_provider), context.temp_allocator)
 	acct := "api-key-gemini" if prov == "gemini" else "api-key-openai"
 	if st.settings.vault_mode == "1password" {
-		op_ref := strings.trim_space(st.settings.op_secret_ref)
-		if len(op_ref) > 0 {
-			if val, rerr := sec.resolve_op_uri(op_ref, st.op_runner, st.op_runner_user, 10_000, allocator); rerr == .None {
-				return val
+		active_p := app_state_active_provider(st)
+		op_matches_cloud := (prov == "gemini" && active_p == .Direct_Gemini) ||
+			(prov != "gemini" && active_p == .Direct_OpenAI && len(strings.trim_space(st.settings.custom_base_url)) == 0)
+		if op_matches_cloud {
+			op_ref := strings.trim_space(st.settings.op_secret_ref)
+			if len(op_ref) > 0 {
+				if val, rerr := sec.resolve_op_uri(op_ref, st.op_runner, st.op_runner_user, 10_000, allocator); rerr == .None {
+					return val
+				}
 			}
 		}
 	}
@@ -152,13 +162,17 @@ app_state_start_model_download :: proc(st: ^App_State) {
 		return
 	}
 	data_dir := app_state_voice_data_dir(st, context.temp_allocator)
+	if len(data_dir) == 0 {
+		show_toast(st, "Could not resolve private data folder for model download", "", .Warning)
+		return
+	}
 	models_dir, jerr := os.join_path([]string{data_dir, "models"}, context.temp_allocator)
 	if jerr != nil {
 		show_toast(st, "Could not prepare model folder", "", .Warning)
 		return
 	}
 	if voice.voice_session_start_model_download(
-		&st.voice_session,
+		&st.voice_dl_session,
 		voice.TINY_EN_MODEL_URL,
 		voice.TINY_EN_MODEL_SHA256,
 		models_dir,
@@ -229,7 +243,7 @@ app_state_poll_voice :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		active = true
 	}
 
-	if dl, has_dl, prog := voice.voice_session_poll_download(&st.voice_session); has_dl {
+	if dl, has_dl, prog := voice.voice_session_poll_download(&st.voice_dl_session); has_dl {
 		defer voice.destroy_model_download_result(&dl, st.allocator)
 		st.voice_model_downloading = false
 		st.voice_model_progress = 1.0 if dl.ok else 0
@@ -390,16 +404,18 @@ voice_status_pill :: proc(st: ^App_State, target: Voice_Target) -> (ui.Node, boo
 	th := cav.use_theme()
 	p := th.palette
 	label := "Transcribing..." if st.voice_transcribing else fmt.tprintf("Listening %ds · Esc cancel", st.voice_elapsed_ms / 1000)
-	bar := voice_level_bar(st.voice_rms_level if st.voice_listening else 0.5, 42, 12)
+	fg_col := p.ink if st.voice_listening else p.fg
+	bdr_col := p.ink if st.voice_listening else p.ochre
+	bar := voice_level_bar(st.voice_rms_level if st.voice_listening else 0.5, 42, 12, fg_col)
 	pill := scene.row(
 		bar,
-		ui.text(label, st = ui.Style{font_size = 11.0, color = p.ink}),
+		ui.text(label, st = ui.Style{font_size = 11.0, color = fg_col}),
 		spacing      = 8,
 		padding      = scene.pad_xy(10, 4),
 		bg           = p.yellow if st.voice_listening else p.yellow_soft,
 		radius       = 999,
 		border_width = 1,
-		border_color = p.ink,
+		border_color = bdr_col,
 		cross_align  = .Center,
 	)
 	return pill, true

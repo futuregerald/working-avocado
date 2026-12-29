@@ -1086,8 +1086,6 @@ direct_run_prompt_with_tools :: proc(
 			eff_tc.origin = .Direct
 			if is_mutation_tool(tc.name) {
 				if mutations_used >= MAX_MUTATIONS_PER_TURN {
-					tr_cap := tool_executor.execute(tool_executor.user, eff_tc, cancel_flag, context.allocator)
-					destroy_tool_result(&tr_cap, context.allocator)
 					wrapped := wrap_untrusted_web_data("Mutation skipped: maximum 8 mutations per turn reached", tc.name, context.allocator)
 					append(&history, Chat_Message{
 						role          = .Tool,

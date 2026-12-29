@@ -281,11 +281,11 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
 	schedule_id     INTEGER NOT NULL,
 	started_at      INTEGER NOT NULL DEFAULT 0,
 	finished_at     INTEGER NOT NULL DEFAULT 0,
-	status          TEXT NOT NULL DEFAULT 'ok',
-	sources_checked INTEGER NOT NULL DEFAULT 0,
-	new_roles       INTEGER NOT NULL DEFAULT 0,
-	new_sources     INTEGER NOT NULL DEFAULT 0,
-	stale_flagged   INTEGER NOT NULL DEFAULT 0,
+	status          TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'error', 'cancelled')),
+	sources_checked INTEGER NOT NULL DEFAULT 0 CHECK (sources_checked >= 0),
+	new_roles       INTEGER NOT NULL DEFAULT 0 CHECK (new_roles >= 0),
+	new_sources     INTEGER NOT NULL DEFAULT 0 CHECK (new_sources >= 0),
+	stale_flagged   INTEGER NOT NULL DEFAULT 0 CHECK (stale_flagged >= 0),
 	summary         TEXT NOT NULL DEFAULT '',
 	err_msg         TEXT NOT NULL DEFAULT '',
 	FOREIGN KEY (schedule_id, profile_id) REFERENCES hunt_schedules(id, profile_id) ON DELETE CASCADE
@@ -294,6 +294,9 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
 CREATE INDEX IF NOT EXISTS idx_schedule_runs_profile_sched
 	ON schedule_runs(profile_id, schedule_id, started_at DESC, id DESC);
 
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_profile_recent
+	ON schedule_runs(profile_id, started_at DESC, id DESC);
+
 CREATE TABLE IF NOT EXISTS ai_action_log (
 	id          INTEGER PRIMARY KEY AUTOINCREMENT,
 	profile_id  INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -301,8 +304,8 @@ CREATE TABLE IF NOT EXISTS ai_action_log (
 	target_kind TEXT NOT NULL DEFAULT '',
 	target_id   INTEGER NOT NULL DEFAULT 0,
 	summary     TEXT NOT NULL DEFAULT '',
-	status      TEXT NOT NULL DEFAULT 'ok',
-	origin      TEXT NOT NULL DEFAULT 'direct',
+	status      TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'blocked', 'error')),
+	origin      TEXT NOT NULL DEFAULT 'direct' CHECK (origin IN ('direct', 'acp')),
 	created_at  TEXT NOT NULL DEFAULT ''
 );
 

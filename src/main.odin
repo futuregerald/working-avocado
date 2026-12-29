@@ -164,6 +164,7 @@ app_init :: proc() {
 	wa_ui.tool_bridge_set_wake(&g_state.tool_bridge, ai_wake_cb, nil)
 	hunt.runner_set_wake(&g_state.hunt_runner, ai_wake_cb, nil)
 	voice.voice_session_set_wake(&g_state.voice_session, ai_wake_cb, nil)
+	voice.voice_session_set_wake(&g_state.voice_dl_session, ai_wake_cb, nil)
 	if g_open_ask_on_start {
 		g_state.ask_drawer_open = true
 	} else if g_open_settings_on_start {
@@ -190,6 +191,7 @@ app_destroy :: proc() {
 	wa_ui.tool_bridge_set_wake(&g_state.tool_bridge, nil, nil)
 	hunt.runner_set_wake(&g_state.hunt_runner, nil, nil)
 	voice.voice_session_set_wake(&g_state.voice_session, nil, nil)
+	voice.voice_session_set_wake(&g_state.voice_dl_session, nil, nil)
 	wa_ui.app_state_destroy(&g_state)
 	if g_store != nil {
 		store.close_store(g_store)
@@ -380,7 +382,7 @@ run_scheduled_cli :: proc(
 				}
 			}
 
-			finished_at := eff_now
+			finished_at := time.to_unix_seconds(time.now()) if now_unix == 0 else eff_now
 			status_str := "ok"
 			err_str := batch_err
 			if !db.error_ok(aerr) {
@@ -434,7 +436,7 @@ main :: proc() {
 	bypass_keychain := g_demo_mode ||
 		has_nonempty_env("JATELO_SMOKE_FRAMES") ||
 		has_nonempty_env("JATELO_BENCH_FRAMES") ||
-		(g_run_scheduled && (os.get_env("JATELO_HEADLESS", context.temp_allocator) == "1" || (len(g_db_path) > 0 && !os.exists(g_db_path))))
+		(g_run_scheduled && len(g_db_path) > 0 && !os.exists(g_db_path))
 
 	if len(g_db_path) == 0 {
 		if bypass_keychain {

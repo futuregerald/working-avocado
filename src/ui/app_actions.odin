@@ -527,15 +527,15 @@ execute_app_tool_sync :: proc(
 			}
 			if wrote > 0 { strings.write_byte(&sb, ',') }
 			strings.write_byte(&sb, '{')
-			jnet.json_write_int_field(&sb, "id", r.id, true)
-			jnet.json_write_string_field(&sb, "company", r.company)
-			jnet.json_write_string_field(&sb, "title", r.title)
-			jnet.json_write_string_field(&sb, "comp", r.comp_display)
-			jnet.json_write_int_field(&sb, "fit_score", i64(r.fit_score))
-			jnet.json_write_string_field(&sb, "fit_tier", model.fit_tier_label(r.fit_tier))
-			jnet.json_write_string_field(&sb, "work_mode", model.work_mode_label(r.work_mode))
-			jnet.json_write_string_field(&sb, "stage", model.stage_label(r.stage))
-			jnet.json_write_bool_field(&sb, "is_stale", r.is_stale)
+			jnet.json_write_int_field(&sb, "id", r.id, false)
+			jnet.json_write_string_field(&sb, "company", r.company, true)
+			jnet.json_write_string_field(&sb, "title", r.title, true)
+			jnet.json_write_string_field(&sb, "comp", r.comp_display, true)
+			jnet.json_write_int_field(&sb, "fit_score", i64(r.fit_score), true)
+			jnet.json_write_string_field(&sb, "fit_tier", model.fit_tier_label(r.fit_tier), true)
+			jnet.json_write_string_field(&sb, "work_mode", model.work_mode_label(r.work_mode), true)
+			jnet.json_write_string_field(&sb, "stage", model.stage_label(r.stage), true)
+			jnet.json_write_bool_field(&sb, "is_stale", r.is_stale, true)
 			strings.write_byte(&sb, '}')
 			wrote += 1
 		}
@@ -611,13 +611,13 @@ execute_app_tool_sync :: proc(
 		sb: strings.Builder
 		strings.builder_init_len_cap(&sb, 0, 512, context.temp_allocator)
 		strings.write_byte(&sb, '{')
-		jnet.json_write_int_field(&sb, "total_roles", i64(mt.total_roles), true)
-		jnet.json_write_int_field(&sb, "solid_fit_count", i64(mt.solid_fit_count))
-		jnet.json_write_int_field(&sb, "stretch_count", i64(mt.stretch_count))
-		jnet.json_write_int_field(&sb, "stale_count", i64(mt.stale_count))
-		jnet.json_write_int_field(&sb, "comp_min_k", i64(mt.comp_min_k))
-		jnet.json_write_int_field(&sb, "comp_median_k", i64(mt.comp_median_k))
-		jnet.json_write_int_field(&sb, "comp_max_k", i64(mt.comp_max_k))
+		jnet.json_write_int_field(&sb, "total_roles", i64(mt.total_roles), false)
+		jnet.json_write_int_field(&sb, "solid_fit_count", i64(mt.solid_fit_count), true)
+		jnet.json_write_int_field(&sb, "stretch_count", i64(mt.stretch_count), true)
+		jnet.json_write_int_field(&sb, "stale_count", i64(mt.stale_count), true)
+		jnet.json_write_int_field(&sb, "comp_min_k", i64(mt.comp_min_k), true)
+		jnet.json_write_int_field(&sb, "comp_median_k", i64(mt.comp_median_k), true)
+		jnet.json_write_int_field(&sb, "comp_max_k", i64(mt.comp_max_k), true)
 		strings.write_string(&sb, `,"top_missing_skills":[`)
 		wrote_sk := 0
 		for sk in mt.top_skills {
@@ -636,15 +636,15 @@ execute_app_tool_sync :: proc(
 		for sc, i in st.schedules {
 			if i > 0 { strings.write_byte(&sb, ',') }
 			strings.write_byte(&sb, '{')
-			jnet.json_write_int_field(&sb, "id", sc.id, true)
-			jnet.json_write_string_field(&sb, "name", sc.name)
-			jnet.json_write_string_field(&sb, "cadence", model.schedule_cadence_label(sc.cadence))
-			jnet.json_write_string_field(&sb, "summary", hunt.format_schedule_cadence_summary(sc, context.temp_allocator))
-			jnet.json_write_bool_field(&sb, "enabled", sc.enabled)
-			jnet.json_write_bool_field(&sb, "include_stale_audit", sc.include_stale_audit)
-			jnet.json_write_int_field(&sb, "last_run_at", sc.last_run_at)
-			jnet.json_write_int_field(&sb, "next_run_at", sc.next_run_at)
-			jnet.json_write_string_field(&sb, "last_status", sc.last_status)
+			jnet.json_write_int_field(&sb, "id", sc.id, false)
+			jnet.json_write_string_field(&sb, "name", sc.name, true)
+			jnet.json_write_string_field(&sb, "cadence", model.schedule_cadence_label(sc.cadence), true)
+			jnet.json_write_string_field(&sb, "summary", hunt.format_schedule_cadence_summary(sc, context.temp_allocator), true)
+			jnet.json_write_bool_field(&sb, "enabled", sc.enabled, true)
+			jnet.json_write_bool_field(&sb, "include_stale_audit", sc.include_stale_audit, true)
+			jnet.json_write_int_field(&sb, "last_run_at", sc.last_run_at, true)
+			jnet.json_write_int_field(&sb, "next_run_at", sc.next_run_at, true)
+			jnet.json_write_string_field(&sb, "last_status", sc.last_status, true)
 			strings.write_byte(&sb, '}')
 		}
 		strings.write_string(&sb, `],"recent_runs":[`)
@@ -652,12 +652,12 @@ execute_app_tool_sync :: proc(
 			if i >= 10 { break }
 			if i > 0 { strings.write_byte(&sb, ',') }
 			strings.write_byte(&sb, '{')
-			jnet.json_write_int_field(&sb, "id", run.id, true)
-			jnet.json_write_int_field(&sb, "schedule_id", run.schedule_id)
-			jnet.json_write_string_field(&sb, "status", run.status)
-			jnet.json_write_int_field(&sb, "new_roles", i64(run.new_roles))
-			jnet.json_write_int_field(&sb, "stale_flagged", i64(run.stale_flagged))
-			jnet.json_write_string_field(&sb, "summary", run.summary)
+			jnet.json_write_int_field(&sb, "id", run.id, false)
+			jnet.json_write_int_field(&sb, "schedule_id", run.schedule_id, true)
+			jnet.json_write_string_field(&sb, "status", run.status, true)
+			jnet.json_write_int_field(&sb, "new_roles", i64(run.new_roles), true)
+			jnet.json_write_int_field(&sb, "stale_flagged", i64(run.stale_flagged), true)
+			jnet.json_write_string_field(&sb, "summary", run.summary, true)
 			strings.write_byte(&sb, '}')
 		}
 		strings.write_string(&sb, `]}`)
@@ -684,20 +684,20 @@ execute_app_tool_sync :: proc(
 		sb: strings.Builder
 		strings.builder_init_len_cap(&sb, 0, 512, context.temp_allocator)
 		strings.write_byte(&sb, '{')
-		jnet.json_write_string_field(&sb, "view", view_str, true)
-		jnet.json_write_string_field(&sb, "detail_tab", tab_str)
-		jnet.json_write_string_field(&sb, "profile_name", prof.display_name)
-		jnet.json_write_string_field(&sb, "profile_slug", prof.slug)
-		jnet.json_write_int_field(&sb, "selected_role_id", role.id if rok else 0)
-		jnet.json_write_string_field(&sb, "selected_company", role.company if rok else "")
-		jnet.json_write_string_field(&sb, "search_query", st.search_query)
-		jnet.json_write_string_field(&sb, "provider", ai.provider_display_name(app_state_active_provider(st)))
-		jnet.json_write_bool_field(&sb, "dark_theme", st.settings.dark_theme)
-		jnet.json_write_bool_field(&sb, "reduced_motion", st.settings.reduced_motion)
-		jnet.json_write_string_field(&sb, "voice_stt_mode", model.voice_stt_mode_label(st.settings.voice_stt_mode))
-		jnet.json_write_bool_field(&sb, "voice_cloud_opt_in", st.settings.voice_cloud_opt_in)
-		jnet.json_write_int_field(&sb, "role_count", i64(len(st.roles)))
-		jnet.json_write_int_field(&sb, "schedule_count", i64(len(st.schedules)))
+		jnet.json_write_string_field(&sb, "view", view_str, false)
+		jnet.json_write_string_field(&sb, "detail_tab", tab_str, true)
+		jnet.json_write_string_field(&sb, "profile_name", prof.display_name, true)
+		jnet.json_write_string_field(&sb, "profile_slug", prof.slug, true)
+		jnet.json_write_int_field(&sb, "selected_role_id", role.id if rok else 0, true)
+		jnet.json_write_string_field(&sb, "selected_company", role.company if rok else "", true)
+		jnet.json_write_string_field(&sb, "search_query", st.search_query, true)
+		jnet.json_write_string_field(&sb, "provider", ai.provider_display_name(app_state_active_provider(st)), true)
+		jnet.json_write_bool_field(&sb, "dark_theme", st.settings.dark_theme, true)
+		jnet.json_write_bool_field(&sb, "reduced_motion", st.settings.reduced_motion, true)
+		jnet.json_write_string_field(&sb, "voice_stt_mode", model.voice_stt_mode_label(st.settings.voice_stt_mode), true)
+		jnet.json_write_bool_field(&sb, "voice_cloud_opt_in", st.settings.voice_cloud_opt_in, true)
+		jnet.json_write_int_field(&sb, "role_count", i64(len(st.roles)), true)
+		jnet.json_write_int_field(&sb, "schedule_count", i64(len(st.schedules)), true)
 		strings.write_byte(&sb, '}')
 		return tool_ok(call, strings.to_string(sb), "", allocator)
 
@@ -708,11 +708,11 @@ execute_app_tool_sync :: proc(
 		for p, i in st.profiles {
 			if i > 0 { strings.write_byte(&sb, ',') }
 			strings.write_byte(&sb, '{')
-			jnet.json_write_int_field(&sb, "id", p.id, true)
-			jnet.json_write_string_field(&sb, "slug", p.slug)
-			jnet.json_write_string_field(&sb, "display_name", p.display_name)
-			jnet.json_write_string_field(&sb, "subtitle", p.subtitle)
-			jnet.json_write_bool_field(&sb, "active", p.id == profile_id)
+			jnet.json_write_int_field(&sb, "id", p.id, false)
+			jnet.json_write_string_field(&sb, "slug", p.slug, true)
+			jnet.json_write_string_field(&sb, "display_name", p.display_name, true)
+			jnet.json_write_string_field(&sb, "subtitle", p.subtitle, true)
+			jnet.json_write_bool_field(&sb, "active", p.id == profile_id, true)
 			strings.write_byte(&sb, '}')
 		}
 		strings.write_string(&sb, `]}`)
@@ -728,15 +728,18 @@ execute_app_tool_sync :: proc(
 		if !has_st || !sok {
 			return tool_err(call, "Invalid stage; expected Up Next, Applied, Interviewing, or Offer", allocator)
 		}
-		note_s, _ := arg_str(&args, "stage_note")
+		note_s, has_note := arg_str(&args, "stage_note")
+		eff_note := note_s if has_note else role.stage_note
 		rid := role.id
 		comp := strings.clone(role.company, context.temp_allocator)
-		if err := store.update_role_stage(st.db_store, profile_id, rid, new_st, note_s); !db.error_ok(err) {
+		if err := store.update_role_stage(st.db_store, profile_id, rid, new_st, eff_note); !db.error_ok(err) {
 			return tool_err(call, "Failed to update role stage", allocator)
 		}
 		st.ai_turn_mutations += 1
 		role.stage = new_st
-		set_owned_str(&role.stage_note, note_s, st.allocator)
+		if has_note {
+			set_owned_str(&role.stage_note, note_s, st.allocator)
+		}
 		app_state_recompute_visible_roles(st)
 		pill := fmt.tprintf("Moved %s to %s", comp, model.stage_label(new_st))
 		audit_log(st, profile_id, call, "role", rid, pill, "ok")
@@ -902,6 +905,10 @@ execute_app_tool_sync :: proc(
 		rid := role.id
 		comp := strings.clone(role.company, context.temp_allocator)
 		nid, has_nid := arg_i64(&args, "note_id")
+		if call.after_untrusted_web && has_nid && nid > 0 {
+			audit_log(st, profile_id, call, "note", nid, "Blocked updating existing note after untrusted web content", "blocked")
+			return tool_err(call, "Updating existing notes is blocked in the same turn after untrusted web data", allocator)
+		}
 		if has_nid && nid > 0 {
 			if err := store.update_note_body(st.db_store, profile_id, nid, body_s); !db.error_ok(err) {
 				return tool_err(call, "Failed to update note", allocator)
@@ -1109,7 +1116,11 @@ execute_app_tool_sync :: proc(
 			}
 			k := model.job_source_kind_from_label(kind_s)
 			trimmed_su := strings.trim_space(slug_url)
-			if k == .Careers_URL || k == .RSS_Blog {
+			if k == .Ashby || k == .Greenhouse || k == .Lever {
+				if !hunt.validate_board_slug(trimmed_su) {
+					return tool_err(call, "Invalid ATS board slug", allocator)
+				}
+			} else if k == .Careers_URL || k == .RSS_Blog {
 				gerr, gmsg, _, _ := ai.validate_web_fetch_url_static(trimmed_su)
 				if gerr != .None {
 					return tool_err(call, gmsg if len(gmsg) > 0 else "Invalid source URL", allocator)

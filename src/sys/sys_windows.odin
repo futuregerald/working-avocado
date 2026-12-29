@@ -411,6 +411,9 @@ stop_subprocess_windows :: proc(p: os.Process) {
 	_, _ = os.process_wait(p, 1 * time.Second)
 }
 
+@(private="file")
+g_subproc_win_mu: sync.Mutex
+
 run_subprocess_bounded :: proc(
 	argv: []string,
 	timeout_ms: i32,
@@ -424,26 +427,43 @@ run_subprocess_bounded :: proc(
 	eff_max := max_stdout if max_stdout > 0 else 256 * 1024
 	eff_timeout := timeout_ms if timeout_ms > 0 else 45_000
 
+	sync.mutex_lock(&g_subproc_win_mu)
+	in_r, in_w, perr0 := os.pipe()
+	if perr0 != nil {
+		sync.mutex_unlock(&g_subproc_win_mu)
+		return "", -1, false, strings.clone("Failed to create subprocess stdin pipe", allocator)
+	}
 	out_r, out_w, perr1 := os.pipe()
 	if perr1 != nil {
+		_ = os.close(in_r)
+		_ = os.close(in_w)
+		sync.mutex_unlock(&g_subproc_win_mu)
 		return "", -1, false, strings.clone("Failed to create subprocess stdout pipe", allocator)
 	}
 	err_r, err_w, perr2 := os.pipe()
 	if perr2 != nil {
+		_ = os.close(in_r)
+		_ = os.close(in_w)
 		_ = os.close(out_r)
 		_ = os.close(out_w)
+		sync.mutex_unlock(&g_subproc_win_mu)
 		return "", -1, false, strings.clone("Failed to create subprocess stderr pipe", allocator)
 	}
+	_ = win32.SetHandleInformation(win32.HANDLE(os.fd(in_w)), win32.HANDLE_FLAG_INHERIT, 0)
 	_ = win32.SetHandleInformation(win32.HANDLE(os.fd(out_r)), win32.HANDLE_FLAG_INHERIT, 0)
 	_ = win32.SetHandleInformation(win32.HANDLE(os.fd(err_r)), win32.HANDLE_FLAG_INHERIT, 0)
+	_ = os.close(in_w)
 
 	p, serr := os.process_start(os.Process_Desc{
 		command = argv,
+		stdin   = in_r,
 		stdout  = out_w,
 		stderr  = err_w,
 	})
+	_ = os.close(in_r)
 	_ = os.close(out_w)
 	_ = os.close(err_w)
+	sync.mutex_unlock(&g_subproc_win_mu)
 	if serr != nil {
 		_ = os.close(out_r)
 		_ = os.close(err_r)

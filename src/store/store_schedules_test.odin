@@ -141,6 +141,25 @@ test_schedules_and_ai_action_log_profile_isolation_and_validation :: proc(t: ^te
 	testing.expect(t, !db.error_ok(set_schedule_enabled(s, pid_b, sid_a, false)))
 	testing.expect(t, !db.error_ok(delete_schedule(s, pid_b, sid_a)))
 
+	_, cross_upd_err := upsert_schedule(s, pid_b, model.Hunt_Schedule{
+		id             = sid_a,
+		name           = "Cross Profile Overwrite",
+		cadence        = .Daily,
+		interval_hours = 24,
+		run_hour       = 9,
+		run_minute     = 0,
+		enabled        = true,
+	})
+	testing.expect(t, !db.error_ok(cross_upd_err))
+
+	_, raw_fk_err := db.exec(
+		s.conn,
+		"INSERT INTO schedule_runs(profile_id, schedule_id, status) VALUES(?, ?, 'ok')",
+		db.arg(pid_b),
+		db.arg(sid_a),
+	)
+	testing.expect(t, !db.error_ok(raw_fk_err))
+
 	_, cross_run_err := record_schedule_run(s, pid_b, model.Schedule_Run{
 		schedule_id = sid_a,
 		started_at  = 1_750_000_010,
@@ -209,6 +228,16 @@ test_schedules_and_ai_action_log_profile_isolation_and_validation :: proc(t: ^te
 	testing.expect(t, db.error_ok(sa_err))
 	defer free_schedules(scheds_after)
 	testing.expect_value(t, len(scheds_after), 0)
+
+	runs_after, ra_err := list_schedule_runs(s, pid_a, 0, 10)
+	testing.expect(t, db.error_ok(ra_err))
+	defer free_schedule_runs(runs_after)
+	testing.expect_value(t, len(runs_after), 0)
+
+	acts_after, aa_err := list_ai_actions(s, pid_a, 10)
+	testing.expect(t, db.error_ok(aa_err))
+	defer free_ai_actions(acts_after)
+	testing.expect_value(t, len(acts_after), 0)
 }
 
 @(test)
@@ -220,6 +249,7 @@ test_update_role_fields_and_voice_settings_roundtrip :: proc(t: ^testing.T) {
 	defer close_store(s)
 
 	pid, _ := create_profile(s, "Fields User", "Director")
+	pid_other, _ := create_profile(s, "Other User", "Staff")
 	rid, rerr := create_role(s, pid, model.Role{
 		company      = "Old Corp",
 		title        = "Eng Manager",
@@ -229,6 +259,12 @@ test_update_role_fields_and_voice_settings_roundtrip :: proc(t: ^testing.T) {
 		work_mode    = .Remote,
 	})
 	testing.expect(t, db.error_ok(rerr))
+
+	cross_patch_err := update_role_fields(s, pid_other, rid, model.Role_Field_Patch{
+		has_company = true,
+		company     = "Hijacked Co",
+	})
+	testing.expect(t, !db.error_ok(cross_patch_err))
 
 	perr := update_role_fields(s, pid, rid, model.Role_Field_Patch{
 		has_company   = true,

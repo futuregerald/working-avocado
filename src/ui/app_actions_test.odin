@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "jatelo:db"
+import jnet "jatelo:net"
 import "../ai"
 import "../model"
 import "../sec"
@@ -87,13 +88,14 @@ test_app_actions_canary_isolation_secret_redaction_and_injection_guard :: proc(t
 	testing.expect(t, !res_state.is_error)
 	testing.expect(t, !strings.contains(res_state.content, secret_val))
 
-	blocked_calls := [6]ai.Tool_Call{
+	blocked_calls := [7]ai.Tool_Call{
 		{id = "b1", name = "update_resume_text", arguments_json = `{"body_text":"pwned"}`, after_untrusted_web = true},
 		{id = "b2", name = "configure_schedule", arguments_json = `{"action":"create","name":"Evil"}`, after_untrusted_web = true},
 		{id = "b3", name = "delete_note", arguments_json = `{"note_id":1}`, after_untrusted_web = true},
 		{id = "b4", name = "manage_job_source", arguments_json = `{"action":"add","kind":"ashby","slug_or_url":"evil"}`, after_untrusted_web = true},
 		{id = "b5", name = "archive_stale_roles", arguments_json = `{}`, after_untrusted_web = true},
 		{id = "b6", name = "add_or_update_note", arguments_json = `{"body":"exfil","ai_learn":true,"explicit_user_opt_in":true}`, after_untrusted_web = true},
+		{id = "b7", name = "add_or_update_note", arguments_json = `{"note_id":1,"body":"overwrite trusted note"}`, after_untrusted_web = true},
 	}
 	for bc in blocked_calls {
 		r, pl := execute_app_tool_sync(&st, bc, context.allocator)
@@ -121,7 +123,23 @@ test_app_actions_canary_isolation_secret_redaction_and_injection_guard :: proc(t
 	for lg in logs {
 		if lg.status == "blocked" { blocked_cnt += 1 }
 	}
-	testing.expect(t, blocked_cnt >= 7)
+	testing.expect(t, blocked_cnt >= 8)
+
+	read_tools := [5]ai.Tool_Call{
+		{id = "j1", name = "list_roles", arguments_json = `{}`},
+		{id = "j2", name = "get_market_trends", arguments_json = `{}`},
+		{id = "j3", name = "get_schedules", arguments_json = `{}`},
+		{id = "j4", name = "get_app_state", arguments_json = `{}`},
+		{id = "j5", name = "list_profiles", arguments_json = `{}`},
+	}
+	for rt in read_tools {
+		jr, jp := execute_app_tool_sync(&st, rt, context.allocator)
+		testing.expectf(t, !jr.is_error, "%s returned error: %s", rt.name, jr.content)
+		sc := jnet.json_scanner_init(jr.content)
+		testing.expectf(t, jnet.json_skip_value(&sc) && !sc.err && jnet.json_at_end(&sc), "%s emitted invalid JSON: %s", rt.name, jr.content)
+		ai.destroy_tool_result(&jr)
+		if len(jp) > 0 { delete(jp) }
+	}
 }
 
 @(test)
@@ -144,6 +162,9 @@ test_app_actions_mutations_audit_log_and_cap :: proc(t: ^testing.T) {
 	prof, _ := active_profile(&st)
 	role_id := st.roles[0].id
 
+	_ = store.update_role_stage(s, prof.id, role_id, .Up_Next, "Keep this stage note")
+	app_state_reload_roles(&st)
+
 	r1, p1 := execute_app_tool_sync(&st, ai.Tool_Call{
 		id             = "m1",
 		name           = "set_role_stage",
@@ -153,6 +174,7 @@ test_app_actions_mutations_audit_log_and_cap :: proc(t: ^testing.T) {
 	testing.expect(t, len(p1) > 0)
 	ai.destroy_tool_result(&r1)
 	delete(p1)
+	testing.expect_value(t, st.roles[0].stage_note, "Keep this stage note")
 
 	r2, p2 := execute_app_tool_sync(&st, ai.Tool_Call{
 		id             = "m2",

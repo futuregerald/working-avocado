@@ -384,15 +384,16 @@ draw_voice_level_bar :: proc(p: ^Voice_Level_Payload, painter: scene.Canvas_Pain
 	}
 }
 
-voice_level_bar :: proc(level: f32, width: f32 = 42, height: f32 = 12) -> ui.Node {
+voice_level_bar :: proc(level: f32, width: f32 = 42, height: f32 = 12, bar_col: Maybe(render.Color) = nil) -> ui.Node {
 	fc := ui.current_ctx()
 	assert(fc != nil, "voice_level_bar requires an active Frame_Ctx")
 	th := cav.use_theme()
 	p := th.palette
+	eff_col := bar_col.? or_else p.ink
 	payload := new(Voice_Level_Payload, context.temp_allocator)
 	payload^ = Voice_Level_Payload{
 		level = clamp(level, 0, 1),
-		col   = p.ink,
+		col   = eff_col,
 		muted = p.fg_mute,
 	}
 	return scene.canvas(

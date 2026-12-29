@@ -334,15 +334,12 @@ test_phase5_voice_queue_search_and_notes_and_settings :: proc(t: ^testing.T) {
 test_phase5_in_app_schedule_catchup_and_ui_run_now :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
-	db_path := fmt.tprintf("/tmp/wa-p5-sched-%d.db", os.get_pid())
-	_ = os.remove(db_path)
-	_ = os.remove(strings.concatenate({db_path, "-wal"}, context.temp_allocator))
-	_ = os.remove(strings.concatenate({db_path, "-shm"}, context.temp_allocator))
+	tmp_dir := fmt.tprintf("/tmp/wa-p5-sched-%d", os.get_pid())
+	_ = os.remove_all(tmp_dir)
+	_ = os.make_directory_all(tmp_dir)
+	db_path := fmt.tprintf("%s/wa.db", tmp_dir)
 	defer {
-		_ = os.remove(db_path)
-		_ = os.remove(strings.concatenate({db_path, "-wal"}, context.temp_allocator))
-		_ = os.remove(strings.concatenate({db_path, "-shm"}, context.temp_allocator))
-		_ = os.remove_all("/tmp/schedules")
+		_ = os.remove_all(tmp_dir)
 	}
 
 	s, err := store.open_store(db_path)
@@ -407,4 +404,51 @@ test_phase5_in_app_schedule_catchup_and_ui_run_now :: proc(t: ^testing.T) {
 	testing.expect(t, st.schedules[0].next_run_at > now_ts)
 	testing.expect(t, strings.contains(st.toast_title, "Scheduled hunt found"))
 	testing.expect(t, app_state_export_schedule_for_device(&st, sid))
+}
+
+@(private="file")
+op_stub_runner :: proc(user: rawptr, op_uri: string, timeout_ms: i32, allocator: mem.Allocator) -> (string, int, sec.Sec_Error) {
+	_ = user
+	_ = op_uri
+	_ = timeout_ms
+	return strings.concatenate({"sk-", "ant-", "SHOULD_NEVER_GO_TO_OPENAI"}, allocator), 0, .None
+}
+
+@(test)
+test_phase5_cloud_stt_blocks_cross_provider_1password_key_leak :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	mock_sec: sec.Mock_Secret_Store
+	sec.mock_secret_store_init(&mock_sec)
+	defer sec.mock_secret_store_destroy(&mock_sec)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false, context.allocator, sec.mock_secret_store_as_store(&mock_sec))
+	defer app_state_destroy(&st)
+
+	st.op_runner = op_stub_runner
+	set_owned_str(&st.settings.vault_mode, "1password", st.allocator)
+	set_owned_str(&st.settings.provider_mode, "direct", st.allocator)
+	set_owned_str(&st.settings.ai_engine, "Anthropic", st.allocator)
+	set_owned_str(&st.settings.op_secret_ref, "op://Private/Anthropic/api_key", st.allocator)
+	st.settings.voice_cloud_opt_in = true
+	st.settings.voice_stt_mode = .Cloud
+	set_owned_str(&st.settings.voice_cloud_provider, "openai", st.allocator)
+
+	key_mismatch := resolve_voice_cloud_api_key(&st, context.allocator)
+	defer if len(key_mismatch) > 0 { delete(key_mismatch) }
+	testing.expect_value(t, key_mismatch, "")
+
+	set_owned_str(&st.settings.ai_engine, "OpenAI / Local", st.allocator)
+	key_match := resolve_voice_cloud_api_key(&st, context.allocator)
+	defer if len(key_match) > 0 { delete(key_match) }
+	testing.expect(t, len(key_match) > 0)
 }

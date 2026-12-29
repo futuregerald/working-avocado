@@ -142,6 +142,7 @@ App_State :: struct {
 	voice_capture:           sys.Audio_Capture_Ops,
 	voice_stt:               voice.STT_Engine,
 	voice_session:           voice.Voice_Session,
+	voice_dl_session:        voice.Voice_Session,
 	voice_target:            Voice_Target,
 	voice_listening:         bool,
 	voice_transcribing:      bool,
@@ -373,6 +374,7 @@ app_state_init :: proc(
 	ai.session_init(&st.ai_session, allocator)
 	hunt.runner_init(&st.hunt_runner, allocator)
 	voice.voice_session_init(&st.voice_session, allocator)
+	voice.voice_session_init(&st.voice_dl_session, allocator)
 	set_owned_str(&st.sched_name_draft, "Morning Hunt", allocator)
 	if db_store != nil {
 		loaded, err := store.load_settings(db_store, allocator)
@@ -404,6 +406,7 @@ app_state_destroy :: proc(st: ^App_State) {
 	tool_bridge_destroy(&st.tool_bridge)
 	hunt.runner_destroy(&st.hunt_runner)
 	voice.voice_session_destroy(&st.voice_session)
+	voice.voice_session_destroy(&st.voice_dl_session)
 	if st.voice_capture.cancel != nil {
 		st.voice_capture.cancel(st.voice_capture.user)
 	}
@@ -1667,7 +1670,9 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				joined := strings.concatenate({st.ask_streaming_reply, ev.text}, context.temp_allocator)
 				set_owned_str(&st.ask_streaming_reply, joined, st.allocator)
 			case .Tool_Use:
-				if len(ev.tool_call.name) > 0 {
+				if len(ev.action_summary) > 0 {
+					set_owned_str(&st.ask_tool_status, ev.action_summary, st.allocator)
+				} else if len(ev.tool_call.name) > 0 {
 					set_owned_str(&st.ask_tool_status, fmt.tprintf("Researching via %s...", ev.tool_call.name), st.allocator)
 				}
 			case .Done:
@@ -2547,6 +2552,10 @@ app_state_export_schedule_for_device :: proc(st: ^App_State, schedule_id: i64) -
 		return false
 	}
 	data_dir := app_state_voice_data_dir(st, context.temp_allocator)
+	if len(data_dir) == 0 {
+		show_toast(st, "Could not resolve private data directory for schedule export", "", .Warning)
+		return false
+	}
 	out_dir, jerr := os.join_path([]string{data_dir, "schedules"}, context.temp_allocator)
 	if jerr != nil {
 		return false

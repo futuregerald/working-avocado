@@ -177,7 +177,10 @@ resolve_redirect_url :: proc(base_url: string, location: string, allocator := co
 	if strings.has_prefix(lower, "https://") {
 		return strings.clone(loc, allocator), true
 	}
-	if strings.has_prefix(lower, "http://") {
+	if strings.has_prefix(loc, "//") {
+		return strings.concatenate([]string{"https:", loc}, allocator), true
+	}
+	if strings.contains(loc, "://") {
 		return "", false
 	}
 	scheme_sep := strings.index(base_url, "://")
@@ -186,13 +189,22 @@ resolve_redirect_url :: proc(base_url: string, location: string, allocator := co
 	}
 	rest := base_url[scheme_sep + 3:]
 	origin := base_url
+	path_part := "/"
 	if slash := strings.index_byte(rest, '/'); slash >= 0 {
 		origin = base_url[:scheme_sep + 3 + slash]
+		path_part = rest[slash:]
 	}
 	if strings.has_prefix(loc, "/") {
 		return strings.concatenate([]string{origin, loc}, allocator), true
 	}
-	return strings.concatenate([]string{origin, "/", loc}, allocator), true
+	if q := strings.index_byte(path_part, '?'); q >= 0 {
+		path_part = path_part[:q]
+	}
+	dir := "/"
+	if last_sl := strings.last_index_byte(path_part, '/'); last_sl >= 0 {
+		dir = path_part[:last_sl + 1]
+	}
+	return strings.concatenate([]string{origin, dir, loc}, allocator), true
 }
 
 download_stt_model :: proc(
@@ -207,11 +219,13 @@ download_stt_model :: proc(
 	dns_resolver: ai.DNS_Resolver_Proc = nil,
 	dns_resolver_user: rawptr = nil,
 	allocator := context.allocator,
+	max_bytes: int = MAX_MODEL_DOWNLOAD_BYTES,
 ) -> (final_path: string, ok: bool, err_msg: string) {
 	trimmed_url := strings.trim_space(url)
-	if !strings.has_prefix(trimmed_url, MODEL_URL_PREFIX) {
+	if trimmed_url != TINY_EN_MODEL_URL || sys.has_dotdot_segment(trimmed_url) {
 		return "", false, strings.clone("Model download URL is not in the pinned Hugging Face allowlist", allocator)
 	}
+	eff_max_bytes := clamp(max_bytes, 1, MAX_MODEL_DOWNLOAD_BYTES)
 	if !is_valid_sha256_hex(strings.trim_space(expected_sha256)) {
 		return "", false, strings.clone("Model download requires a valid 64-character SHA-256 checksum", allocator)
 	}
@@ -242,7 +256,7 @@ download_stt_model :: proc(
 			method             = .Get,
 			url                = cur_url,
 			timeout_ms         = 120_000,
-			max_response_bytes = MAX_MODEL_DOWNLOAD_BYTES,
+			max_response_bytes = eff_max_bytes,
 			follow_redirects   = false,
 		}
 		r := eff_transport.send(eff_transport.user, req, cancel_flag, context.allocator)
@@ -282,7 +296,7 @@ download_stt_model :: proc(
 	if resp.status_code < 200 || resp.status_code >= 300 {
 		return "", false, fmt.aprintf("Model download returned HTTP %d", resp.status_code, allocator = allocator)
 	}
-	if len(resp.body) == 0 || len(resp.body) > MAX_MODEL_DOWNLOAD_BYTES {
+	if len(resp.body) == 0 || len(resp.body) > eff_max_bytes {
 		return "", false, strings.clone("Downloaded model size is empty or exceeds the 100 MiB safety limit", allocator)
 	}
 	if progress_cb != nil {
@@ -742,6 +756,14 @@ voice_session_cancel :: proc(vs: ^Voice_Session) {
 	sync.mutex_lock(&vs.mu)
 	vs.generation += 1
 	vs.kind = .Idle
+	if vs.has_stt_result {
+		destroy_stt_result(&vs.stt_result, vs.allocator)
+		vs.has_stt_result = false
+	}
+	if vs.has_dl_result {
+		destroy_model_download_result(&vs.dl_result, vs.allocator)
+		vs.has_dl_result = false
+	}
 	sync.mutex_unlock(&vs.mu)
 }
 

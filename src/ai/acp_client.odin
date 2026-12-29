@@ -691,6 +691,21 @@ acp_format_error_with_stderr :: proc(base_msg: string, stderr_bytes: []u8, extra
 	return sec.redact_text(raw, extras_slice, allocator)
 }
 
+@(private="file")
+sanitize_xml_attr_name :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, len(raw) + 4, allocator)
+	for i in 0 ..< len(raw) {
+		ch := raw[i]
+		if ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == '&' || ch < 0x20 || ch == 0x7f {
+			continue
+		}
+		strings.write_byte(&sb, ch)
+	}
+	res := strings.trim_space(strings.to_string(sb))
+	return res if len(res) > 0 else "tool"
+}
+
 acp_run_prompt :: proc(
 	cfg: Inference_Config,
 	req: Prompt_Request,
@@ -917,8 +932,9 @@ acp_run_prompt :: proc(
 				sink(sink_user, Stream_Event{kind = .Done})
 				return
 			}
+			safe_attr := sanitize_xml_attr_name(tc.name, context.temp_allocator)
 			if tc_idx >= MAX_TOOL_CALLS_PER_ROUND || total_tool_calls >= MAX_TOTAL_TOOL_CALLS {
-				fmt.sbprintf(&res_sb, "<working_avocado_action_result name=\"%s\" error=\"true\">Tool limit reached for this turn.</working_avocado_action_result>\n", neutralize_web_data_tags(tc.name))
+				fmt.sbprintf(&res_sb, "<working_avocado_action_result name=\"%s\" error=\"true\">Tool limit reached for this turn.</working_avocado_action_result>\n", safe_attr)
 				continue
 			}
 			if is_untrusted_web_tool(tc.name) {
@@ -929,9 +945,7 @@ acp_run_prompt :: proc(
 			eff_tc.origin = .ACP
 			if is_mutation_tool(tc.name) {
 				if mutations_used >= MAX_MUTATIONS_PER_TURN {
-					tr_cap := tool_executor.execute(tool_executor.user, eff_tc, cancel_flag, context.allocator)
-					destroy_tool_result(&tr_cap, context.allocator)
-					fmt.sbprintf(&res_sb, "<working_avocado_action_result name=\"%s\" error=\"true\">Mutation limit reached (max 8 per turn).</working_avocado_action_result>\n", neutralize_web_data_tags(tc.name))
+					fmt.sbprintf(&res_sb, "<working_avocado_action_result name=\"%s\" error=\"true\">Mutation limit reached (max 8 per turn).</working_avocado_action_result>\n", safe_attr)
 					continue
 				}
 				mutations_used += 1
@@ -945,9 +959,9 @@ acp_run_prompt :: proc(
 					action_summary = tr.action_summary,
 				})
 			}
-			safe_body := wrap_untrusted_web_data(tr.content, tc.name, context.temp_allocator)
+			safe_body := wrap_untrusted_web_data(tr.content, safe_attr, context.temp_allocator)
 			err_attr := "true" if tr.is_error else "false"
-			fmt.sbprintf(&res_sb, "<working_avocado_action_result name=\"%s\" error=\"%s\">\n%s\n</working_avocado_action_result>\n", neutralize_web_data_tags(tc.name), err_attr, safe_body)
+			fmt.sbprintf(&res_sb, "<working_avocado_action_result name=\"%s\" error=\"%s\">\n%s\n</working_avocado_action_result>\n", safe_attr, err_attr, safe_body)
 			destroy_tool_result(&tr, context.allocator)
 		}
 		strings.write_string(&res_sb, "Continue responding to the user based on the action results above. Emit another <working_avocado_action> only if needed.")

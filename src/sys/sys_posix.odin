@@ -406,7 +406,7 @@ secure_wipe_and_remove_file :: proc(path: string) -> bool {
 		return false
 	}
 	c_path := strings.clone_to_cstring(expanded, context.temp_allocator)
-	fd := posix.open(c_path, {.WRONLY, .NOFOLLOW, .CLOEXEC})
+	fd := posix.open(c_path, {.WRONLY, .NOFOLLOW, .CLOEXEC, .NONBLOCK})
 	if fd < 0 {
 		return false
 	}
@@ -486,6 +486,17 @@ stop_subprocess_posix :: proc(p: os.Process) {
 	_, _ = os.process_wait(p, 1 * time.Second)
 }
 
+@(private="file")
+g_subproc_posix_mu: sync.Mutex
+
+@(private="file")
+set_fd_cloexec_posix :: proc(f: ^os.File) {
+	if f == nil {
+		return
+	}
+	_ = posix.fcntl(posix.FD(os.fd(f)), .SETFD, posix.FD_CLOEXEC)
+}
+
 run_subprocess_bounded :: proc(
 	argv: []string,
 	timeout_ms: i32,
@@ -499,24 +510,44 @@ run_subprocess_bounded :: proc(
 	eff_max := max_stdout if max_stdout > 0 else 256 * 1024
 	eff_timeout := timeout_ms if timeout_ms > 0 else 45_000
 
+	sync.mutex_lock(&g_subproc_posix_mu)
+	in_r, in_w, perr0 := os.pipe()
+	if perr0 != nil {
+		sync.mutex_unlock(&g_subproc_posix_mu)
+		return "", -1, false, strings.clone("Failed to create subprocess stdin pipe", allocator)
+	}
 	out_r, out_w, perr1 := os.pipe()
 	if perr1 != nil {
+		_ = os.close(in_r)
+		_ = os.close(in_w)
+		sync.mutex_unlock(&g_subproc_posix_mu)
 		return "", -1, false, strings.clone("Failed to create subprocess stdout pipe", allocator)
 	}
 	err_r, err_w, perr2 := os.pipe()
 	if perr2 != nil {
+		_ = os.close(in_r)
+		_ = os.close(in_w)
 		_ = os.close(out_r)
 		_ = os.close(out_w)
+		sync.mutex_unlock(&g_subproc_posix_mu)
 		return "", -1, false, strings.clone("Failed to create subprocess stderr pipe", allocator)
 	}
 
+	set_fd_cloexec_posix(in_w)
+	set_fd_cloexec_posix(out_r)
+	set_fd_cloexec_posix(err_r)
+	_ = os.close(in_w)
+
 	p, serr := os.process_start(os.Process_Desc{
 		command = argv,
+		stdin   = in_r,
 		stdout  = out_w,
 		stderr  = err_w,
 	})
+	_ = os.close(in_r)
 	_ = os.close(out_w)
 	_ = os.close(err_w)
+	sync.mutex_unlock(&g_subproc_posix_mu)
 	if serr != nil {
 		_ = os.close(out_r)
 		_ = os.close(err_r)

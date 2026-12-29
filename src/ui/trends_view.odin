@@ -78,6 +78,30 @@ on_sched_hour_inc :: proc(user: rawptr) {
 }
 
 @(private="file")
+on_sched_minute_toggle :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.sched_minute_draft = 30 if st.sched_minute_draft == 0 else 0
+}
+
+@(private="file")
+on_sched_weekday_inc :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.sched_weekday_draft = (st.sched_weekday_draft + 1) % 7
+}
+
+@(private="file")
+on_sched_interval_cycle :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	switch st.sched_interval_draft {
+	case 4:  st.sched_interval_draft = 6
+	case 6:  st.sched_interval_draft = 12
+	case 12: st.sched_interval_draft = 24
+	case 24: st.sched_interval_draft = 48
+	case:    st.sched_interval_draft = 4
+	}
+}
+
+@(private="file")
 on_sched_create_click :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	if st == nil || st.db_store == nil { return }
@@ -168,6 +192,11 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 	case .Interval_Hours: cad_idx = 3
 	}
 
+	active_sched_cnt := 0
+	for sc in st.schedules {
+		if sc.enabled { active_sched_cnt += 1 }
+	}
+
 	nodes := make([dynamic]ui.Node, 0, len(st.schedules) + len(st.schedule_runs) + 8, context.temp_allocator)
 	append(&nodes, ui.row(
 		ui.col(
@@ -176,42 +205,68 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 			st = ui.Style{gap = f32(2), flex = f32(1)},
 		),
 		cav.pill(cav.Pill_Props{
-			label   = fmt.tprintf("%d active", len(st.schedules)),
-			tone    = .Green if len(st.schedules) > 0 else .Neutral,
+			label   = fmt.tprintf("%d active", active_sched_cnt),
+			tone    = .Green if active_sched_cnt > 0 else .Neutral,
 			compact = true,
 		}),
 		st = ui.Style{gap = f32(8), align_items = .Center},
 	))
 
-	time_btn_lbl := fmt.tprintf("%02d:%02d", clamp(st.sched_hour_draft, 0, 23), clamp(st.sched_minute_draft, 0, 59))
-	creator := scene.col(
-		ui.row(
-			ui.input(
-				st.sched_name_draft,
-				on_change   = ui.String_Binding{on_change = on_sched_name_change, user = st},
-				placeholder = "Schedule name (e.g. Morning Hunt)",
-				width       = 210,
-				height      = 32,
-				key         = "sched-name-input",
-			),
-			cav.segmented_tabs(cav.Segmented_Tabs_Props{
-				key       = "sched-cadence-seg",
-				options   = cad_opts[:],
-				active    = cad_idx,
-				on_change = ui.Int_Binding{on_change = on_sched_cadence_seg, user = st},
-				height    = 32,
-				min_tab_w = 68,
-			}),
-			cav.button(cav.Button_Props{
-				key      = "sched-hour-btn",
-				label    = time_btn_lbl,
-				icon     = .Clock,
+	top_creator_items := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+	append(&top_creator_items, ui.input(
+		st.sched_name_draft,
+		on_change   = ui.String_Binding{on_change = on_sched_name_change, user = st},
+		placeholder = "Schedule name (e.g. Morning Hunt)",
+		width       = 200,
+		height      = 32,
+		key         = "sched-name-input",
+	))
+	append(&top_creator_items, cav.segmented_tabs(cav.Segmented_Tabs_Props{
+		key       = "sched-cadence-seg",
+		options   = cad_opts[:],
+		active    = cad_idx,
+		on_change = ui.Int_Binding{on_change = on_sched_cadence_seg, user = st},
+		height    = 32,
+		min_tab_w = 66,
+	}))
+	if st.sched_cadence_draft == .Interval_Hours {
+		append(&top_creator_items, cav.button(cav.Button_Props{
+			key      = "sched-interval-btn",
+			label    = fmt.tprintf("Every %dh", clamp(st.sched_interval_draft, 1, 168)),
+			icon     = .Clock,
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_sched_interval_cycle, st),
+		}))
+	} else {
+		if st.sched_cadence_draft == .Weekly {
+			append(&top_creator_items, cav.button(cav.Button_Props{
+				key      = "sched-weekday-btn",
+				label    = hunt.weekday_short_label(st.sched_weekday_draft),
 				variant  = .Secondary,
 				size     = .Compact,
-				on_click = ui.call(on_sched_hour_inc, st),
-			}),
-			st = ui.Style{gap = f32(8), align_items = .Center},
-		),
+				on_click = ui.call(on_sched_weekday_inc, st),
+			}))
+		}
+		append(&top_creator_items, cav.button(cav.Button_Props{
+			key      = "sched-hour-btn",
+			label    = fmt.tprintf("%02d", clamp(st.sched_hour_draft, 0, 23)),
+			icon     = .Clock,
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_sched_hour_inc, st),
+		}))
+		append(&top_creator_items, cav.button(cav.Button_Props{
+			key      = "sched-min-btn",
+			label    = fmt.tprintf(":%02d", clamp(st.sched_minute_draft, 0, 59)),
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_sched_minute_toggle, st),
+		}))
+	}
+
+	creator := scene.col(
+		ui.row(..top_creator_items[:], st = ui.Style{gap = f32(8), align_items = .Center}),
 		ui.row(
 			ui.input(
 				st.sched_queries_draft,

@@ -194,3 +194,73 @@ test_direct_loop_propagates_untrusted_web_taint_within_same_round :: proc(t: ^te
 	testing.expect(t, st.saw_after_web)
 	testing.expect(t, strings.contains(strings.to_string(cap.sb), "Done safely."))
 }
+
+@(private="file")
+Cap_Exec_State :: struct {
+	mut_calls: int,
+}
+
+@(private="file")
+cap_exec_proc :: proc(user: rawptr, call: Tool_Call, cancel_flag: ^bool, allocator: mem.Allocator) -> Tool_Result {
+	_ = cancel_flag
+	st := cast(^Cap_Exec_State)user
+	if is_mutation_tool(call.name) {
+		st.mut_calls += 1
+	}
+	return Tool_Result{
+		tool_call_id = strings.clone(call.id, allocator),
+		content      = strings.clone(`{"error":"simulated validation error"}`, allocator),
+		is_error     = st.mut_calls == 1,
+	}
+}
+
+@(test)
+test_direct_loop_enforces_8_mutation_cap_without_calling_executor :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	r1 := `{"id":"m1","content":[` +
+		`{"type":"tool_use","id":"t1","name":"set_role_stage","input":{"stage":"Applied"}},` +
+		`{"type":"tool_use","id":"t2","name":"set_role_stage","input":{"stage":"Applied"}},` +
+		`{"type":"tool_use","id":"t3","name":"set_role_stage","input":{"stage":"Applied"}},` +
+		`{"type":"tool_use","id":"t4","name":"set_role_stage","input":{"stage":"Applied"}}` +
+		`],"stop_reason":"tool_use"}`
+	r2 := `{"id":"m2","content":[` +
+		`{"type":"tool_use","id":"t5","name":"set_role_stage","input":{"stage":"Applied"}},` +
+		`{"type":"tool_use","id":"t6","name":"set_role_stage","input":{"stage":"Applied"}},` +
+		`{"type":"tool_use","id":"t7","name":"set_role_stage","input":{"stage":"Applied"}},` +
+		`{"type":"tool_use","id":"t8","name":"set_role_stage","input":{"stage":"Applied"}}` +
+		`],"stop_reason":"tool_use"}`
+	r3 := `{"id":"m3","content":[` +
+		`{"type":"tool_use","id":"t9","name":"set_role_stage","input":{"stage":"Offer"}}` +
+		`],"stop_reason":"tool_use"}`
+	r4 := `{"id":"m4","content":[{"type":"text","text":"Capped safely."}],"stop_reason":"end_turn"}`
+
+	resps := [4]string{r1, r2, r3, r4}
+	hst := Taint_HTTP_State{resps = resps[:]}
+	jnet.mock_on_handler(&mt, .Post, ANTHROPIC_MESSAGES_URL, taint_http_handler, &hst)
+
+	st := Cap_Exec_State{}
+	cap := Stream_Capture_Test{}
+	strings.builder_init_len_cap(&cap.sb, 0, 128, context.allocator)
+	defer strings.builder_destroy(&cap.sb)
+
+	cfg := Inference_Config{
+		provider = .Direct_Anthropic,
+		api_key  = strings.concatenate({"sk-", "ant-", "cap-test-key"}, context.temp_allocator),
+	}
+	req := Prompt_Request{
+		system_prompt = "Test",
+		messages      = []Chat_Message{{role = .User, content = "Run 9 mutations"}},
+		tools         = all_app_tool_defs(context.temp_allocator),
+		max_tokens    = 256,
+	}
+	exec := Tool_Executor{user = &st, execute = cap_exec_proc}
+	direct_run_prompt_with_tools(cfg, req, jnet.mock_transport_as_transport(&mt), nil, stream_capture_sink, &cap, exec, 5)
+
+	testing.expect_value(t, st.mut_calls, MAX_MUTATIONS_PER_TURN)
+	testing.expect(t, strings.contains(strings.to_string(cap.sb), "Capped safely."))
+}
