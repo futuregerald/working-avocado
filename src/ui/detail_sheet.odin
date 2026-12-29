@@ -8,6 +8,7 @@ import "jatelo:render"
 import "jatelo:scene"
 import "jatelo:ui"
 import "../ai"
+import "../hunt"
 import "../model"
 import store "../store"
 import "../sys"
@@ -50,9 +51,39 @@ on_feedback_click :: proc(user: rawptr) {
 	}
 	next_kind := model.Feedback_Kind.None if role.feedback == c.kind else c.kind
 	if db.error_ok(store.set_role_feedback(c.st.db_store, prof.id, role.id, next_kind)) {
-		app_state_reload_roles(c.st)
+		app_state_recompute_taste_and_rescore(c.st)
 		msg := "Noted - will prioritize similar roles" if next_kind == .Like else ("Noted - will show fewer like this" if next_kind == .Pass else "Feedback cleared")
 		show_toast(c.st, msg, "", .Info)
+	}
+}
+
+@(private="file")
+on_refresh_jd_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_refresh_selected_jd(st)
+}
+
+@(private="file")
+on_browser_back :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	if st != nil && st.webview.go_back != nil {
+		st.webview.go_back(st.webview.user)
+	}
+}
+
+@(private="file")
+on_browser_forward :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	if st != nil && st.webview.go_forward != nil {
+		st.webview.go_forward(st.webview.user)
+	}
+}
+
+@(private="file")
+on_browser_reload :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	if st != nil && st.webview.reload != nil {
+		st.webview.reload(st.webview.user)
 	}
 }
 
@@ -131,6 +162,7 @@ on_save_resume_paste :: proc(user: rawptr) {
 	}
 	if db.error_ok(store.upsert_primary_resume(st.db_store, prof.id, .Paste, st.primary_resume.file_path, st.resume_paste_draft)) {
 		app_state_reload_roles(st)
+		app_state_recompute_taste_and_rescore(st, true)
 		show_toast(st, "Resume text saved locally", "", .Success)
 	}
 }
@@ -257,11 +289,15 @@ on_save_new_note :: proc(user: rawptr) {
 	if len(strings.trim_space(st.new_note_draft)) == 0 {
 		return
 	}
-	_, err := store.create_note(st.db_store, prof.id, role.id, st.new_note_draft, st.new_note_ai_learn)
+	was_learn := st.new_note_ai_learn
+	_, err := store.create_note(st.db_store, prof.id, role.id, st.new_note_draft, was_learn)
 	if db.error_ok(err) {
 		set_owned_str(&st.new_note_draft, "", st.allocator)
 		st.new_note_ai_learn = false
 		app_state_reload_selected_role_details(st)
+		if was_learn {
+			app_state_recompute_taste_and_rescore(st)
+		}
 		show_toast(st, "Private note saved", "", .Success)
 	}
 }
@@ -286,6 +322,7 @@ on_note_ai_change :: proc(val: bool, user: rawptr) {
 				break
 			}
 		}
+		app_state_recompute_taste_and_rescore(c.st)
 		show_toast(c.st, "AI learning ON for this note" if val else "Note kept strictly private", "", .Info)
 	}
 }
@@ -319,6 +356,7 @@ on_save_edit_note :: proc(user: rawptr) {
 		st.editing_note_id = 0
 		set_owned_str(&st.editing_note_draft, "", st.allocator)
 		app_state_reload_selected_role_details(st)
+		app_state_recompute_taste_and_rescore(st)
 		show_toast(st, "Note updated", "", .Success)
 	}
 }
@@ -342,6 +380,7 @@ on_delete_note :: proc(user: rawptr) {
 			c.st.editing_note_id = 0
 		}
 		app_state_reload_selected_role_details(c.st)
+		app_state_recompute_taste_and_rescore(c.st)
 		show_toast(c.st, "Note deleted", "", .Info)
 	}
 }
@@ -517,6 +556,7 @@ on_vault_ai_change :: proc(val: bool, user: rawptr) {
 			}
 		}
 		app_state_reload_summaries(c.st)
+		app_state_recompute_taste_and_rescore(c.st)
 		show_toast(c.st, "Vault item shared with AI" if val else "Vault item kept private", "", .Info)
 	}
 }
@@ -557,6 +597,7 @@ on_vault_delete :: proc(user: rawptr) {
 	if db.error_ok(store.delete_vault_item(c.st.db_store, prof.id, c.item_id)) {
 		app_state_reload_selected_role_details(c.st)
 		app_state_reload_summaries(c.st)
+		app_state_recompute_taste_and_rescore(c.st)
 		show_toast(c.st, "Removed from Offer Vault", "", .Info)
 	}
 }
@@ -721,26 +762,52 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		)
 
 	case .Full_JD:
+		fetching_jd := hunt.runner_status(&st.hunt_runner) == .Fetching_JD
+		comp_mode_txt := fmt.tprintf("%s · %s", role.comp_display if len(role.comp_display) > 0 else "Compensation unlisted", model.work_mode_label(role.work_mode))
+		if len(role.full_jd_benefits) > 0 {
+			comp_mode_txt = fmt.tprintf("%s\n%s", comp_mode_txt, role.full_jd_benefits)
+		}
 		body = ui.col(
+			ui.row(
+				cav.button(cav.Button_Props{
+					key      = "jd-refresh-btn",
+					label    = "Refreshing..." if fetching_jd else "Refresh JD",
+					variant  = .Secondary,
+					size     = .Compact,
+					disabled = fetching_jd || len(role.apply_url) == 0,
+					on_click = ui.call(on_refresh_jd_click, st),
+				}),
+				ui.flex_spacer(),
+				cav.button(cav.Button_Props{
+					key      = "jd-source-link-btn",
+					label    = "Open Source Link",
+					icon     = .External_Link,
+					variant  = .Ghost,
+					size     = .Compact,
+					disabled = len(role.apply_url) == 0,
+					on_click = ui.call(on_popout_browser, st),
+				}),
+				st = ui.Style{gap = f32(8), align_items = .Center},
+			),
 			cav.card(
 				cav.Card_Props{key = "jd-mandate", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("ROLE MANDATE", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
-				ui.text(role.full_jd_mandate if len(role.full_jd_mandate) > 0 else "No saved description yet.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg}),
+				ui.text("THE MANDATE", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				ui.text(role.full_jd_mandate if len(role.full_jd_mandate) > 0 else "No saved description yet. Click Refresh JD to pull the latest posting.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg}),
 			),
 			cav.card(
 				cav.Card_Props{key = "jd-resp", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("WHAT YOU'LL DO", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				ui.text("RESPONSIBILITIES", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
 				ui.text(role.full_jd_responsibilities if len(role.full_jd_responsibilities) > 0 else "See full employer posting.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
 			),
 			cav.card(
 				cav.Card_Props{key = "jd-req", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("WHAT THEY LOOK FOR", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				ui.text("REQUIREMENTS", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
 				ui.text(role.full_jd_requirements if len(role.full_jd_requirements) > 0 else "See full employer posting.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
 			),
 			cav.card(
 				cav.Card_Props{key = "jd-ben", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("COMPENSATION, BENEFITS & RHYTHM", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
-				ui.text(role.full_jd_benefits if len(role.full_jd_benefits) > 0 else role.comp_display, wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
+				ui.text("COMPENSATION & WORK MODE", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				ui.text(comp_mode_txt, wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
 			),
 			st = ui.Style{gap = f32(10), align_items = .Stretch},
 		)
@@ -750,35 +817,99 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		prefill_name := prof.display_name if has_prof else "Candidate"
 		prefill_email := prof.email if (has_prof && len(prof.email) > 0) else "saved-on-device@example.com"
 		resume_file := st.primary_resume.file_path if len(st.primary_resume.file_path) > 0 else "No resume file linked yet"
+		shown_url := st.webview_state.current_url if len(st.webview_state.current_url) > 0 else (role.apply_url if len(role.apply_url) > 0 else "No application URL saved")
+		url_max_w := max(f32(110), inner_w - 310)
+		wv_avail := st.webview_state.available
+
+		viewport_inner: ui.Node
+		if wv_avail {
+			viewport_inner = scene.col(
+				ui.text("Live employer portal mounted in this frame.", st = ui.Style{font_size = 12.0, color = p.fg_mute}),
+				padding      = scene.pad(14),
+				min_height   = 340,
+				bg           = p.surface,
+				radius       = 10,
+				border_width = 1,
+				border_color = p.line,
+				cross_align  = .Stretch,
+			)
+		} else {
+			viewport_inner = scene.col(
+				ui.text("Embedded browser surface unavailable in this mode", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
+				ui.text("Use Open in main browser above to complete the application in your default browser, then return here to mark Applied.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
+				ui.col(
+					ui.text(fmt.tprintf("Applicant: %s (%s)", prefill_name, prefill_email), st = ui.Style{font_size = 12.5, font_id = fnt_semi, color = p.fg}),
+					ui.text(fmt.tprintf("Resume ready: %s", resume_file), st = ui.Style{font_size = 12.0, color = p.fg2}),
+					st = ui.Style{gap = f32(4), padding_top = f32(8)},
+				),
+				spacing      = 6,
+				padding      = scene.pad(16),
+				min_height   = 340,
+				bg           = p.bg_subtle,
+				radius       = 10,
+				border_width = 1,
+				border_color = p.line,
+				cross_align  = .Stretch,
+			)
+		}
+		vp_id := ui.scoped_id("in-app-browser-viewport") | scene.WIDGET_ID_EXPLICIT_BIT
+		viewport_node, _ := scene.zone(&fc.sctx, viewport_inner, vp_id)
 
 		body = cav.card(
-			cav.Card_Props{key = "ov-browser-card", tier = .Hairline, padding = 14, gap = 10},
+			cav.Card_Props{key = "ov-browser-card", tier = .Hairline, padding = 12, gap = 10},
 			ui.row(
-				ui.text(role.apply_url if len(role.apply_url) > 0 else "No application URL saved", st = ui.Style{font_size = 12.0, font_id = fnt_semi, color = p.fg2}),
+				cav.button(cav.Button_Props{
+					key      = "browser-back-btn",
+					label    = "Back",
+					variant  = .Secondary,
+					size     = .Compact,
+					disabled = !wv_avail || !st.webview_state.can_go_back,
+					on_click = ui.call(on_browser_back, st),
+				}),
+				cav.button(cav.Button_Props{
+					key      = "browser-fwd-btn",
+					label    = "Fwd",
+					variant  = .Secondary,
+					size     = .Compact,
+					disabled = !wv_avail || !st.webview_state.can_go_forward,
+					on_click = ui.call(on_browser_forward, st),
+				}),
+				cav.button(cav.Button_Props{
+					key      = "browser-reload-btn",
+					label    = "Reload",
+					variant  = .Secondary,
+					size     = .Compact,
+					disabled = !wv_avail,
+					on_click = ui.call(on_browser_reload, st),
+				}),
+				scene.row(
+					ui.text(shown_url, max_width = url_max_w, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, font_id = fnt_semi, color = p.fg2}),
+					padding      = scene.pad_xy(9, 5),
+					bg           = p.bg_subtle,
+					radius       = 8,
+					border_width = 1,
+					border_color = p.line,
+					cross_align  = .Center,
+				),
 				ui.flex_spacer(),
 				cav.button(cav.Button_Props{
 					key      = "browser-popout-btn",
-					label    = "Pop out to browser",
+					label    = "Open in main browser",
 					icon     = .External_Link,
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_popout_browser, st),
 				}),
-				st = ui.Style{gap = f32(8), align_items = .Center},
+				st = ui.Style{gap = f32(6), align_items = .Center},
 			),
 			scene.col(
-				ui.text("System AutoFill works right here when you open the live employer portal. Your profile details stay ready on this device.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
-				padding      = scene.pad(10),
+				ui.text("System AutoFill works here; for browser password extensions, open in your main browser.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+				padding      = scene.pad_xy(10, 8),
 				bg           = p.yellow_callout,
 				radius       = 10,
 				border_width = 1,
 				border_color = p.line,
 				cross_align  = .Stretch,
-			),
-			ui.col(
-				ui.text(fmt.tprintf("Applicant: %s (%s)", prefill_name, prefill_email), st = ui.Style{font_size = 13.0, font_id = fnt_semi, color = p.fg}),
-				ui.text(fmt.tprintf("Resume ready: %s", resume_file), st = ui.Style{font_size = 12.5, color = p.fg2}),
-				st = ui.Style{gap = f32(4)},
 			),
 			ui.row(
 				cav.button(cav.Button_Props{
@@ -789,8 +920,11 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 					size     = .Compact,
 					on_click = ui.call(on_mark_applied, st),
 				}),
-				st = ui.Style{gap = f32(8)},
+				ui.flex_spacer(),
+				ui.text("HTTPS-only embedded view · your profile stays on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+				st = ui.Style{gap = f32(8), align_items = .Center},
 			),
+			viewport_node,
 		)
 	}
 
@@ -1738,9 +1872,11 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 		key = "detail-sheet-scroll",
 		st  = ui.Style{flex = f32(1)},
 	)
+	scroll_zone_id := ui.scoped_id("detail-sheet-scroll-zone") | scene.WIDGET_ID_EXPLICIT_BIT
+	sheet_scroll_zoned, _ := scene.zone(&fc.sctx, ui.box(sheet_scroll, st = ui.Style{flex = f32(1), align_items = .Stretch}), scroll_zone_id)
 
 	return ui.col(
-		ui.box(sheet_scroll, st = ui.Style{flex = f32(1), align_items = .Stretch}),
+		sheet_scroll_zoned,
 		build_action_dock(st, role, detail_w),
 		st = ui.Style{flex = f32(1), background = p.bg, align_items = .Stretch},
 	)

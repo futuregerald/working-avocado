@@ -8,8 +8,15 @@ import "jatelo:db"
 import "jatelo:render"
 import "jatelo:scene"
 import "jatelo:ui"
+import "../hunt"
 import "../model"
 import store "../store"
+
+@(private="file")
+on_find_roles_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_start_hunt(st)
+}
 
 @(private="file")
 on_refresh_quote :: proc(user: rawptr) {
@@ -352,6 +359,25 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 	}
 
 	sort_opts := [5]string{"Best match", "Newest first", "Highest pay", "Company A-Z", "Stage"}
+	hunting_now := hunt.runner_status(&st.hunt_runner) == .Hunting
+	enabled_sources := 0
+	for s in st.job_sources {
+		if s.enabled { enabled_sources += 1 }
+	}
+	discover_row := ui.row(
+		cav.button(cav.Button_Props{
+			key      = "queue-find-roles-btn",
+			label    = "Hunting..." if hunting_now else "Find roles",
+			icon     = .Search,
+			variant  = .Secondary,
+			size     = .Compact,
+			disabled = hunting_now,
+			on_click = ui.call(on_find_roles_click, st),
+		}),
+		ui.flex_spacer(),
+		ui.text(fmt.tprintf("%d sources", enabled_sources), st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+		st = ui.Style{gap = f32(8), align_items = .Center},
+	)
 	whisper_row := ui.row(
 		ui.text(whisper_txt, st = ui.Style{font_size = 12.0, color = p.fg_mute}),
 		ui.flex_spacer(),
@@ -441,6 +467,7 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 		quote_card,
 		search_input,
 		controls_row,
+		discover_row,
 		whisper_row,
 		spacing     = 8,
 		padding     = [4]f32{12, 12, 8, 12},

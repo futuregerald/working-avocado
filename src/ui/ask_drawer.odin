@@ -65,6 +65,12 @@ on_ask_quick_outreach :: proc(user: rawptr) {
 	app_state_send_ask_prompt(st, "Draft a concise 3-sentence outreach note to the hiring manager.")
 }
 
+@(private="file")
+on_ask_quick_research :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, "Research similar open roles using my taste profile and tracked job boards.")
+}
+
 build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	fc := ui.current_ctx()
 	if st == nil || fc == nil {
@@ -87,6 +93,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		anim.animate_f32(fc.anim, anim.transition_key_u64(u64(rid), 0xd4a3), target, anim.DUR_UNFURL, anim.EASE_OUT_QUINT),
 		0, 1,
 	)
+	st.ask_drawer_anim_p = drawer_p
 
 	if !st.ask_drawer_open && fc.sctx.widgets != nil {
 		mst := scene.widget_get(&fc.sctx, rid, .Dialog)
@@ -254,6 +261,13 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 					size     = .Compact,
 					on_click = ui.call(on_ask_quick_outreach, st),
 				}),
+				cav.button(cav.Button_Props{
+					key      = "ask-chip-research",
+					label    = "Research & find similar roles",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_research, st),
+				}),
 				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Start},
 			),
 			st = ui.Style{gap = f32(8), padding = f32(12), width = inner_w - 8, align_items = .Stretch},
@@ -277,11 +291,12 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 			))
 		}
 		if st.ask_busy || len(st.ask_streaming_reply) > 0 {
-			reply_txt := st.ask_streaming_reply if len(st.ask_streaming_reply) > 0 else "Thinking..."
+			reply_txt := st.ask_streaming_reply if len(st.ask_streaming_reply) > 0 else (st.ask_tool_status if len(st.ask_tool_status) > 0 else "Thinking...")
+			badge_lbl := "Researching" if len(st.ask_tool_status) > 0 else "Streaming"
 			append(&msg_nodes, scene.col(
 				ui.row(
 					ui.text("Avocado", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
-					cav.pill(cav.Pill_Props{label = "Streaming", tone = .Yellow, compact = true}),
+					cav.pill(cav.Pill_Props{label = badge_lbl, tone = .Yellow, compact = true}),
 					st = ui.Style{gap = f32(6), align_items = .Center},
 				),
 				ui.text(reply_txt, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg}),

@@ -448,7 +448,10 @@ parse_comp_from_text :: proc(text: string, allocator := context.temp_allocator) 
 @(private="file")
 classify_jd_heading :: proc(line: string) -> int {
 	trimmed := strings.trim_right(strings.trim_space(line), ":")
-	if len(trimmed) == 0 || len(trimmed) > 72 {
+	if len(trimmed) == 0 || len(trimmed) > 48 || strings.has_suffix(trimmed, ".") {
+		return -1
+	}
+	if len(strings.fields(trimmed, context.temp_allocator)) > 6 {
 		return -1
 	}
 	lower := strings.to_lower(trimmed, context.temp_allocator)

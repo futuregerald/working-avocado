@@ -241,7 +241,7 @@ seed_demo_profiles :: proc(s: ^Store) -> db.Error {
 			target_kws := "distributed systems, platform, cloud, remote, leadership"
 			pref_ind := "developer tools, cloud infrastructure, security"
 			min_comp := 260
-			if ps.slug != "devon-park" {
+			if ps.slug != "devon" {
 				target_titles = "Executive Assistant, Chief of Staff, Operations Lead"
 				target_kws = "executive operations, calendar, board prep, remote, travel"
 				pref_ind = "design studios, climate, creative technology"
@@ -282,7 +282,7 @@ seed_demo_profiles :: proc(s: ^Store) -> db.Error {
 				{kind = "greenhouse", slug_or_url = "vela-systems", label = "Vela Systems (Greenhouse)"},
 				{kind = "hn_algolia", slug_or_url = "Who is hiring remote", label = "HN Who is Hiring"},
 			}
-			if ps.slug != "devon-park" {
+			if ps.slug != "devon" {
 				sources = [3]Seed_Source{
 					{kind = "ashby", slug_or_url = "linden-studio", label = "Linden Studio (Ashby)"},
 					{kind = "lever", slug_or_url = "harbor-design", label = "Harbor Design (Lever)"},

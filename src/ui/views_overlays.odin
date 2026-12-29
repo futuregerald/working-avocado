@@ -663,6 +663,19 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		show_top_divider = true,
 	}))
 
+	enabled_srcs := 0
+	auto_srcs := 0
+	for js in st.job_sources {
+		if js.enabled { enabled_srcs += 1 }
+		if js.auto_discovered { auto_srcs += 1 }
+	}
+	disc_line := fmt.tprintf("%d active job sources (%d auto-discovered) · taste profile %s", enabled_srcs, auto_srcs, "synced" if st.has_profile_taste else "ready")
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title            = "Discovery & Taste",
+		subtitle         = disc_line,
+		show_top_divider = true,
+	}))
+
 	prof_summary := make([dynamic]string, 0, len(st.profiles), context.temp_allocator)
 	for pr in st.profiles {
 		append(&prof_summary, pr.display_name)
@@ -842,6 +855,7 @@ build_shortcuts_modal :: proc(st: ^App_State) -> ui.Node {
 build_command_palette :: proc(st: ^App_State) -> ui.Node {
 	actions := make([dynamic]ui.Palette_Action, 0, 16 + len(st.roles) + len(st.profiles), context.temp_allocator)
 	append(&actions, ui.Palette_Action{title = "Ask Avocado", category = "Assistant", shortcut = "", icon = .Sparkles})
+	append(&actions, ui.Palette_Action{title = "Find new roles (Hunt now)", category = "Discovery", shortcut = "", icon = .Search})
 	append(&actions, ui.Palette_Action{title = "Switch to List View", category = "View", shortcut = "L", icon = .List})
 	append(&actions, ui.Palette_Action{title = "Switch to Board View", category = "View", shortcut = "B", icon = .Columns})
 	append(&actions, ui.Palette_Action{title = "Toggle Light / Dark Theme", category = "Appearance", shortcut = "", icon = .Sun})
@@ -890,29 +904,31 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 			st.ask_drawer_open = true
 			st.settings_modal_open = false
 		case 1:
+			app_state_start_hunt(st)
+		case 2:
 			st.view = .Workbench
 			app_state_recompute_visible_roles(st)
-		case 2:
+		case 3:
 			st.view = .Kanban
 			app_state_recompute_visible_roles(st)
-		case 3:
+		case 4:
 			st.settings.dark_theme = !st.settings.dark_theme
 			app_state_apply_theme_and_motion(st)
 			app_state_persist_settings(st)
-		case 4:
-			st.view = .Resumes
 		case 5:
-			st.view = .Offers
+			st.view = .Resumes
 		case 6:
+			st.view = .Offers
+		case 7:
 			st.settings_modal_open = true
 			st.ask_drawer_open = false
 			app_state_refresh_saved_key_status(st)
-		case 7:
-			st.shortcuts_modal_open = true
 		case 8:
+			st.shortcuts_modal_open = true
+		case 9:
 			st.view = .Workbench
 			st.detail_tab = .Notes
-		case 9:
+		case 10:
 			st.view = .Workbench
 			st.detail_tab = .Offer
 		case:

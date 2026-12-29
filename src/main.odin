@@ -12,6 +12,7 @@ import jnet "jatelo:net"
 import "jatelo:platform"
 import "jatelo:ui"
 import "./ai"
+import "./hunt"
 import "./sec"
 import store "./store"
 import "./sys"
@@ -45,6 +46,12 @@ g_open_ask_on_start: bool
 g_open_settings_on_start: bool
 
 @(private="file")
+g_open_full_jd_on_start: bool
+
+@(private="file")
+g_open_browser_on_start: bool
+
+@(private="file")
 g_dark_override: Maybe(bool)
 
 @(private="file")
@@ -75,6 +82,10 @@ parse_cli_args :: proc() {
 			g_open_ask_on_start = true
 		} else if arg == "--open-settings" {
 			g_open_settings_on_start = true
+		} else if arg == "--open-full-jd" {
+			g_open_full_jd_on_start = true
+		} else if arg == "--open-browser" {
+			g_open_browser_on_start = true
 		} else if strings.has_prefix(arg, "--db=") {
 			if len(g_db_path) > 0 {
 				delete(g_db_path)
@@ -101,22 +112,37 @@ ai_wake_cb :: proc(user: rawptr) {
 }
 
 @(private="file")
+app_on_window_open :: proc(w: platform.Window_Handle) {
+	_ = wa_ui.app_state_attach_window(&g_state, w)
+}
+
+@(private="file")
 app_init :: proc() {
 	if g_dark_override != nil {
 		g_state.settings.dark_theme = g_dark_override.?
 	}
 	wa_ui.app_state_apply_theme_and_motion(&g_state)
 	ai.session_set_wake(&g_state.ai_session, ai_wake_cb, nil)
+	hunt.runner_set_wake(&g_state.hunt_runner, ai_wake_cb, nil)
 	if g_open_ask_on_start {
 		g_state.ask_drawer_open = true
 	} else if g_open_settings_on_start {
 		g_state.settings_modal_open = true
+	} else if g_open_full_jd_on_start {
+		g_state.view = .Workbench
+		g_state.detail_tab = .Overview
+		g_state.overview_sub = .Full_JD
+	} else if g_open_browser_on_start {
+		g_state.view = .Workbench
+		g_state.detail_tab = .Overview
+		g_state.overview_sub = .In_App_Browser
 	}
 }
 
 @(private="file")
 app_destroy :: proc() {
 	ai.session_set_wake(&g_state.ai_session, nil, nil)
+	hunt.runner_set_wake(&g_state.hunt_runner, nil, nil)
 	wa_ui.app_state_destroy(&g_state)
 	if g_store != nil {
 		store.close_store(g_store)
@@ -233,6 +259,11 @@ main :: proc() {
 		}
 	}
 
+	headless_or_smoke := os.get_env("JATELO_HEADLESS", context.temp_allocator) == "1" ||
+		has_nonempty_env("JATELO_SMOKE_FRAMES") ||
+		has_nonempty_env("JATELO_BENCH_FRAMES")
+	wv_ops := sys.WebView_Ops{} if headless_or_smoke else sys.production_webview_ops(context.allocator)
+
 	wa_ui.app_state_init(
 		&g_state,
 		g_store,
@@ -241,6 +272,8 @@ main :: proc() {
 		context.allocator,
 		secrets,
 		jnet.default_transport(),
+		nil,
+		wv_ops,
 	)
 
 	init_dark := g_state.settings.dark_theme
@@ -248,12 +281,13 @@ main :: proc() {
 	win_h := parse_env_dim("JATELO_HEIGHT", 900)
 
 	jatelo.run(jatelo.App{
-		title   = "Working Avocado",
-		size    = {win_w, win_h},
-		tokens  = cav.tokens_dark() if init_dark else cav.tokens_light(),
-		window  = platform.Window_Config{resizable = .Enabled, live_reflow = true, min_size = {960, 640}},
-		init    = app_init,
-		destroy = app_destroy,
-		view    = app_view,
+		title          = "Working Avocado",
+		size           = {win_w, win_h},
+		tokens         = cav.tokens_dark() if init_dark else cav.tokens_light(),
+		window         = platform.Window_Config{resizable = .Enabled, live_reflow = true, min_size = {960, 640}},
+		init           = app_init,
+		destroy        = app_destroy,
+		on_window_open = app_on_window_open,
+		view           = app_view,
 	})
 }

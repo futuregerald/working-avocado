@@ -12,6 +12,7 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 
 	process_pending_file_pick(st)
 	app_state_poll_ai(st, fc)
+	app_state_poll_hunt(st, fc)
 
 	clear(&st.prev_text_area_ids)
 	for tid in st.curr_text_area_ids {
@@ -73,12 +74,15 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 		toast_id,
 	)
 
+	ask_drawer_node := build_ask_drawer(st)
+	sync_embedded_webview(st, fc)
+
 	return ui.col(
 		top_hdr,
 		main_body,
 		build_filter_popover(st),
 		build_dock_stage_popover(st),
-		build_ask_drawer(st),
+		ask_drawer_node,
 		build_settings_modal(st),
 		build_shortcuts_modal(st),
 		build_command_palette(st),
