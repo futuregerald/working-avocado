@@ -1,0 +1,640 @@
+package hunt
+
+import "core:fmt"
+import "core:mem"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "../model"
+
+Runner_Status :: enum u8 {
+	Idle,
+	Hunting,
+	Fetching_JD,
+}
+
+Source_Run_Outcome :: struct {
+	source_id: i64,
+	err_msg:   string,
+}
+
+Hunt_Batch_Result :: struct {
+	profile_id:         i64,
+	roles:              []model.Role,
+	discovered_sources: []model.Job_Source,
+	source_outcomes:    []Source_Run_Outcome,
+	checked_count:      int,
+	err_msg:            string,
+}
+
+JD_Fetch_Outcome :: struct {
+	profile_id:         i64,
+	role_id:            i64,
+	ok:                 bool,
+	jd:                 Extracted_JD,
+	discovered_sources: []model.Job_Source,
+	err_msg:            string,
+}
+
+destroy_hunt_batch_result :: proc(b: ^Hunt_Batch_Result, alloc := context.allocator) {
+	if b == nil {
+		return
+	}
+	for i in 0 ..< len(b.roles) {
+		model.destroy_role(&b.roles[i], alloc)
+	}
+	delete(b.roles, alloc)
+	for i in 0 ..< len(b.discovered_sources) {
+		model.destroy_job_source(&b.discovered_sources[i], alloc)
+	}
+	delete(b.discovered_sources, alloc)
+	for i in 0 ..< len(b.source_outcomes) {
+		if len(b.source_outcomes[i].err_msg) > 0 {
+			delete(b.source_outcomes[i].err_msg, alloc)
+		}
+	}
+	delete(b.source_outcomes, alloc)
+	if len(b.err_msg) > 0 {
+		delete(b.err_msg, alloc)
+	}
+	b^ = {}
+}
+
+destroy_jd_fetch_outcome :: proc(o: ^JD_Fetch_Outcome, alloc := context.allocator) {
+	if o == nil {
+		return
+	}
+	destroy_extracted_jd(&o.jd, alloc)
+	for i in 0 ..< len(o.discovered_sources) {
+		model.destroy_job_source(&o.discovered_sources[i], alloc)
+	}
+	delete(o.discovered_sources, alloc)
+	if len(o.err_msg) > 0 {
+		delete(o.err_msg, alloc)
+	}
+	o^ = {}
+}
+
+Async_Runner :: struct {
+	mu:              sync.Mutex,
+	worker:          ^thread.Thread,
+	generation:      u64,
+	status:          Runner_Status,
+	cancel_flag:     bool,
+	wake_cb:         proc(user: rawptr),
+	wake_user:       rawptr,
+	has_hunt_result: bool,
+	hunt_result:     Hunt_Batch_Result,
+	has_jd_result:   bool,
+	jd_result:       JD_Fetch_Outcome,
+	allocator:       mem.Allocator,
+}
+
+@(private="file")
+Job_Kind :: enum u8 {
+	Hunt,
+	Fetch_JD,
+}
+
+@(private="file")
+Runner_Job :: struct {
+	runner:           ^Async_Runner,
+	kind:             Job_Kind,
+	generation:       u64,
+	profile_id:       i64,
+	role_id:          i64,
+	profile_subtitle: string,
+	resume_text:      string,
+	taste:            model.Profile_Taste,
+	sources:          []model.Job_Source,
+	existing_urls:    []string,
+	existing_keys:    []string,
+	raw_url:          string,
+	opts:             Fetch_Options,
+	allocator:        mem.Allocator,
+}
+
+@(private="file")
+clone_taste :: proc(t: model.Profile_Taste, alloc: mem.Allocator) -> model.Profile_Taste {
+	return model.Profile_Taste{
+		profile_id           = t.profile_id,
+		target_titles        = strings.clone(t.target_titles, alloc) if len(t.target_titles) > 0 else "",
+		target_keywords      = strings.clone(t.target_keywords, alloc) if len(t.target_keywords) > 0 else "",
+		avoid_keywords       = strings.clone(t.avoid_keywords, alloc) if len(t.avoid_keywords) > 0 else "",
+		preferred_industries = strings.clone(t.preferred_industries, alloc) if len(t.preferred_industries) > 0 else "",
+		avoided_industries   = strings.clone(t.avoided_industries, alloc) if len(t.avoided_industries) > 0 else "",
+		preferred_work_mode  = t.preferred_work_mode,
+		min_comp_k           = t.min_comp_k,
+		learned_boosts       = strings.clone(t.learned_boosts, alloc) if len(t.learned_boosts) > 0 else "",
+		learned_penalties    = strings.clone(t.learned_penalties, alloc) if len(t.learned_penalties) > 0 else "",
+		resume_hash          = strings.clone(t.resume_hash, alloc) if len(t.resume_hash) > 0 else "",
+		updated_at           = strings.clone(t.updated_at, alloc) if len(t.updated_at) > 0 else "",
+	}
+}
+
+@(private="file")
+clone_job_sources :: proc(srcs: []model.Job_Source, alloc: mem.Allocator) -> []model.Job_Source {
+	if len(srcs) == 0 {
+		return nil
+	}
+	out := make([]model.Job_Source, len(srcs), alloc)
+	for s, i in srcs {
+		out[i] = model.Job_Source{
+			id              = s.id,
+			profile_id      = s.profile_id,
+			kind            = s.kind,
+			slug_or_url     = strings.clone(s.slug_or_url, alloc) if len(s.slug_or_url) > 0 else "",
+			label           = strings.clone(s.label, alloc) if len(s.label) > 0 else "",
+			enabled         = s.enabled,
+			auto_discovered = s.auto_discovered,
+			last_checked_at = strings.clone(s.last_checked_at, alloc) if len(s.last_checked_at) > 0 else "",
+			last_error      = strings.clone(s.last_error, alloc) if len(s.last_error) > 0 else "",
+			created_at      = strings.clone(s.created_at, alloc) if len(s.created_at) > 0 else "",
+		}
+	}
+	return out
+}
+
+@(private="file")
+clone_string_slice :: proc(items: []string, alloc: mem.Allocator) -> []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, len(items), alloc)
+	for s, i in items {
+		out[i] = strings.clone(s, alloc) if len(s) > 0 else ""
+	}
+	return out
+}
+
+@(private="file")
+destroy_runner_job :: proc(job: ^Runner_Job) {
+	if job == nil {
+		return
+	}
+	alloc := job.allocator
+	if len(job.profile_subtitle) > 0 { delete(job.profile_subtitle, alloc) }
+	if len(job.resume_text) > 0 { delete(job.resume_text, alloc) }
+	model.destroy_profile_taste(&job.taste, alloc)
+	for i in 0 ..< len(job.sources) {
+		model.destroy_job_source(&job.sources[i], alloc)
+	}
+	delete(job.sources, alloc)
+	for s in job.existing_urls { if len(s) > 0 { delete(s, alloc) } }
+	delete(job.existing_urls, alloc)
+	for s in job.existing_keys { if len(s) > 0 { delete(s, alloc) } }
+	delete(job.existing_keys, alloc)
+	if len(job.raw_url) > 0 { delete(job.raw_url, alloc) }
+	free(job, alloc)
+}
+
+runner_init :: proc(r: ^Async_Runner, allocator := context.allocator) {
+	if r == nil {
+		return
+	}
+	r^ = Async_Runner{
+		status    = .Idle,
+		allocator = allocator,
+	}
+}
+
+runner_set_wake :: proc(r: ^Async_Runner, cb: proc(user: rawptr), user: rawptr = nil) {
+	if r == nil {
+		return
+	}
+	sync.mutex_lock(&r.mu)
+	r.wake_cb = cb
+	r.wake_user = user
+	sync.mutex_unlock(&r.mu)
+}
+
+@(private="file")
+join_runner_worker :: proc(r: ^Async_Runner) {
+	sync.mutex_lock(&r.mu)
+	w := r.worker
+	r.worker = nil
+	sync.mutex_unlock(&r.mu)
+	if w != nil {
+		thread.join(w)
+		thread.destroy(w)
+	}
+}
+
+runner_cancel :: proc(r: ^Async_Runner) {
+	if r == nil {
+		return
+	}
+	sync.atomic_store(&r.cancel_flag, true)
+	sync.mutex_lock(&r.mu)
+	r.generation += 1
+	r.status = .Idle
+	sync.mutex_unlock(&r.mu)
+}
+
+runner_status :: proc(r: ^Async_Runner) -> Runner_Status {
+	if r == nil {
+		return .Idle
+	}
+	sync.mutex_lock(&r.mu)
+	st := r.status
+	sync.mutex_unlock(&r.mu)
+	return st
+}
+
+runner_destroy :: proc(r: ^Async_Runner) {
+	if r == nil {
+		return
+	}
+	sync.atomic_store(&r.cancel_flag, true)
+	sync.mutex_lock(&r.mu)
+	r.wake_cb = nil
+	r.wake_user = nil
+	r.generation += 1
+	sync.mutex_unlock(&r.mu)
+
+	join_runner_worker(r)
+
+	sync.mutex_lock(&r.mu)
+	alloc := r.allocator
+	if r.has_hunt_result {
+		destroy_hunt_batch_result(&r.hunt_result, alloc)
+		r.has_hunt_result = false
+	}
+	if r.has_jd_result {
+		destroy_jd_fetch_outcome(&r.jd_result, alloc)
+		r.has_jd_result = false
+	}
+	r.status = .Idle
+	sync.mutex_unlock(&r.mu)
+}
+
+@(private="file")
+execute_hunt_job :: proc(job: ^Runner_Job) -> Hunt_Batch_Result {
+	alloc := job.allocator
+	opts := job.opts
+	opts.cancel_flag = &job.runner.cancel_flag
+
+	seen_urls := make(map[string]bool, len(job.existing_urls) + 32, context.temp_allocator)
+	for u in job.existing_urls {
+		cu := canonicalize_job_url(u, context.temp_allocator)
+		if len(cu) > 0 {
+			seen_urls[cu] = true
+		}
+	}
+	seen_keys := make(map[string]bool, len(job.existing_keys) + 32, context.temp_allocator)
+	for k in job.existing_keys {
+		lk := strings.to_lower(strings.trim_space(k), context.temp_allocator)
+		if len(lk) > 0 {
+			seen_keys[lk] = true
+		}
+	}
+	seen_srcs := make(map[string]bool, len(job.sources) + 16, context.temp_allocator)
+	for s in job.sources {
+		sk := fmt.tprintf("%s:%s", model.job_source_kind_label(s.kind), strings.to_lower(strings.trim_space(s.slug_or_url), context.temp_allocator))
+		seen_srcs[sk] = true
+	}
+
+	sctx: Scorer_Context
+	scorer_context_init(&sctx, job.resume_text, job.profile_subtitle, job.taste, context.temp_allocator)
+	defer scorer_context_destroy(&sctx)
+
+	roles_out := make([dynamic]model.Role, 0, 16, alloc)
+	srcs_out := make([dynamic]model.Job_Source, 0, 8, alloc)
+	outcomes := make([dynamic]Source_Run_Outcome, 0, len(job.sources), alloc)
+	checked := 0
+
+	for src in job.sources {
+		if sync.atomic_load(&job.runner.cancel_flag) {
+			break
+		}
+		if !src.enabled {
+			continue
+		}
+		checked += 1
+		disc_roles: []Discovered_Role
+		disc_srcs: []model.Job_Source
+		err_msg := ""
+		ok := false
+
+		switch src.kind {
+		case .Ashby:
+			disc_roles, err_msg, ok = fetch_ashby_board(src.slug_or_url, src.label, opts, context.temp_allocator)
+		case .Greenhouse:
+			disc_roles, err_msg, ok = fetch_greenhouse_board(src.slug_or_url, src.label, opts, context.temp_allocator)
+		case .Lever:
+			disc_roles, err_msg, ok = fetch_lever_board(src.slug_or_url, src.label, opts, context.temp_allocator)
+		case .HN_Algolia:
+			disc_roles, disc_srcs, err_msg, ok = fetch_hn_algolia(src.slug_or_url, opts, context.temp_allocator)
+		case .Careers_URL, .RSS_Blog:
+			disc_roles, disc_srcs, err_msg, ok = fetch_rss_or_careers_source(src.slug_or_url, src.label, opts, context.temp_allocator)
+		}
+
+		append(&outcomes, Source_Run_Outcome{
+			source_id = src.id,
+			err_msg   = strings.clone(err_msg, alloc) if (!ok && len(err_msg) > 0) else "",
+		})
+
+		for ns in disc_srcs {
+			sk := fmt.tprintf("%s:%s", model.job_source_kind_label(ns.kind), strings.to_lower(strings.trim_space(ns.slug_or_url), context.temp_allocator))
+			if seen_srcs[sk] {
+				continue
+			}
+			seen_srcs[sk] = true
+			append(&srcs_out, model.Job_Source{
+				profile_id      = job.profile_id,
+				kind            = ns.kind,
+				slug_or_url     = strings.clone(ns.slug_or_url, alloc),
+				label           = strings.clone(ns.label, alloc),
+				enabled         = true,
+				auto_discovered = true,
+			})
+		}
+
+		for dr in disc_roles {
+			canon_url := canonicalize_job_url(dr.apply_url, context.temp_allocator)
+			key := strings.to_lower(fmt.tprintf("%s|%s", strings.trim_space(dr.company), strings.trim_space(dr.title)), context.temp_allocator)
+			if len(canon_url) > 0 && seen_urls[canon_url] {
+				continue
+			}
+			if len(key) > 0 && seen_keys[key] {
+				continue
+			}
+			if len(canon_url) > 0 { seen_urls[canon_url] = true }
+			if len(key) > 0 { seen_keys[key] = true }
+
+			cand := model.Role{
+				profile_id               = job.profile_id,
+				company                  = dr.company,
+				title                    = dr.title,
+				comp_display             = dr.comp_display,
+				pay_max_k                = dr.pay_max_k,
+				location                 = dr.location,
+				work_mode                = dr.work_mode,
+				age_label                = dr.age_label if len(dr.age_label) > 0 else "Today",
+				age_days                 = dr.age_days,
+				stage                    = .Up_Next,
+				source                   = dr.source_label,
+				org_note                 = dr.org_note,
+				apply_url                = canon_url,
+				vibe_source              = dr.vibe_source,
+				vibe_text                = dr.vibe_text,
+				full_jd_mandate          = dr.full_jd_mandate,
+				full_jd_responsibilities = dr.full_jd_responsibilities,
+				full_jd_requirements     = dr.full_jd_requirements,
+				full_jd_benefits         = dr.full_jd_benefits,
+				is_new                   = true,
+			}
+			scored := score_role_with_ctx(cand, &sctx, context.temp_allocator)
+			vibe_txt := dr.vibe_text if len(dr.vibe_text) > 0 else scored.company_vibe_signals
+
+			append(&roles_out, model.Role{
+				profile_id               = job.profile_id,
+				company                  = strings.clone(dr.company, alloc),
+				title                    = strings.clone(dr.title, alloc),
+				comp_display             = strings.clone(dr.comp_display, alloc) if len(dr.comp_display) > 0 else "",
+				pay_max_k                = dr.pay_max_k,
+				location                 = strings.clone(dr.location, alloc) if len(dr.location) > 0 else "",
+				work_mode                = dr.work_mode,
+				fit_score                = scored.fit_score,
+				fit_tier                 = scored.fit_tier,
+				age_label                = strings.clone(cand.age_label, alloc),
+				age_days                 = dr.age_days,
+				stage                    = .Up_Next,
+				source                   = strings.clone(dr.source_label, alloc) if len(dr.source_label) > 0 else "",
+				org_note                 = strings.clone(dr.org_note, alloc) if len(dr.org_note) > 0 else "",
+				apply_url                = strings.clone(canon_url, alloc) if len(canon_url) > 0 else "",
+				why_fits                 = strings.clone(scored.fit_summary, alloc) if len(scored.fit_summary) > 0 else "",
+				vibe_source              = strings.clone(dr.vibe_source, alloc) if len(dr.vibe_source) > 0 else "",
+				vibe_text                = strings.clone(vibe_txt, alloc) if len(vibe_txt) > 0 else "",
+				stretch_note             = strings.clone(scored.stretch_reason, alloc) if len(scored.stretch_reason) > 0 else "",
+				full_jd_mandate          = strings.clone(dr.full_jd_mandate, alloc) if len(dr.full_jd_mandate) > 0 else "",
+				full_jd_responsibilities = strings.clone(dr.full_jd_responsibilities, alloc) if len(dr.full_jd_responsibilities) > 0 else "",
+				full_jd_requirements     = strings.clone(dr.full_jd_requirements, alloc) if len(dr.full_jd_requirements) > 0 else "",
+				full_jd_benefits         = strings.clone(dr.full_jd_benefits, alloc) if len(dr.full_jd_benefits) > 0 else "",
+				is_new                   = true,
+			})
+		}
+	}
+
+	return Hunt_Batch_Result{
+		profile_id         = job.profile_id,
+		roles              = roles_out[:],
+		discovered_sources = srcs_out[:],
+		source_outcomes    = outcomes[:],
+		checked_count      = checked,
+	}
+}
+
+@(private="file")
+runner_worker_proc :: proc(t: ^thread.Thread) {
+	job := cast(^Runner_Job)t.data
+	if job == nil {
+		return
+	}
+	context.allocator = job.allocator
+	defer free_all(context.temp_allocator)
+	defer destroy_runner_job(job)
+
+	r := job.runner
+	switch job.kind {
+	case .Hunt:
+		batch := execute_hunt_job(job)
+		wake_cb: proc(user: rawptr) = nil
+		wake_user: rawptr = nil
+		sync.mutex_lock(&r.mu)
+		if job.generation == r.generation && !sync.atomic_load(&r.cancel_flag) {
+			if r.has_hunt_result {
+				destroy_hunt_batch_result(&r.hunt_result, r.allocator)
+			}
+			r.hunt_result = batch
+			r.has_hunt_result = true
+			r.status = .Idle
+			wake_cb = r.wake_cb
+			wake_user = r.wake_user
+		} else {
+			destroy_hunt_batch_result(&batch, r.allocator)
+			if job.generation == r.generation {
+				r.status = .Idle
+			}
+		}
+		sync.mutex_unlock(&r.mu)
+		if wake_cb != nil {
+			wake_cb(wake_user)
+		}
+
+	case .Fetch_JD:
+		opts := job.opts
+		opts.cancel_flag = &r.cancel_flag
+		jd, srcs, err_msg, ok := fetch_and_parse_jd(job.raw_url, opts, r.allocator)
+		outcome := JD_Fetch_Outcome{
+			profile_id         = job.profile_id,
+			role_id            = job.role_id,
+			ok                 = ok,
+			jd                 = jd,
+			discovered_sources = srcs,
+			err_msg            = err_msg,
+		}
+		wake_cb: proc(user: rawptr) = nil
+		wake_user: rawptr = nil
+		sync.mutex_lock(&r.mu)
+		if job.generation == r.generation && !sync.atomic_load(&r.cancel_flag) {
+			if r.has_jd_result {
+				destroy_jd_fetch_outcome(&r.jd_result, r.allocator)
+			}
+			r.jd_result = outcome
+			r.has_jd_result = true
+			r.status = .Idle
+			wake_cb = r.wake_cb
+			wake_user = r.wake_user
+		} else {
+			destroy_jd_fetch_outcome(&outcome, r.allocator)
+			if job.generation == r.generation {
+				r.status = .Idle
+			}
+		}
+		sync.mutex_unlock(&r.mu)
+		if wake_cb != nil {
+			wake_cb(wake_user)
+		}
+	}
+}
+
+@(private="file")
+launch_runner_job :: proc(r: ^Async_Runner, job: ^Runner_Job, status: Runner_Status) -> bool {
+	if r == nil || job == nil {
+		return false
+	}
+	w := thread.create(runner_worker_proc)
+	if w == nil {
+		destroy_runner_job(job)
+		sync.mutex_lock(&r.mu)
+		r.status = .Idle
+		sync.mutex_unlock(&r.mu)
+		return false
+	}
+	w.data = job
+	sync.mutex_lock(&r.mu)
+	r.worker = w
+	r.status = status
+	sync.mutex_unlock(&r.mu)
+	thread.start(w)
+	return true
+}
+
+runner_start_hunt :: proc(
+	r: ^Async_Runner,
+	profile_id: i64,
+	profile_subtitle: string,
+	resume_text: string,
+	taste: model.Profile_Taste,
+	sources: []model.Job_Source,
+	existing_urls: []string,
+	existing_keys: []string,
+	opts: Fetch_Options,
+) -> bool {
+	if r == nil {
+		return false
+	}
+	sync.atomic_store(&r.cancel_flag, true)
+	join_runner_worker(r)
+
+	sync.mutex_lock(&r.mu)
+	r.generation += 1
+	gen := r.generation
+	alloc := r.allocator
+	if r.has_hunt_result {
+		destroy_hunt_batch_result(&r.hunt_result, alloc)
+		r.has_hunt_result = false
+	}
+	sync.mutex_unlock(&r.mu)
+
+	sync.atomic_store(&r.cancel_flag, false)
+
+	job := new(Runner_Job, alloc)
+	job^ = Runner_Job{
+		runner           = r,
+		kind             = .Hunt,
+		generation       = gen,
+		profile_id       = profile_id,
+		profile_subtitle = strings.clone(profile_subtitle, alloc) if len(profile_subtitle) > 0 else "",
+		resume_text      = strings.clone(resume_text, alloc) if len(resume_text) > 0 else "",
+		taste            = clone_taste(taste, alloc),
+		sources          = clone_job_sources(sources, alloc),
+		existing_urls    = clone_string_slice(existing_urls, alloc),
+		existing_keys    = clone_string_slice(existing_keys, alloc),
+		opts             = opts,
+		allocator        = alloc,
+	}
+	return launch_runner_job(r, job, .Hunting)
+}
+
+runner_start_fetch_jd :: proc(
+	r: ^Async_Runner,
+	profile_id: i64,
+	role_id: i64,
+	raw_url: string,
+	opts: Fetch_Options,
+) -> bool {
+	if r == nil || len(strings.trim_space(raw_url)) == 0 {
+		return false
+	}
+	sync.atomic_store(&r.cancel_flag, true)
+	join_runner_worker(r)
+
+	sync.mutex_lock(&r.mu)
+	r.generation += 1
+	gen := r.generation
+	alloc := r.allocator
+	if r.has_jd_result {
+		destroy_jd_fetch_outcome(&r.jd_result, alloc)
+		r.has_jd_result = false
+	}
+	sync.mutex_unlock(&r.mu)
+
+	sync.atomic_store(&r.cancel_flag, false)
+
+	job := new(Runner_Job, alloc)
+	job^ = Runner_Job{
+		runner     = r,
+		kind       = .Fetch_JD,
+		generation = gen,
+		profile_id = profile_id,
+		role_id    = role_id,
+		raw_url    = strings.clone(strings.trim_space(raw_url), alloc),
+		opts       = opts,
+		allocator  = alloc,
+	}
+	return launch_runner_job(r, job, .Fetching_JD)
+}
+
+runner_poll_hunt :: proc(r: ^Async_Runner, allocator := context.allocator) -> (Hunt_Batch_Result, bool) {
+	_ = allocator
+	if r == nil {
+		return {}, false
+	}
+	sync.mutex_lock(&r.mu)
+	defer sync.mutex_unlock(&r.mu)
+	if !r.has_hunt_result {
+		return {}, false
+	}
+	out := r.hunt_result
+	r.hunt_result = {}
+	r.has_hunt_result = false
+	return out, true
+}
+
+runner_poll_jd :: proc(r: ^Async_Runner, allocator := context.allocator) -> (JD_Fetch_Outcome, bool) {
+	_ = allocator
+	if r == nil {
+		return {}, false
+	}
+	sync.mutex_lock(&r.mu)
+	defer sync.mutex_unlock(&r.mu)
+	if !r.has_jd_result {
+		return {}, false
+	}
+	out := r.jd_result
+	r.jd_result = {}
+	r.has_jd_result = false
+	return out, true
+}
