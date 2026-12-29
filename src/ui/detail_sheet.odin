@@ -1305,7 +1305,7 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 				ui.icon_view(&fc.sctx, .Chevron_Down if is_open else .Chevron_Right, size = 14, color = p.fg_mute),
 				on_click       = ui.call(on_toggle_prep_accordion, tctx),
 				direction      = .Row,
-				st             = ui.Style{padding = f32(10), gap = f32(8), align_items = .Center, border_radius = f32(10), background = p.bg_subtle if is_open else p.surface},
+				st             = ui.Style{padding = f32(10), gap = f32(8), align_items = .Center, border_radius = f32(11), background = p.bg_subtle if is_open else render.Color{}},
 				hover_style    = ui.Style{background = p.bg_subtle},
 				a11y_label     = item.prompt,
 				key            = acc_key,
@@ -1341,6 +1341,7 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 			append(&q_nodes, scene.col(
 				header_btn,
 				drawer,
+				padding      = scene.pad(1),
 				bg           = p.surface,
 				radius       = 12,
 				border_width = 1,
@@ -1404,7 +1405,7 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 	})
 
 	action_bar: ui.Node
-	if inner_w < 600 {
+	if inner_w < 640 {
 		action_bar = ui.col(
 			ui.row(btn_research, btn_ask, st = ui.Style{gap = f32(8), align_items = .Center}),
 			ui.row(btn_custom, st = ui.Style{gap = f32(8), align_items = .Center}),

@@ -118,7 +118,7 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 			key      = "trends-audit-btn",
 			label    = audit_lbl,
 			icon     = .Clock,
-			variant  = .Secondary,
+			variant  = .Secondary if mt.stale_count > 0 else .Primary,
 			size     = .Compact,
 			disabled = is_auditing || len(st.roles) == 0,
 			on_click = ui.call(on_trends_audit_click, st),
@@ -127,7 +127,7 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 			key      = "trends-archive-stale-btn",
 			label    = fmt.tprintf("Archive stale (%d)", mt.stale_count) if mt.stale_count > 0 else "Archive stale",
 			icon     = .Archive,
-			variant  = .Primary,
+			variant  = .Primary if mt.stale_count > 0 else .Secondary,
 			size     = .Compact,
 			disabled = mt.stale_count == 0,
 			on_click = ui.call(on_trends_archive_click, st),
@@ -154,28 +154,22 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 	bar_w := clamp((win_w - 640) * 0.34, f32(120), f32(220))
 
 	stage_max := max(1, max(max(mt.stage_up_next, mt.stage_applied), max(mt.stage_interviewing, mt.stage_offer)))
-	funnel_card := ui.box(
-		cav.card(
-			cav.Card_Props{key = "trends-funnel-card", tier = .Hairline, padding = 14, gap = 8},
-			ui.text("Stage Conversion Funnel", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
-			trends_bar_row("Up Next", mt.stage_up_next, stage_max, stage_dot_color(p, .Up_Next), bar_w),
-			trends_bar_row("Applied", mt.stage_applied, stage_max, stage_dot_color(p, .Applied), bar_w),
-			trends_bar_row("Interviewing", mt.stage_interviewing, stage_max, stage_dot_color(p, .Interviewing), bar_w),
-			trends_bar_row("Offer", mt.stage_offer, stage_max, stage_dot_color(p, .Offer), bar_w),
-		),
-		st = ui.Style{flex = f32(1), align_items = .Stretch},
+	funnel_card := cav.card(
+		cav.Card_Props{key = "trends-funnel-card", tier = .Hairline, padding = 14, gap = 8},
+		ui.text("Stage Conversion Funnel", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
+		trends_bar_row("Up Next", mt.stage_up_next, stage_max, stage_dot_color(p, .Up_Next), bar_w),
+		trends_bar_row("Applied", mt.stage_applied, stage_max, stage_dot_color(p, .Applied), bar_w),
+		trends_bar_row("Interviewing", mt.stage_interviewing, stage_max, stage_dot_color(p, .Interviewing), bar_w),
+		trends_bar_row("Offer", mt.stage_offer, stage_max, stage_dot_color(p, .Offer), bar_w),
 	)
 
 	age_max := max(1, max(mt.age_fresh_3d, max(mt.age_aging_4_14d, mt.age_stale_15d_plus)))
-	age_card := ui.box(
-		cav.card(
-			cav.Card_Props{key = "trends-age-card", tier = .Hairline, padding = 14, gap = 8},
-			ui.text("Listing Age Distribution", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
-			trends_bar_row("Fresh (<= 3d)", mt.age_fresh_3d, age_max, p.green, bar_w),
-			trends_bar_row("Aging (4-14d)", mt.age_aging_4_14d, age_max, p.yellow, bar_w),
-			trends_bar_row("Older (15d+)", mt.age_stale_15d_plus, age_max, p.coral, bar_w),
-		),
-		st = ui.Style{flex = f32(1), align_items = .Stretch},
+	age_card := cav.card(
+		cav.Card_Props{key = "trends-age-card", tier = .Hairline, padding = 14, gap = 8},
+		ui.text("Listing Age Distribution", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
+		trends_bar_row("Fresh (0-3d)", mt.age_fresh_3d, age_max, p.green, bar_w),
+		trends_bar_row("Aging (4-14d)", mt.age_aging_4_14d, age_max, p.yellow if p.is_dark else p.ochre, bar_w),
+		trends_bar_row("Older (15d+)", mt.age_stale_15d_plus, age_max, p.coral, bar_w),
 	)
 
 	chan_rows := make([dynamic]ui.Node, 0, len(mt.top_channels) + 1, context.temp_allocator)
@@ -188,10 +182,7 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 			append(&chan_rows, trends_bar_row(ch.source, ch.count, ch_max, p.fg if !p.is_dark else p.yellow, bar_w))
 		}
 	}
-	channels_card := ui.box(
-		cav.card(cav.Card_Props{key = "trends-channels-card", tier = .Hairline, padding = 14, gap = 8}, ..chan_rows[:]),
-		st = ui.Style{flex = f32(1), align_items = .Stretch},
-	)
+	channels_card := cav.card(cav.Card_Props{key = "trends-channels-card", tier = .Hairline, padding = 14, gap = 8}, ..chan_rows[:])
 
 	skill_rows := make([dynamic]ui.Node, 0, len(mt.top_skills) + 1, context.temp_allocator)
 	append(&skill_rows, ui.text("Top Recurring Skills vs. Resume Coverage", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}))
@@ -203,18 +194,29 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 				ui.text(sk.skill, st = ui.Style{font_size = 12.5, font_id = fnt_semi, color = p.fg}),
 				ui.flex_spacer(),
 				ui.text(fmt.tprintf("%d %s", sk.count, "role" if sk.count == 1 else "roles"), st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-				cav.pill(cav.Pill_Props{
-					label   = "Covered" if sk.covered_in_resume else "Gap",
-					tone    = .Green if sk.covered_in_resume else .Coral,
-					compact = true,
-				}),
+				ui.row(
+					ui.flex_spacer(),
+					cav.pill(cav.Pill_Props{
+						label   = "Covered" if sk.covered_in_resume else "Gap",
+						tone    = .Green if sk.covered_in_resume else .Coral,
+						compact = true,
+					}),
+					st = ui.Style{width = f32(74), align_items = .Center},
+				),
 				st = ui.Style{gap = f32(8), align_items = .Center},
 			))
 		}
 	}
+	is_wide := win_w >= 920
+	left_col := ui.col(
+		funnel_card,
+		age_card,
+		channels_card,
+		st = ui.Style{flex = f32(1) if is_wide else f32(0), gap = f32(12), align_items = .Stretch},
+	)
 	skills_card := ui.box(
 		cav.card(cav.Card_Props{key = "trends-skills-card", tier = .Hairline, padding = 14, gap = 8}, ..skill_rows[:]),
-		st = ui.Style{flex = f32(1), align_items = .Stretch},
+		st = ui.Style{flex = f32(1) if is_wide else f32(0), align_items = .Stretch},
 	)
 
 	stale_nodes := make([dynamic]ui.Node, 0, 8, context.temp_allocator)
@@ -261,16 +263,25 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 		))
 	}
 	if flagged_found == 0 {
-		append(&stale_nodes, ui.text("All checked postings look active. Run Check for closed links any time to audit live URLs.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg_mute}))
+		append(&stale_nodes, ui.text("All checked postings look active. Run \"Check for closed links\" any time to audit live URLs.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg_mute}))
 	}
 
 	stale_card := cav.card(cav.Card_Props{key = "trends-stale-card", tier = .Hairline, padding = 14, gap = 8}, ..stale_nodes[:])
 
+	charts_section := ui.row(
+		left_col,
+		skills_card,
+		st = ui.Style{gap = f32(12), align_items = .Stretch},
+	) if is_wide else ui.col(
+		left_col,
+		skills_card,
+		st = ui.Style{gap = f32(12), align_items = .Stretch},
+	)
+
 	content := ui.col(
 		header_row,
 		metric_strip,
-		ui.row(funnel_card, age_card, st = ui.Style{gap = f32(12), align_items = .Stretch}),
-		ui.row(channels_card, skills_card, st = ui.Style{gap = f32(12), align_items = .Stretch}),
+		charts_section,
 		stale_card,
 		st = ui.Style{gap = f32(14), padding = f32(22), max_width = f32(1060), align_items = .Stretch},
 	)

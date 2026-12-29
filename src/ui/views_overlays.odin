@@ -844,7 +844,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			cav.Settings_Group_Props{
 				eyebrow  = "Portability & Sync",
 				title    = "Data Portability & Encrypted Backups",
-				subtitle = "Export/import standard CSV or JSON files, or write AEAD-encrypted .wabak bundles to any synced folder.",
+				subtitle = "Export or import CSV and JSON files, or save encrypted .wabak backups to any synced folder.",
 			},
 			ui.col(
 				ui.text("Import & Export", st = ui.Style{font_size = 12.0, color = p.fg2}),
@@ -888,7 +888,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 						st.settings_backup_dir_draft,
 						on_change   = ui.String_Binding{on_change = on_settings_backup_dir_change, user = st},
 						placeholder = "/path/to/synced-folder/backups",
-						width       = 368,
+						width       = 356,
 						height      = 32,
 						key         = "settings-backup-dir-input",
 					),
@@ -909,7 +909,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				ui.input(
 					st.settings_backup_passphrase_draft,
 					on_change   = ui.String_Binding{on_change = on_settings_backup_pass_change, user = st},
-					placeholder = "Optional Argon2id passphrase for cross-device restore",
+					placeholder = "Optional passphrase to restore on another device",
 					password    = true,
 					width       = field_w,
 					height      = 32,
@@ -944,7 +944,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 					st = ui.Style{gap = f32(8), align_items = .Center},
 				),
 				ui.row(
-					ui.text(fmt.tprintf("Pending restore: %s", os.base(st.pending_restore_backup_path)), st = ui.Style{font_size = 11.5, color = p.fg2}),
+					ui.text(fmt.tprintf("Pending restore: %s", os.base(st.pending_restore_backup_path)), max_width = 250, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, color = p.fg2}),
 					ui.flex_spacer(),
 					cav.button(cav.Button_Props{
 						key      = "settings-complete-restore-btn",
