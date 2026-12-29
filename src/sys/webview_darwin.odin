@@ -74,18 +74,20 @@ foreign webkit_lib {
 	WKErrorDomain : objc.id
 }
 
-@(private="file")
+@(private="package")
 Darwin_WebView :: struct {
-	cocoa_window:   objc.id,
-	content_view:   objc.id,
-	web_view:       objc.id,
-	delegate:       objc.id,
-	window_closed:  bool,
-	available:      bool,
-	visible:        bool,
-	has_frame:      bool,
-	last_frame:     WV_NSRect,
-	allocator:      mem.Allocator,
+	cocoa_window:     objc.id,
+	content_view:     objc.id,
+	web_view:         objc.id,
+	delegate:         objc.id,
+	window_closed:    bool,
+	available:        bool,
+	visible:          bool,
+	has_frame:        bool,
+	last_frame:       WV_NSRect,
+	pending_rect:     WebView_Rect,
+	has_pending_rect: bool,
+	allocator:        mem.Allocator,
 }
 
 @(private="file")
@@ -285,6 +287,7 @@ wv_window_will_close_imp :: proc "c" (self: objc.id, _cmd: objc.SEL, notif: objc
 	wv.window_closed = true
 	wv.available = false
 	wv.visible = false
+	wv.has_pending_rect = false
 	if wv.web_view != nil {
 		wv_msg_void_bool(wv.web_view, wv_sel("setHidden:"), objc.BOOL(true))
 		wv_msg_void_id(wv.web_view, wv_sel("setNavigationDelegate:"), nil)
@@ -331,7 +334,7 @@ ensure_wv_delegate_class :: proc() -> objc.Class {
 	return cls
 }
 
-@(private="file")
+@(private="package")
 darwin_wv_attach :: proc(user: rawptr, win: platform.Window_Handle) -> bool {
 	wv := cast(^Darwin_WebView)user
 	if wv == nil || !darwin_webview_gui_available() || win.cocoa_window == nil {
@@ -359,36 +362,14 @@ darwin_wv_attach :: proc(user: rawptr, win: platform.Window_Handle) -> bool {
 		return false
 	}
 
-	cfg := wv_msg_id(wv_msg_id(cfg_cls, wv_sel("alloc")), wv_sel("init"))
-	if cfg == nil {
-		return false
-	}
-	defer wv_msg_void(cfg, wv_sel("release"))
-
-	prefs := wv_msg_id(cfg, wv_sel("preferences"))
-	if prefs != nil {
-		wv_msg_void_bool(prefs, wv_sel("setJavaScriptCanOpenWindowsAutomatically:"), objc.BOOL(false))
-	}
-
-	zero_rect := WV_NSRect{}
-	view := wv_msg_init_frame_cfg(wv_msg_id(wk_cls, wv_sel("alloc")), wv_sel("initWithFrame:configuration:"), zero_rect, cfg)
-	if view == nil {
-		return false
-	}
-
 	del_obj := wv_msg_id(wv_msg_id(cast(objc.id)del_cls, wv_sel("alloc")), wv_sel("init"))
 	if del_obj == nil {
-		wv_msg_void(view, wv_sel("release"))
 		return false
 	}
 
 	sync.mutex_lock(&g_wv_mu)
 	g_wv_delegates[uintptr(del_obj)] = wv
 	sync.mutex_unlock(&g_wv_mu)
-
-	wv_msg_void_id(view, wv_sel("setNavigationDelegate:"), del_obj)
-	wv_msg_void_bool(view, wv_sel("setHidden:"), objc.BOOL(true))
-	wv_msg_void_id(content_view, wv_sel("addSubview:"), view)
 
 	nc := wv_msg_id(wv_cls("NSNotificationCenter"), wv_sel("defaultCenter"))
 	if nc != nil && NSWindowWillCloseNotification != nil {
@@ -397,26 +378,21 @@ darwin_wv_attach :: proc(user: rawptr, win: platform.Window_Handle) -> bool {
 
 	wv.cocoa_window = ns_win
 	wv.content_view = content_view
-	wv.web_view = view
+	wv.web_view = nil
 	wv.delegate = del_obj
 	wv.window_closed = false
 	wv.available = true
 	wv.visible = false
+	wv.has_frame = false
+	wv.has_pending_rect = false
 	return true
 }
 
 @(private="file")
-darwin_wv_sync_rect :: proc(user: rawptr, rect: WebView_Rect) {
-	wv := cast(^Darwin_WebView)user
-	if wv == nil || !wv.available || wv.window_closed || wv.web_view == nil || wv.content_view == nil {
+darwin_wv_apply_rect :: proc(wv: ^Darwin_WebView, rect: WebView_Rect) {
+	if wv == nil || wv.web_view == nil || wv.content_view == nil {
 		return
 	}
-	pool := objc_autoreleasePoolPush()
-	defer objc_autoreleasePoolPop(pool)
-	if !wv_is_main_thread() {
-		return
-	}
-
 	view_bounds := wv_msg_nsrect(wv.content_view, wv_sel("bounds"))
 	is_flipped := wv_msg_bool(wv.content_view, wv_sel("isFlipped"))
 	cocoa_y := f64(rect.y)
@@ -439,13 +415,64 @@ darwin_wv_sync_rect :: proc(user: rawptr, rect: WebView_Rect) {
 	wv.has_frame = true
 }
 
-@(private="file")
-darwin_wv_set_visible :: proc(user: rawptr, visible: bool) {
+@(private="package")
+darwin_wv_ensure_realized :: proc(wv: ^Darwin_WebView) -> bool {
+	if wv == nil || !wv.available || wv.window_closed {
+		return false
+	}
+	if wv.web_view != nil {
+		return true
+	}
+	if wv.cocoa_window == nil || wv.content_view == nil || !wv_is_main_thread() {
+		return false
+	}
+
+	wk_cls := wv_cls("WKWebView")
+	cfg_cls := wv_cls("WKWebViewConfiguration")
+	if wk_cls == nil || cfg_cls == nil {
+		return false
+	}
+
+	cfg := wv_msg_id(wv_msg_id(cfg_cls, wv_sel("alloc")), wv_sel("init"))
+	if cfg == nil {
+		return false
+	}
+	defer wv_msg_void(cfg, wv_sel("release"))
+
+	prefs := wv_msg_id(cfg, wv_sel("preferences"))
+	if prefs != nil {
+		wv_msg_void_bool(prefs, wv_sel("setJavaScriptCanOpenWindowsAutomatically:"), objc.BOOL(false))
+	}
+
+	zero_rect := WV_NSRect{}
+	view := wv_msg_init_frame_cfg(wv_msg_id(wk_cls, wv_sel("alloc")), wv_sel("initWithFrame:configuration:"), zero_rect, cfg)
+	if view == nil {
+		return false
+	}
+
+	wv_msg_void_id(view, wv_sel("setNavigationDelegate:"), wv.delegate)
+	wv_msg_void_bool(view, wv_sel("setHidden:"), objc.BOOL(true))
+	wv_msg_void_id(wv.content_view, wv_sel("addSubview:"), view)
+	wv.web_view = view
+
+	if wv.has_pending_rect {
+		darwin_wv_apply_rect(wv, wv.pending_rect)
+	}
+	return true
+}
+
+@(private="package")
+darwin_wv_sync_rect :: proc(user: rawptr, rect: WebView_Rect) {
 	wv := cast(^Darwin_WebView)user
-	if wv == nil || !wv.available || wv.window_closed || wv.web_view == nil {
+	if wv == nil || !wv.available || wv.window_closed {
 		return
 	}
-	if wv.visible == visible {
+	if wv.web_view == nil {
+		wv.pending_rect = rect
+		wv.has_pending_rect = true
+		return
+	}
+	if wv.content_view == nil {
 		return
 	}
 	pool := objc_autoreleasePoolPush()
@@ -453,14 +480,41 @@ darwin_wv_set_visible :: proc(user: rawptr, visible: bool) {
 	if !wv_is_main_thread() {
 		return
 	}
+	darwin_wv_apply_rect(wv, rect)
+}
+
+@(private="package")
+darwin_wv_set_visible :: proc(user: rawptr, visible: bool) {
+	wv := cast(^Darwin_WebView)user
+	if wv == nil || !wv.available || wv.window_closed {
+		return
+	}
+	if !visible && wv.web_view == nil {
+		wv.visible = false
+		return
+	}
+	if wv.visible == visible && wv.web_view != nil {
+		return
+	}
+	pool := objc_autoreleasePoolPush()
+	defer objc_autoreleasePoolPop(pool)
+	if !wv_is_main_thread() {
+		return
+	}
+	if visible && !darwin_wv_ensure_realized(wv) {
+		return
+	}
+	if wv.web_view == nil {
+		return
+	}
 	wv_msg_void_bool(wv.web_view, wv_sel("setHidden:"), objc.BOOL(!visible))
 	wv.visible = visible
 }
 
-@(private="file")
+@(private="package")
 darwin_wv_navigate :: proc(user: rawptr, url: string) -> bool {
 	wv := cast(^Darwin_WebView)user
-	if wv == nil || !wv.available || wv.window_closed || wv.web_view == nil {
+	if wv == nil || !wv.available || wv.window_closed {
 		return false
 	}
 	trimmed := strings.trim_space(url)
@@ -484,11 +538,14 @@ darwin_wv_navigate :: proc(user: rawptr, url: string) -> bool {
 	if req == nil {
 		return false
 	}
+	if !darwin_wv_ensure_realized(wv) {
+		return false
+	}
 	_ = wv_msg_id_id(wv.web_view, wv_sel("loadRequest:"), req)
 	return true
 }
 
-@(private="file")
+@(private="package")
 darwin_wv_go_back :: proc(user: rawptr) {
 	wv := cast(^Darwin_WebView)user
 	if wv == nil || !wv.available || wv.window_closed || wv.web_view == nil {
@@ -500,7 +557,7 @@ darwin_wv_go_back :: proc(user: rawptr) {
 	_ = wv_msg_id(wv.web_view, wv_sel("goBack"))
 }
 
-@(private="file")
+@(private="package")
 darwin_wv_go_forward :: proc(user: rawptr) {
 	wv := cast(^Darwin_WebView)user
 	if wv == nil || !wv.available || wv.window_closed || wv.web_view == nil {
@@ -512,7 +569,7 @@ darwin_wv_go_forward :: proc(user: rawptr) {
 	_ = wv_msg_id(wv.web_view, wv_sel("goForward"))
 }
 
-@(private="file")
+@(private="package")
 darwin_wv_reload :: proc(user: rawptr) {
 	wv := cast(^Darwin_WebView)user
 	if wv == nil || !wv.available || wv.window_closed || wv.web_view == nil {
@@ -524,11 +581,14 @@ darwin_wv_reload :: proc(user: rawptr) {
 	_ = wv_msg_id(wv.web_view, wv_sel("reload"))
 }
 
-@(private="file")
+@(private="package")
 darwin_wv_poll_state :: proc(user: rawptr, allocator: mem.Allocator) -> WebView_State {
 	wv := cast(^Darwin_WebView)user
-	if wv == nil || !wv.available || wv.window_closed || wv.web_view == nil {
+	if wv == nil || !wv.available || wv.window_closed {
 		return WebView_State{available = false}
+	}
+	if wv.web_view == nil {
+		return WebView_State{available = true, visible = false}
 	}
 	pool := objc_autoreleasePoolPush()
 	defer objc_autoreleasePoolPop(pool)
@@ -556,7 +616,7 @@ darwin_wv_poll_state :: proc(user: rawptr, allocator: mem.Allocator) -> WebView_
 	}
 }
 
-@(private="file")
+@(private="package")
 darwin_wv_destroy :: proc(user: rawptr) {
 	wv := cast(^Darwin_WebView)user
 	if wv == nil {
