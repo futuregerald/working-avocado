@@ -207,7 +207,7 @@ is_redirect_status :: proc(code: int) -> bool {
 	return code == 301 || code == 302 || code == 303 || code == 307 || code == 308
 }
 
-safe_http_get :: proc(raw_url: string, opts: Fetch_Options, allocator := context.allocator) -> Fetch_Result {
+safe_http_request :: proc(method: jnet.Method, raw_url: string, opts: Fetch_Options, allocator := context.allocator) -> Fetch_Result {
 	eff_transport := opts.transport
 	if eff_transport.send == nil {
 		eff_transport = jnet.default_transport()
@@ -233,7 +233,7 @@ safe_http_get :: proc(raw_url: string, opts: Fetch_Options, allocator := context
 			{name = "User-Agent", value = "WorkingAvocado/1.0"},
 		}
 		req := jnet.Request{
-			method                   = .Get,
+			method                   = method,
 			url                      = cur_url,
 			headers                  = hdrs[:],
 			timeout_ms               = eff_timeout,
@@ -309,4 +309,12 @@ safe_http_get :: proc(raw_url: string, opts: Fetch_Options, allocator := context
 		}
 	}
 	return Fetch_Result{ok = false, err_msg = strings.clone("Too many redirects", allocator)}
+}
+
+safe_http_get :: proc(raw_url: string, opts: Fetch_Options, allocator := context.allocator) -> Fetch_Result {
+	return safe_http_request(.Get, raw_url, opts, allocator)
+}
+
+safe_http_head :: proc(raw_url: string, opts: Fetch_Options, allocator := context.allocator) -> Fetch_Result {
+	return safe_http_request(.Head, raw_url, opts, allocator)
 }

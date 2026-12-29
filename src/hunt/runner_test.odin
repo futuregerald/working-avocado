@@ -159,3 +159,73 @@ test_runner_async_fetch_jd_and_cancel :: proc(t: ^testing.T) {
 	runner_cancel(&r)
 	testing.expect_value(t, runner_status(&r), Runner_Status.Idle)
 }
+
+@(test)
+test_runner_async_prep_research_and_stale_audit :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	jnet.mock_on(&mt, .Head, "https://jobs.example.com/stale-1", 404, "")
+	jnet.mock_on(&mt, .Head, "https://jobs.example.com/live-2", 200, "")
+	jnet.mock_on(&mt, .Get, "https://jobs.example.com/live-2", 200, `<html><body><h1>Director</h1><p>Hiring now for platform leadership.</p></body></html>`)
+
+	r: Async_Runner
+	runner_init(&r)
+	defer runner_destroy(&r)
+
+	opts := Fetch_Options{
+		transport    = jnet.mock_transport_as_transport(&mt),
+		dns_resolver = runner_test_dns,
+	}
+
+	role := model.Role{
+		id                   = 77,
+		company              = "Northstar",
+		title                = "Director Platform",
+		full_jd_requirements = "Go, Kubernetes, Terraform",
+	}
+	testing.expect(t, runner_start_prep_research(&r, 10, role, "Go and Kubernetes", nil, opts))
+
+	got_prep := false
+	prep_out: Prep_Research_Outcome
+	for _ in 0 ..< 200 {
+		if o, ok := runner_poll_prep_research(&r); ok {
+			prep_out = o
+			got_prep = true
+			break
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, got_prep)
+	defer destroy_prep_research_outcome(&prep_out)
+	testing.expect_value(t, prep_out.role_id, i64(77))
+	testing.expect(t, len(prep_out.items) >= 4)
+
+	audit_roles := [2]model.Role{
+		{id = 1, apply_url = "https://jobs.example.com/stale-1"},
+		{id = 2, apply_url = "https://jobs.example.com/live-2"},
+	}
+	testing.expect(t, runner_start_stale_audit(&r, 10, audit_roles[:], opts))
+
+	got_audit := false
+	audit_out: Stale_Audit_Outcome
+	for _ in 0 ..< 200 {
+		if o, ok := runner_poll_stale_audit(&r); ok {
+			audit_out = o
+			got_audit = true
+			break
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, got_audit)
+	defer destroy_stale_audit_outcome(&audit_out)
+	testing.expect_value(t, audit_out.profile_id, i64(10))
+	testing.expect_value(t, audit_out.checked_count, 2)
+	testing.expect_value(t, audit_out.stale_count, 1)
+	checked, total := runner_audit_progress(&r)
+	testing.expect_value(t, checked, 2)
+	testing.expect_value(t, total, 2)
+}

@@ -114,3 +114,38 @@ test_bench_taste_rescore_500_roles :: proc(t: ^testing.T) {
 		testing.expectf(t, elapsed_ms < 5.0, "500-role taste rescore exceeded 5.0 ms budget: %.3f ms", elapsed_ms)
 	}
 }
+
+@(test)
+test_bench_market_trends_500_roles :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	roles := make([]model.Role, 500, context.temp_allocator)
+	for i in 0 ..< 500 {
+		stages := [4]model.Stage{.Up_Next, .Applied, .Interviewing, .Offer}
+		sources := [4]string{"Ashby", "Greenhouse", "Lever", "HN"}
+		roles[i] = model.Role{
+			id                       = i64(i + 1),
+			company                  = "Harbor Cloud",
+			title                    = "Engineering Director Platform",
+			pay_max_k                = 0 if i % 5 == 0 else (240 + (i % 120)),
+			fit_score                = 70 + (i % 28),
+			fit_tier                 = .Solid_Fit if i % 4 != 0 else .Stretch,
+			stage                    = stages[i % 4],
+			age_days                 = i % 21,
+			source                   = sources[i % 4],
+			is_stale                 = (i % 17 == 0),
+			full_jd_requirements     = "Go, Kubernetes, PostgreSQL, Terraform, Observability, Distributed Systems",
+		}
+	}
+	resume := "Go Kubernetes PostgreSQL platform engineering leadership"
+
+	start := time.now()
+	mt := compute_market_trends(roles, resume, context.temp_allocator)
+	elapsed_ms := time.duration_milliseconds(time.since(start))
+	fmt.printf("market_trends_500_roles: %.3f ms (median=$%dk, budget 3.0 ms)\n", elapsed_ms, mt.comp_median_k)
+	testing.expect_value(t, mt.total_roles, 500)
+	testing.expect(t, mt.comp_median_k > 0)
+	when ODIN_OPTIMIZATION_MODE >= .Speed {
+		testing.expectf(t, elapsed_ms < 3.0, "500-role market trends exceeded 3.0 ms budget: %.3f ms", elapsed_ms)
+	}
+}

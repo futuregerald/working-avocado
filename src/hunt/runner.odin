@@ -13,6 +13,8 @@ Runner_Status :: enum u8 {
 	Idle,
 	Hunting,
 	Fetching_JD,
+	Researching_Prep,
+	Auditing_Links,
 }
 
 Source_Run_Outcome :: struct {
@@ -78,24 +80,32 @@ destroy_jd_fetch_outcome :: proc(o: ^JD_Fetch_Outcome, alloc := context.allocato
 }
 
 Async_Runner :: struct {
-	mu:              sync.Mutex,
-	worker:          ^thread.Thread,
-	generation:      u64,
-	status:          Runner_Status,
-	cancel_flag:     bool,
-	wake_cb:         proc(user: rawptr),
-	wake_user:       rawptr,
-	has_hunt_result: bool,
-	hunt_result:     Hunt_Batch_Result,
-	has_jd_result:   bool,
-	jd_result:       JD_Fetch_Outcome,
-	allocator:       mem.Allocator,
+	mu:               sync.Mutex,
+	worker:           ^thread.Thread,
+	generation:       u64,
+	status:           Runner_Status,
+	cancel_flag:      bool,
+	audit_checked:    int,
+	audit_total:      int,
+	wake_cb:          proc(user: rawptr),
+	wake_user:        rawptr,
+	has_hunt_result:  bool,
+	hunt_result:      Hunt_Batch_Result,
+	has_jd_result:    bool,
+	jd_result:        JD_Fetch_Outcome,
+	has_prep_result:  bool,
+	prep_result:      Prep_Research_Outcome,
+	has_audit_result: bool,
+	audit_result:     Stale_Audit_Outcome,
+	allocator:        mem.Allocator,
 }
 
 @(private="file")
 Job_Kind :: enum u8 {
 	Hunt,
 	Fetch_JD,
+	Prep_Research,
+	Audit_Links,
 }
 
 @(private="file")
@@ -112,6 +122,9 @@ Runner_Job :: struct {
 	existing_urls:    []string,
 	existing_keys:    []string,
 	raw_url:          string,
+	prep_role:        model.Role,
+	prep_notes:       []model.Role_Note,
+	audit_roles:      []model.Role,
 	opts:             Fetch_Options,
 	allocator:        mem.Allocator,
 }
@@ -187,7 +200,53 @@ destroy_runner_job :: proc(job: ^Runner_Job) {
 	for s in job.existing_keys { if len(s) > 0 { delete(s, alloc) } }
 	delete(job.existing_keys, alloc)
 	if len(job.raw_url) > 0 { delete(job.raw_url, alloc) }
+	model.destroy_role(&job.prep_role, alloc)
+	for i in 0 ..< len(job.prep_notes) {
+		model.destroy_role_note(&job.prep_notes[i], alloc)
+	}
+	delete(job.prep_notes, alloc)
+	for i in 0 ..< len(job.audit_roles) {
+		model.destroy_role(&job.audit_roles[i], alloc)
+	}
+	delete(job.audit_roles, alloc)
 	free(job, alloc)
+}
+
+@(private="file")
+clone_role_shallow :: proc(r: model.Role, alloc: mem.Allocator) -> model.Role {
+	return model.Role{
+		id                       = r.id,
+		profile_id               = r.profile_id,
+		company                  = strings.clone(r.company, alloc) if len(r.company) > 0 else "",
+		title                    = strings.clone(r.title, alloc) if len(r.title) > 0 else "",
+		apply_url                = strings.clone(r.apply_url, alloc) if len(r.apply_url) > 0 else "",
+		why_fits                 = strings.clone(r.why_fits, alloc) if len(r.why_fits) > 0 else "",
+		stretch_note             = strings.clone(r.stretch_note, alloc) if len(r.stretch_note) > 0 else "",
+		full_jd_mandate          = strings.clone(r.full_jd_mandate, alloc) if len(r.full_jd_mandate) > 0 else "",
+		full_jd_responsibilities = strings.clone(r.full_jd_responsibilities, alloc) if len(r.full_jd_responsibilities) > 0 else "",
+		full_jd_requirements     = strings.clone(r.full_jd_requirements, alloc) if len(r.full_jd_requirements) > 0 else "",
+		is_archived              = r.is_archived,
+	}
+}
+
+@(private="file")
+clone_opted_in_notes :: proc(notes: []model.Role_Note, alloc: mem.Allocator) -> []model.Role_Note {
+	if len(notes) == 0 {
+		return nil
+	}
+	out := make([dynamic]model.Role_Note, 0, len(notes), alloc)
+	for n in notes {
+		if !n.ai_learn || len(strings.trim_space(n.body)) == 0 {
+			continue
+		}
+		append(&out, model.Role_Note{
+			id       = n.id,
+			role_id  = n.role_id,
+			body     = strings.clone(n.body, alloc),
+			ai_learn = true,
+		})
+	}
+	return out[:]
 }
 
 runner_init :: proc(r: ^Async_Runner, allocator := context.allocator) {
@@ -265,6 +324,14 @@ runner_destroy :: proc(r: ^Async_Runner) {
 	if r.has_jd_result {
 		destroy_jd_fetch_outcome(&r.jd_result, alloc)
 		r.has_jd_result = false
+	}
+	if r.has_prep_result {
+		destroy_prep_research_outcome(&r.prep_result, alloc)
+		r.has_prep_result = false
+	}
+	if r.has_audit_result {
+		destroy_stale_audit_outcome(&r.audit_result, alloc)
+		r.has_audit_result = false
 	}
 	r.status = .Idle
 	sync.mutex_unlock(&r.mu)
@@ -505,6 +572,72 @@ runner_worker_proc :: proc(t: ^thread.Thread) {
 		if wake_cb != nil {
 			wake_cb(wake_user)
 		}
+
+	case .Prep_Research:
+		opts := job.opts
+		opts.cancel_flag = &r.cancel_flag
+		outcome := generate_study_prep(job.profile_id, job.prep_role, job.resume_text, job.prep_notes, opts, r.allocator)
+		wake_cb: proc(user: rawptr) = nil
+		wake_user: rawptr = nil
+		sync.mutex_lock(&r.mu)
+		if job.generation == r.generation && !sync.atomic_load(&r.cancel_flag) {
+			if r.has_prep_result {
+				destroy_prep_research_outcome(&r.prep_result, r.allocator)
+			}
+			r.prep_result = outcome
+			r.has_prep_result = true
+			r.status = .Idle
+			wake_cb = r.wake_cb
+			wake_user = r.wake_user
+		} else {
+			destroy_prep_research_outcome(&outcome, r.allocator)
+			if job.generation == r.generation {
+				r.status = .Idle
+			}
+		}
+		sync.mutex_unlock(&r.mu)
+		if wake_cb != nil {
+			wake_cb(wake_user)
+		}
+
+	case .Audit_Links:
+		opts := job.opts
+		opts.cancel_flag = &r.cancel_flag
+		updates := audit_stale_links(job.audit_roles, opts, &r.audit_checked, r.allocator)
+		stale_cnt := 0
+		for u in updates {
+			if u.is_stale {
+				stale_cnt += 1
+			}
+		}
+		outcome := Stale_Audit_Outcome{
+			profile_id    = job.profile_id,
+			checked_count = sync.atomic_load(&r.audit_checked),
+			stale_count   = stale_cnt,
+			updates       = updates,
+		}
+		wake_cb: proc(user: rawptr) = nil
+		wake_user: rawptr = nil
+		sync.mutex_lock(&r.mu)
+		if job.generation == r.generation && !sync.atomic_load(&r.cancel_flag) {
+			if r.has_audit_result {
+				destroy_stale_audit_outcome(&r.audit_result, r.allocator)
+			}
+			r.audit_result = outcome
+			r.has_audit_result = true
+			r.status = .Idle
+			wake_cb = r.wake_cb
+			wake_user = r.wake_user
+		} else {
+			destroy_stale_audit_outcome(&outcome, r.allocator)
+			if job.generation == r.generation {
+				r.status = .Idle
+			}
+		}
+		sync.mutex_unlock(&r.mu)
+		if wake_cb != nil {
+			wake_cb(wake_user)
+		}
 	}
 }
 
@@ -644,4 +777,127 @@ runner_poll_jd :: proc(r: ^Async_Runner) -> (JD_Fetch_Outcome, bool) {
 	r.jd_result = {}
 	r.has_jd_result = false
 	return out, true
+}
+
+runner_start_prep_research :: proc(
+	r: ^Async_Runner,
+	profile_id: i64,
+	role: model.Role,
+	resume_text: string,
+	notes: []model.Role_Note,
+	opts: Fetch_Options,
+) -> bool {
+	if r == nil || role.id <= 0 {
+		return false
+	}
+	sync.atomic_store(&r.cancel_flag, true)
+	join_runner_worker(r)
+
+	sync.mutex_lock(&r.mu)
+	r.generation += 1
+	gen := r.generation
+	alloc := r.allocator
+	if r.has_prep_result {
+		destroy_prep_research_outcome(&r.prep_result, alloc)
+		r.has_prep_result = false
+	}
+	sync.mutex_unlock(&r.mu)
+
+	sync.atomic_store(&r.cancel_flag, false)
+
+	job := new(Runner_Job, alloc)
+	job^ = Runner_Job{
+		runner      = r,
+		kind        = .Prep_Research,
+		generation  = gen,
+		profile_id  = profile_id,
+		role_id     = role.id,
+		resume_text = strings.clone(resume_text, alloc) if len(resume_text) > 0 else "",
+		prep_role   = clone_role_shallow(role, alloc),
+		prep_notes  = clone_opted_in_notes(notes, alloc),
+		opts        = opts,
+		allocator   = alloc,
+	}
+	return launch_runner_job(r, job, .Researching_Prep)
+}
+
+runner_poll_prep_research :: proc(r: ^Async_Runner) -> (Prep_Research_Outcome, bool) {
+	if r == nil {
+		return {}, false
+	}
+	sync.mutex_lock(&r.mu)
+	defer sync.mutex_unlock(&r.mu)
+	if !r.has_prep_result {
+		return {}, false
+	}
+	out := r.prep_result
+	r.prep_result = {}
+	r.has_prep_result = false
+	return out, true
+}
+
+runner_start_stale_audit :: proc(
+	r: ^Async_Runner,
+	profile_id: i64,
+	roles: []model.Role,
+	opts: Fetch_Options,
+) -> bool {
+	if r == nil || len(roles) == 0 {
+		return false
+	}
+	sync.atomic_store(&r.cancel_flag, true)
+	join_runner_worker(r)
+
+	sync.mutex_lock(&r.mu)
+	r.generation += 1
+	gen := r.generation
+	alloc := r.allocator
+	if r.has_audit_result {
+		destroy_stale_audit_outcome(&r.audit_result, alloc)
+		r.has_audit_result = false
+	}
+	sync.mutex_unlock(&r.mu)
+
+	sync.atomic_store(&r.cancel_flag, false)
+	sync.atomic_store(&r.audit_checked, 0)
+	sync.atomic_store(&r.audit_total, len(roles))
+
+	cloned := make([]model.Role, len(roles), alloc)
+	for role, i in roles {
+		cloned[i] = clone_role_shallow(role, alloc)
+	}
+
+	job := new(Runner_Job, alloc)
+	job^ = Runner_Job{
+		runner      = r,
+		kind        = .Audit_Links,
+		generation  = gen,
+		profile_id  = profile_id,
+		audit_roles = cloned,
+		opts        = opts,
+		allocator   = alloc,
+	}
+	return launch_runner_job(r, job, .Auditing_Links)
+}
+
+runner_poll_stale_audit :: proc(r: ^Async_Runner) -> (Stale_Audit_Outcome, bool) {
+	if r == nil {
+		return {}, false
+	}
+	sync.mutex_lock(&r.mu)
+	defer sync.mutex_unlock(&r.mu)
+	if !r.has_audit_result {
+		return {}, false
+	}
+	out := r.audit_result
+	r.audit_result = {}
+	r.has_audit_result = false
+	return out, true
+}
+
+runner_audit_progress :: proc(r: ^Async_Runner) -> (checked: int, total: int) {
+	if r == nil {
+		return 0, 0
+	}
+	return sync.atomic_load(&r.audit_checked), sync.atomic_load(&r.audit_total)
 }
