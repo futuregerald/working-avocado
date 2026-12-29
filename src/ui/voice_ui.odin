@@ -1,0 +1,406 @@
+package wa_ui
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import cav "jatelo:cavendish"
+import "jatelo:render"
+import "jatelo:scene"
+import "jatelo:ui"
+import "../ai"
+import "../model"
+import "../sec"
+import "../sys"
+import "../voice"
+
+Voice_Target :: enum u8 {
+	None,
+	Ask_Composer,
+	Queue_Search,
+	Notes_Composer,
+}
+
+app_state_voice_data_dir :: proc(st: ^App_State, allocator := context.temp_allocator) -> string {
+	if st != nil && st.db_store != nil && len(st.db_store.db_path) > 0 && st.db_store.db_path != ":memory:" {
+		d := os.dir(st.db_store.db_path)
+		if len(d) > 0 && d != "." {
+			return strings.clone(d, allocator)
+		}
+	}
+	if dir, ok := sys.default_app_data_dir(allocator); ok {
+		return dir
+	}
+	return strings.clone("/tmp/working-avocado-voice", allocator)
+}
+
+@(private="file")
+resolve_voice_cloud_api_key :: proc(st: ^App_State, allocator := context.temp_allocator) -> string {
+	if st == nil || !st.settings.voice_cloud_opt_in || st.settings.voice_stt_mode != .Cloud {
+		return ""
+	}
+	prov := strings.to_lower(strings.trim_space(st.settings.voice_cloud_provider), context.temp_allocator)
+	acct := "api-key-gemini" if prov == "gemini" else "api-key-openai"
+	if st.settings.vault_mode == "1password" {
+		op_ref := strings.trim_space(st.settings.op_secret_ref)
+		if len(op_ref) > 0 {
+			if val, rerr := sec.resolve_op_uri(op_ref, st.op_runner, st.op_runner_user, 10_000, allocator); rerr == .None {
+				return val
+			}
+		}
+	}
+	if st.secrets.get != nil {
+		if val, gerr := st.secrets.get(st.secrets.user, sec.SERVICE_NAME, acct, allocator); gerr == .None {
+			return val
+		}
+	}
+	return ""
+}
+
+app_state_cancel_voice :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	if st.voice_capture.cancel != nil {
+		st.voice_capture.cancel(st.voice_capture.user)
+	}
+	voice.voice_session_cancel(&st.voice_session)
+	st.voice_listening = false
+	st.voice_transcribing = false
+	st.voice_rms_level = 0
+	st.voice_elapsed_ms = 0
+	st.voice_target = .None
+	set_owned_str(&st.voice_status_text, "", st.allocator)
+}
+
+app_state_toggle_voice :: proc(st: ^App_State, target: Voice_Target) {
+	if st == nil {
+		return
+	}
+	if st.voice_transcribing {
+		app_state_cancel_voice(st)
+		return
+	}
+	if st.voice_listening {
+		if st.voice_capture.stop_and_drain == nil {
+			app_state_cancel_voice(st)
+			return
+		}
+		samples, ok := st.voice_capture.stop_and_drain(st.voice_capture.user, context.allocator)
+		st.voice_listening = false
+		st.voice_rms_level = 0
+		if !ok || len(samples) == 0 {
+			if len(samples) > 0 { delete(samples) }
+			st.voice_target = .None
+			set_owned_str(&st.voice_status_text, "", st.allocator)
+			show_toast(st, "No speech audio captured", "", .Info)
+			return
+		}
+		defer delete(samples)
+
+		data_dir := app_state_voice_data_dir(st, context.temp_allocator)
+		cloud_key := resolve_voice_cloud_api_key(st, context.temp_allocator)
+		defer {
+			ck := cloud_key
+			sec.wipe_string(&ck, context.temp_allocator)
+		}
+		cfg := voice.STT_Config{
+			mode              = st.settings.voice_stt_mode,
+			model_preset      = st.settings.voice_model_preset,
+			cloud_opt_in      = st.settings.voice_cloud_opt_in,
+			cloud_provider    = st.settings.voice_cloud_provider,
+			whisper_bin       = st.settings.voice_whisper_bin,
+			data_dir          = data_dir,
+			api_key           = cloud_key,
+			transport         = st.ai_transport,
+			dns_resolver      = st.ai_session.dns_resolver,
+			dns_resolver_user = st.ai_session.dns_resolver_user,
+		}
+		eng := st.voice_stt
+		if eng.transcribe == nil {
+			eng = voice.production_stt_engine()
+		}
+		if voice.voice_session_start_transcribe(&st.voice_session, eng, samples, cfg) {
+			st.voice_transcribing = true
+			set_owned_str(&st.voice_status_text, "Transcribing...", st.allocator)
+		} else {
+			st.voice_target = .None
+			set_owned_str(&st.voice_status_text, "", st.allocator)
+			show_toast(st, "Could not start speech transcription", "", .Warning)
+		}
+		return
+	}
+
+	if st.voice_capture.start == nil {
+		show_toast(st, "Microphone input unavailable on this device", "", .Warning)
+		return
+	}
+	ok, err_msg := st.voice_capture.start(st.voice_capture.user)
+	if !ok {
+		show_toast(st, "Could not start microphone", err_msg, .Warning)
+		return
+	}
+	st.voice_target = target
+	st.voice_listening = true
+	st.voice_transcribing = false
+	st.voice_rms_level = 0
+	st.voice_elapsed_ms = 0
+	set_owned_str(&st.voice_status_text, "Listening...", st.allocator)
+}
+
+app_state_start_model_download :: proc(st: ^App_State) {
+	if st == nil || st.voice_model_downloading {
+		return
+	}
+	data_dir := app_state_voice_data_dir(st, context.temp_allocator)
+	models_dir, jerr := os.join_path([]string{data_dir, "models"}, context.temp_allocator)
+	if jerr != nil {
+		show_toast(st, "Could not prepare model folder", "", .Warning)
+		return
+	}
+	if voice.voice_session_start_model_download(
+		&st.voice_session,
+		voice.TINY_EN_MODEL_URL,
+		voice.TINY_EN_MODEL_SHA256,
+		models_dir,
+		voice.TINY_EN_MODEL_FILENAME,
+		st.ai_transport,
+		st.ai_session.dns_resolver,
+		st.ai_session.dns_resolver_user,
+	) {
+		st.voice_model_downloading = true
+		st.voice_model_progress = 0.05
+		show_toast(st, "Downloading local Tiny English model...", "Verified by SHA-256 on this device", .Info)
+	}
+}
+
+@(private="file")
+apply_voice_transcript :: proc(st: ^App_State, transcript: string) {
+	clean := strings.trim_space(transcript)
+	if len(clean) == 0 {
+		return
+	}
+	switch st.voice_target {
+	case .Ask_Composer:
+		if len(strings.trim_space(st.ask_prompt_draft)) > 0 {
+			joined := fmt.tprintf("%s %s", strings.trim_space(st.ask_prompt_draft), clean)
+			set_owned_str(&st.ask_prompt_draft, joined, st.allocator)
+		} else {
+			set_owned_str(&st.ask_prompt_draft, clean, st.allocator)
+		}
+	case .Queue_Search:
+		set_owned_str(&st.search_query, clean, st.allocator)
+		app_state_recompute_visible_roles(st)
+	case .Notes_Composer:
+		if len(strings.trim_space(st.new_note_draft)) > 0 {
+			joined := fmt.tprintf("%s %s", strings.trim_space(st.new_note_draft), clean)
+			set_owned_str(&st.new_note_draft, joined, st.allocator)
+		} else {
+			set_owned_str(&st.new_note_draft, clean, st.allocator)
+		}
+	case .None:
+	}
+}
+
+app_state_poll_voice :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
+	if st == nil {
+		return
+	}
+	active := false
+	if st.voice_listening && st.voice_capture.poll_level != nil {
+		rms, elapsed, at_cap := st.voice_capture.poll_level(st.voice_capture.user)
+		st.voice_rms_level = rms
+		st.voice_elapsed_ms = elapsed
+		active = true
+		if at_cap {
+			app_state_toggle_voice(st, st.voice_target)
+		}
+	}
+
+	if res, has := voice.voice_session_poll_stt(&st.voice_session); has {
+		defer voice.destroy_stt_result(&res, st.allocator)
+		st.voice_transcribing = false
+		set_owned_str(&st.voice_status_text, "", st.allocator)
+		if res.ok {
+			apply_voice_transcript(st, res.transcript)
+		} else {
+			show_toast(st, "Voice transcription failed", res.err_msg, .Warning)
+		}
+		st.voice_target = .None
+		active = true
+	}
+
+	if dl, has_dl, prog := voice.voice_session_poll_download(&st.voice_session); has_dl {
+		defer voice.destroy_model_download_result(&dl, st.allocator)
+		st.voice_model_downloading = false
+		st.voice_model_progress = 1.0 if dl.ok else 0
+		if dl.ok {
+			show_toast(st, "Local voice model ready", voice.TINY_EN_MODEL_FILENAME, .Success)
+		} else {
+			show_toast(st, "Model download failed", dl.err_msg, .Warning)
+		}
+		active = true
+	} else if st.voice_model_downloading {
+		st.voice_model_progress = prog
+		active = true
+	}
+
+	if (active || st.voice_transcribing) && fc != nil && fc.sctx.widgets != nil {
+		scene.widget_request_frame_at(&fc.sctx, 1)
+	}
+}
+
+@(private="file")
+Voice_Mic_Btn_Payload :: struct {
+	bg:        render.Color,
+	hover_bg:  render.Color,
+	border:    render.Color,
+	ink:       render.Color,
+	accent:    render.Color,
+	listening: bool,
+	hovered:   bool,
+}
+
+@(private="file")
+draw_voice_mic_btn :: proc(p: ^Voice_Mic_Btn_Payload, painter: scene.Canvas_Painter) {
+	r := painter.r
+	b := painter.bounds
+	if r == nil || b.w <= 0 || b.h <= 0 {
+		return
+	}
+	fill := p.hover_bg if p.hovered else p.bg
+	render.draw_round_rect(r, b, p.border, {8, 8, 8, 8})
+	in_b := render.Rect{b.x + 1, b.y + 1, max(f32(2), b.w - 2), max(f32(2), b.h - 2)}
+	render.draw_round_rect(r, in_b, fill, {7, 7, 7, 7})
+	gsz := f32(16)
+	gb := render.Rect{b.x + (b.w - gsz) * 0.5, b.y + (b.h - gsz) * 0.5, gsz, gsz}
+	draw_voice_mic_in_rect(r, gb, p.ink, p.accent)
+}
+
+voice_mic_button :: proc(st: ^App_State, target: Voice_Target, id_str: string, compact := false) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	is_active := (st.voice_listening || st.voice_transcribing) && st.voice_target == target
+	is_other := (st.voice_listening || st.voice_transcribing) && st.voice_target != target
+	btn_w := f32(34) if compact else f32(36)
+	btn_h := f32(34) if compact else f32(36)
+
+	rid := scene.widget_resolve_id(&fc.sctx, ui.scoped_id(id_str))
+	hovered := false
+	focused := false
+	clicked := false
+	bounds: render.Rect
+
+	if fc.sctx.widgets != nil {
+		wst := scene.widget_get(&fc.sctx, rid, .Canvas)
+		bounds = wst.last_rect
+		if !is_other {
+			scene.widget_make_focusable(&fc.sctx, rid)
+			focused = scene.widget_has_focus(&fc.sctx, rid)
+			ws := fc.sctx.widgets
+			in_overlay := ws.frame > 1 && wst.last_overlay_frame == ws.frame - 1
+			overlay_blocked := scene.mouse_over_overlay(&fc.sctx) && !in_overlay
+			kbd_overlay_blocked := len(ws.overlay_rects_prev) > 0 && !in_overlay
+			topmost := !overlay_blocked && scene.widget_is_topmost_interactive(&fc.sctx, rid)
+			hovered = topmost
+			if fc.sctx.input != nil {
+				inp := fc.sctx.input
+				if topmost && inp.mouse_pressed[.Left] {
+					scene.widget_focus(&fc.sctx, rid)
+					focused = true
+					if !st.settings.reduced_motion {
+						cav.spawn_burst(bounds)
+					}
+					if inp.mouse_released[.Left] {
+						clicked = true
+						wst.pressed = false
+					} else {
+						wst.pressed = true
+					}
+				} else if wst.pressed && inp.mouse_released[.Left] {
+					wst.pressed = false
+					if topmost {
+						clicked = true
+					}
+				} else if wst.pressed && !inp.mouse_buttons[.Left] {
+					wst.pressed = false
+				}
+				if focused && !kbd_overlay_blocked && (.Enter in inp.keys_pressed || .Space in inp.keys_pressed) {
+					clicked = true
+					if !st.settings.reduced_motion {
+						cav.spawn_burst(bounds)
+					}
+				}
+			}
+		} else {
+			wst.pressed = false
+		}
+		scene.widget_set(&fc.sctx, rid, wst)
+	}
+
+	if clicked && !is_other {
+		if fc.sctx.widgets != nil {
+			scene.widget_request_frame_at(&fc.sctx, 1)
+		}
+		app_state_toggle_voice(st, target)
+		is_active = (st.voice_listening || st.voice_transcribing) && st.voice_target == target
+	}
+
+	a11y_lbl := "Stop voice recording" if is_active else "Start voice dictation"
+	if fc.sctx.a11y != nil {
+		scene.a11y_emit(
+			fc.sctx.a11y,
+			.Button,
+			a11y_lbl,
+			id       = rid,
+			bounds   = bounds,
+			focused  = focused && !is_other,
+			disabled = is_other,
+		)
+	}
+
+	payload := new(Voice_Mic_Btn_Payload, context.temp_allocator)
+	payload^ = Voice_Mic_Btn_Payload{
+		bg        = p.coral if is_active else p.surface,
+		hover_bg  = p.coral if is_active else p.yellow_soft,
+		border    = p.ink if is_active else p.border,
+		ink       = p.ink if is_active else p.fg,
+		accent    = p.yellow if is_active else p.surface,
+		listening = is_active,
+		hovered   = hovered,
+	}
+	return scene.canvas(
+		&fc.sctx,
+		payload,
+		draw_voice_mic_btn,
+		id     = rid,
+		width  = btn_w,
+		height = btn_h,
+		min_w  = btn_w,
+		min_h  = btn_h,
+		cursor = .Default if is_other else .Pointer,
+		clip   = false,
+	)
+}
+
+voice_status_pill :: proc(st: ^App_State, target: Voice_Target) -> (ui.Node, bool) {
+	if st == nil || st.voice_target != target || (!st.voice_listening && !st.voice_transcribing) {
+		return {}, false
+	}
+	th := cav.use_theme()
+	p := th.palette
+	label := "Transcribing..." if st.voice_transcribing else fmt.tprintf("Listening %ds · Esc cancel", st.voice_elapsed_ms / 1000)
+	bar := voice_level_bar(st.voice_rms_level if st.voice_listening else 0.5, 42, 12)
+	pill := scene.row(
+		bar,
+		ui.text(label, st = ui.Style{font_size = 11.0, color = p.ink}),
+		spacing      = 8,
+		padding      = scene.pad_xy(10, 4),
+		bg           = p.yellow if st.voice_listening else p.yellow_soft,
+		radius       = 999,
+		border_width = 1,
+		border_color = p.ink,
+		cross_align  = .Center,
+	)
+	return pill, true
+}

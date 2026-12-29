@@ -43,14 +43,16 @@ if [[ "$RUN_BENCH" -eq 1 ]]; then
   odin test src/sec -collection:jatelo="$JATELO_DIR" -o:speed -define:ODIN_TEST_NAMES=test_bench_aead_1000_records
   echo "==> Running ACP 1,000-message JSON-RPC benchmark (-o:speed)"
   odin test src/ai -collection:jatelo="$JATELO_DIR" -o:speed -define:ODIN_TEST_NAMES=test_bench_acp_1000_messages
-  echo "==> Running Hunt 200-posting extract+score, 500-role taste rescore & 500-role trends benchmarks (-o:speed)"
-  odin test src/hunt -collection:jatelo="$JATELO_DIR" -o:speed -define:ODIN_TEST_NAMES=test_bench_hunt_200_postings_extract_and_score,test_bench_taste_rescore_500_roles,test_bench_market_trends_500_roles
+  echo "==> Running Hunt 200-posting extract+score, 500-role taste rescore, 500-role trends & 10k schedule benchmarks (-o:speed)"
+  odin test src/hunt -collection:jatelo="$JATELO_DIR" -o:speed -define:ODIN_TEST_NAMES=test_bench_hunt_200_postings_extract_and_score,test_bench_taste_rescore_500_roles,test_bench_market_trends_500_roles,test_bench_schedule_next_run_10000
+  echo "==> Running Voice 10s WAV+RMS benchmark (-o:speed)"
+  odin test src/voice -collection:jatelo="$JATELO_DIR" -extra-linker-flags:"$EXTRA_LINK" -o:speed -define:ODIN_TEST_NAMES=test_bench_voice_wav_and_rms_10s
   echo "==> Running Sync 500-role CSV & WABAK encrypted backup benchmarks (-o:speed)"
   odin test src/sync -collection:jatelo="$JATELO_DIR" -extra-linker-flags:"$EXTRA_LINK" -o:speed -define:ODIN_TEST_NAMES=test_bench_csv_500_roles_roundtrip,test_bench_wabak_500_roles_roundtrip
   echo "==> Running SQLite 500-role benchmark (-o:speed)"
   odin test src/store -collection:jatelo="$JATELO_DIR" -define:JATELO_DB=true -extra-linker-flags:"$EXTRA_LINK" -o:speed -define:ODIN_TEST_NAMES=test_bench_sqlite_500_roles_query_and_fts
-  echo "==> Running headless workbench frame benchmark (-o:speed)"
-  odin test src/ui -collection:jatelo="$JATELO_DIR" -define:JATELO_DB=true -extra-linker-flags:"$EXTRA_LINK" -o:speed -define:ODIN_TEST_NAMES=test_bench_workbench_headless_frame
+  echo "==> Running headless workbench frame & 500 AI mutations benchmarks (-o:speed)"
+  odin test src/ui -collection:jatelo="$JATELO_DIR" -define:JATELO_DB=true -extra-linker-flags:"$EXTRA_LINK" -o:speed -define:ODIN_TEST_NAMES=test_bench_workbench_headless_frame,test_bench_ai_tool_dispatch_500_mutations
   echo "==> Running 60-frame native GPU profile"
   rm -f /tmp/wa-bench.db /tmp/wa-bench.db-wal /tmp/wa-bench.db-shm
   JATELO_BENCH_FRAMES=60 JATELO_WIDTH=1440 JATELO_HEIGHT=900 ./build/working-avocado --demo --db=/tmp/wa-bench.db --profile --profile-budget-ms=16.67
@@ -58,9 +60,9 @@ if [[ "$RUN_BENCH" -eq 1 ]]; then
   exit 0
 fi
 
-echo "==> Checking OS purity in src/model, src/store, src/hunt, src/sync, src/ui"
+echo "==> Checking OS purity in src/model, src/store, src/hunt, src/sync, src/voice, src/ui"
 PURE_DIRS=()
-for d in src/model src/store src/hunt src/sync src/ui; do
+for d in src/model src/store src/hunt src/sync src/voice src/ui; do
   if [[ -d "$d" ]]; then
     PURE_DIRS+=("$d")
   fi
@@ -161,13 +163,17 @@ if [[ -d src/sync ]]; then
   echo "==> Testing src/sync"
   odin test src/sync -collection:jatelo="$JATELO_DIR" -extra-linker-flags:"$EXTRA_LINK"
 fi
+if [[ -d src/voice ]]; then
+  echo "==> Testing src/voice"
+  odin test src/voice -collection:jatelo="$JATELO_DIR" -extra-linker-flags:"$EXTRA_LINK"
+fi
 if [[ -d src/store ]]; then
   echo "==> Testing src/store"
   odin test src/store -collection:jatelo="$JATELO_DIR" -define:JATELO_DB=true -extra-linker-flags:"$EXTRA_LINK"
 fi
 if [[ -d src/ui ]]; then
   echo "==> Testing src/ui"
-  odin test src/ui -collection:jatelo="$JATELO_DIR" -define:JATELO_DB=true -extra-linker-flags:"$EXTRA_LINK"
+  WA_MOCK_ACP_BIN="$ROOT_DIR/build/mock-acp" odin test src/ui -collection:jatelo="$JATELO_DIR" -define:JATELO_DB=true -extra-linker-flags:"$EXTRA_LINK"
 fi
 if [[ -d src ]]; then
   echo "==> Testing src"
@@ -176,7 +182,7 @@ fi
 
 if [[ "$CROSS_OS" -eq 1 ]]; then
   TARGETS=(darwin_arm64 darwin_amd64 linux_amd64 windows_amd64)
-  for pkg in src/model src/sys src/sec src/ai src/hunt src/sync; do
+  for pkg in src/model src/sys src/sec src/ai src/hunt src/sync src/voice; do
     if [[ -d "$pkg" ]]; then
       echo "==> Checking $pkg (host + 4 targets)"
       odin check "$pkg" -no-entry-point -collection:jatelo="$JATELO_DIR"

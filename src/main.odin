@@ -19,6 +19,7 @@ import "./sec"
 import store "./store"
 import "./sys"
 import wa_ui "./ui"
+import "./voice"
 
 @(private="file")
 g_store: ^store.Store
@@ -160,7 +161,9 @@ app_init :: proc() {
 	}
 	wa_ui.app_state_apply_theme_and_motion(&g_state)
 	ai.session_set_wake(&g_state.ai_session, ai_wake_cb, nil)
+	wa_ui.tool_bridge_set_wake(&g_state.tool_bridge, ai_wake_cb, nil)
 	hunt.runner_set_wake(&g_state.hunt_runner, ai_wake_cb, nil)
+	voice.voice_session_set_wake(&g_state.voice_session, ai_wake_cb, nil)
 	if g_open_ask_on_start {
 		g_state.ask_drawer_open = true
 	} else if g_open_settings_on_start {
@@ -184,7 +187,9 @@ app_init :: proc() {
 @(private="file")
 app_destroy :: proc() {
 	ai.session_set_wake(&g_state.ai_session, nil, nil)
+	wa_ui.tool_bridge_set_wake(&g_state.tool_bridge, nil, nil)
 	hunt.runner_set_wake(&g_state.hunt_runner, nil, nil)
+	voice.voice_session_set_wake(&g_state.voice_session, nil, nil)
 	wa_ui.app_state_destroy(&g_state)
 	if g_store != nil {
 		store.close_store(g_store)
@@ -426,7 +431,10 @@ main :: proc() {
 		g_dark_override = false
 	}
 
-	bypass_keychain := g_demo_mode || has_nonempty_env("JATELO_SMOKE_FRAMES") || has_nonempty_env("JATELO_BENCH_FRAMES")
+	bypass_keychain := g_demo_mode ||
+		has_nonempty_env("JATELO_SMOKE_FRAMES") ||
+		has_nonempty_env("JATELO_BENCH_FRAMES") ||
+		(g_run_scheduled && (os.get_env("JATELO_HEADLESS", context.temp_allocator) == "1" || (len(g_db_path) > 0 && !os.exists(g_db_path))))
 
 	if len(g_db_path) == 0 {
 		if bypass_keychain {
@@ -542,6 +550,7 @@ main :: proc() {
 		has_nonempty_env("JATELO_SMOKE_FRAMES") ||
 		has_nonempty_env("JATELO_BENCH_FRAMES")
 	wv_ops := sys.WebView_Ops{} if headless_or_smoke else sys.production_webview_ops(context.allocator)
+	audio_ops := sys.Audio_Capture_Ops{} if headless_or_smoke else sys.production_audio_capture_ops(context.allocator)
 
 	wa_ui.app_state_init(
 		&g_state,
@@ -553,6 +562,8 @@ main :: proc() {
 		jnet.default_transport(),
 		nil,
 		wv_ops,
+		audio_ops,
+		voice.production_stt_engine(),
 	)
 
 	init_dark := g_state.settings.dark_theme

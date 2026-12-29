@@ -278,3 +278,131 @@ fit_ring_gauge :: proc(score: int, is_stretch: bool, size: f32 = 56) -> ui.Node 
 		clip   = false,
 	)
 }
+
+@(private="file")
+Voice_Mic_Payload :: struct {
+	ink:       render.Color,
+	accent:    render.Color,
+	listening: bool,
+	level:     f32,
+}
+
+@(private="package")
+draw_voice_mic_in_rect :: proc(
+	r: ^render.Renderer,
+	b: render.Rect,
+	ink: render.Color,
+	accent: render.Color,
+) {
+	if r == nil || b.w <= 0 || b.h <= 0 {
+		return
+	}
+	s := min(b.w, b.h) / 20.0
+	sw := max(f32(1.4), 1.65 * s)
+	col := ink
+	cx := b.x + b.w * 0.5
+
+	cap_w := 5.6 * s
+	cap_h := 8.6 * s
+	cap_x := cx - cap_w * 0.5
+	cap_y := b.y + 2.2 * s
+	cap_rad := cap_w * 0.5
+	cap_rect := render.Rect{cap_x, cap_y, cap_w, cap_h}
+	render.draw_round_rect(r, cap_rect, col, {cap_rad, cap_rad, cap_rad, cap_rad})
+	inner_pad := max(f32(1.1), sw * 0.72)
+	if cap_w > inner_pad * 2 && cap_h > inner_pad * 2 {
+		in_rect := render.Rect{cap_x + inner_pad, cap_y + inner_pad, cap_w - inner_pad * 2, cap_h - inner_pad * 2}
+		in_rad := max(f32(1.0), (cap_w - inner_pad * 2) * 0.5)
+		render.draw_round_rect(r, in_rect, accent, {in_rad, in_rad, in_rad, in_rad})
+	}
+
+	arc_cy := b.y + 9.2 * s
+	arc_rad := 5.4 * s
+	render.draw_arc(r, {cx, arc_cy}, arc_rad, 0.0, f32(math.PI), sw, col, aa = true)
+
+	stem_top := arc_cy + arc_rad
+	stem_bot := b.y + 17.4 * s
+	render.draw_line(r, {cx, stem_top}, {cx, stem_bot}, sw, col, aa = true)
+	render.draw_line(r, {cx - 3.6 * s, stem_bot}, {cx + 3.6 * s, stem_bot}, sw, col, aa = true)
+}
+
+@(private="file")
+draw_voice_mic :: proc(p: ^Voice_Mic_Payload, painter: scene.Canvas_Painter) {
+	draw_voice_mic_in_rect(painter.r, painter.bounds, p.ink, p.accent)
+}
+
+voice_mic_glyph :: proc(size: f32 = 16, listening := false, level: f32 = 0) -> ui.Node {
+	fc := ui.current_ctx()
+	assert(fc != nil, "voice_mic_glyph requires an active Frame_Ctx")
+	th := cav.use_theme()
+	p := th.palette
+	payload := new(Voice_Mic_Payload, context.temp_allocator)
+	payload^ = Voice_Mic_Payload{
+		ink       = p.ink if listening else p.fg,
+		accent    = p.yellow if listening else p.surface,
+		listening = listening,
+		level     = clamp(level, 0, 1),
+	}
+	return scene.canvas(
+		&fc.sctx,
+		payload,
+		draw_voice_mic,
+		width  = size,
+		height = size,
+		min_w  = size,
+		min_h  = size,
+		clip   = false,
+	)
+}
+
+@(private="file")
+Voice_Level_Payload :: struct {
+	level: f32,
+	col:   render.Color,
+	muted: render.Color,
+}
+
+@(private="file")
+draw_voice_level_bar :: proc(p: ^Voice_Level_Payload, painter: scene.Canvas_Painter) {
+	r := painter.r
+	b := painter.bounds
+	if r == nil || b.w <= 0 || b.h <= 0 {
+		return
+	}
+	BARS :: 5
+	weights := [BARS]f32{0.55, 0.85, 1.0, 0.78, 0.5}
+	gap: f32 = 3.0
+	bar_w := max(f32(2.5), (b.w - gap * f32(BARS - 1)) / f32(BARS))
+	lvl := clamp(p.level, 0.08, 1.0)
+	for i in 0 ..< BARS {
+		h := clamp(b.h * (0.28 + 0.72 * lvl * weights[i]), f32(3.0), b.h)
+		x := b.x + f32(i) * (bar_w + gap)
+		y := b.y + (b.h - h) * 0.5
+		col := p.col if (lvl * weights[i] > 0.14) else p.muted
+		rad := bar_w * 0.5
+		render.draw_round_rect(r, render.Rect{x, y, bar_w, h}, col, {rad, rad, rad, rad})
+	}
+}
+
+voice_level_bar :: proc(level: f32, width: f32 = 42, height: f32 = 12) -> ui.Node {
+	fc := ui.current_ctx()
+	assert(fc != nil, "voice_level_bar requires an active Frame_Ctx")
+	th := cav.use_theme()
+	p := th.palette
+	payload := new(Voice_Level_Payload, context.temp_allocator)
+	payload^ = Voice_Level_Payload{
+		level = clamp(level, 0, 1),
+		col   = p.ink,
+		muted = p.fg_mute,
+	}
+	return scene.canvas(
+		&fc.sctx,
+		payload,
+		draw_voice_level_bar,
+		width  = width,
+		height = height,
+		min_w  = width,
+		min_h  = height,
+		clip   = false,
+	)
+}

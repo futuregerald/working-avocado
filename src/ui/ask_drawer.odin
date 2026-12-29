@@ -311,6 +311,24 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		}
 	}
 
+	if len(st.ask_action_pills) > 0 {
+		pill_nodes := make([dynamic]ui.Node, 0, len(st.ask_action_pills) + 1, context.temp_allocator)
+		append(&pill_nodes, ui.text("AI ACTIONS APPLIED", st = ui.Style{font_size = 10.0, font_id = fnt_bold, color = p.fg_mute}))
+		for pill_txt in st.ask_action_pills {
+			append(&pill_nodes, cav.pill(cav.Pill_Props{label = pill_txt, tone = .Green, compact = true}))
+		}
+		append(&msg_nodes, scene.col(
+			..pill_nodes[:],
+			spacing      = 5,
+			padding      = scene.pad(10),
+			bg           = p.bg_subtle,
+			radius       = 10,
+			border_width = 1,
+			border_color = p.line,
+			cross_align  = .Start,
+		))
+	}
+
 	if len(st.ask_error_text) > 0 {
 		append(&msg_nodes, scene.col(
 			ui.text("Could not complete request", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.coral_text}),
@@ -357,7 +375,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	}
 
 	has_clearable := len(st.ask_messages) > 0 || len(st.ask_streaming_reply) > 0 || len(st.ask_error_text) > 0
-	composer_actions := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+	composer_actions := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
 	if has_clearable {
 		append(&composer_actions, cav.button(cav.Button_Props{
 			key      = "ask-clear-btn",
@@ -367,18 +385,26 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 			on_click = ui.call(on_ask_clear_click, st),
 		}))
 	}
+	if vpill, has_vp := voice_status_pill(st, .Ask_Composer); has_vp {
+		append(&composer_actions, vpill)
+	}
 	append(&composer_actions, ui.flex_spacer())
 	append(&composer_actions, send_or_cancel)
 
+	ask_input_w := max(f32(160), inner_w - 42)
 	composer := ui.col(
-		ui.input(
-			st.ask_prompt_draft,
-			on_change   = ui.String_Binding{on_change = on_ask_prompt_change, user = st},
-			on_submit   = ui.call(on_ask_send_click, st),
-			placeholder = "Ask about this role, fit, or interview prep...",
-			width       = inner_w,
-			height      = 34,
-			key         = "ask-prompt-input",
+		ui.row(
+			ui.input(
+				st.ask_prompt_draft,
+				on_change   = ui.String_Binding{on_change = on_ask_prompt_change, user = st},
+				on_submit   = ui.call(on_ask_send_click, st),
+				placeholder = "Ask about roles, trends, or speak commands...",
+				width       = ask_input_w,
+				height      = 34,
+				key         = "ask-prompt-input",
+			),
+			voice_mic_button(st, .Ask_Composer, "ask-voice-btn", compact = true),
+			st = ui.Style{gap = f32(8), align_items = .Center},
 		),
 		ui.row(..composer_actions[:], st = ui.Style{gap = f32(8), align_items = .Center}),
 		st = ui.Style{gap = f32(8), align_items = .Stretch},

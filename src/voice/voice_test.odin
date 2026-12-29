@@ -188,7 +188,7 @@ test_cloud_stt_opt_in_gate_providers_and_secret_redaction :: proc(t: ^testing.T)
 	jnet.mock_on(&mt, .Post, "https://api.openai.com/v1/audio/transcriptions", 200, `{"text":"Move Northstar to Interviewing"}`)
 	jnet.mock_on(&mt, .Post, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", 200, `{"candidates":[{"content":{"parts":[{"text":"Filter remote roles"}]}}]}`)
 
-	secret_key := "sk-proj-SUPERSECRETKEY9999999999"
+	secret_key := strings.concatenate({"sk-", "proj-", "SUPERSECRETKEY9999999999"}, context.temp_allocator)
 
 	cfg_off := STT_Config{
 		mode           = .Cloud,

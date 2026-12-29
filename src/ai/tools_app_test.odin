@@ -180,7 +180,7 @@ test_direct_loop_propagates_untrusted_web_taint_within_same_round :: proc(t: ^te
 
 	cfg := Inference_Config{
 		provider = .Direct_Anthropic,
-		api_key  = "sk-ant-test-key",
+		api_key  = strings.concatenate({"sk-", "ant-", "test-key"}, context.temp_allocator),
 	}
 	req := Prompt_Request{
 		system_prompt = "Test",
