@@ -1,0 +1,2321 @@
+package wa_ui
+
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:time"
+import jatelo "jatelo:."
+import cav "jatelo:cavendish"
+import "jatelo:db"
+import jnet "jatelo:net"
+import "jatelo:platform"
+import "jatelo:scene"
+import "jatelo:ui"
+import "../ai"
+import "../hunt"
+import "../model"
+import "../sec"
+import store "../store"
+import wa_sync "../sync"
+import "../sys"
+
+AI_Run_Purpose :: enum u8 {
+	None,
+	Ask_Chat,
+	Cover_Letter,
+	Health_Check,
+}
+
+Workspace_View :: enum u8 {
+	Workbench,
+	Kanban,
+	Resumes,
+	Offers,
+	Trends,
+}
+
+Detail_Tab :: enum u8 {
+	Overview,
+	Resume_Letter,
+	Prep,
+	Notes,
+	Offer,
+}
+
+Overview_Sub_View :: enum u8 {
+	Summary,
+	Full_JD,
+	In_App_Browser,
+}
+
+App_State :: struct {
+	db_store:             ^store.Store,
+	plat:                 sys.Platform_Ops,
+	secrets:              sec.Secret_Store,
+	ai_transport:         jnet.Transport,
+	acp_override_cmd:     []string,
+	op_runner:            sec.Op_Runner_Proc,
+	op_runner_user:       rawptr,
+	ai_session:           ai.Async_Session,
+	ai_active_purpose:    AI_Run_Purpose,
+	file_pick:            sys.File_Pick_Slot,
+	settings:             model.App_Settings,
+	profiles:             [dynamic]model.Profile,
+	active_profile_idx:   int,
+	roles:                [dynamic]model.Role,
+	visible_role_indices: [dynamic]int,
+	selected_role_id:     i64,
+	cover_letter_role_ids: map[i64]bool,
+	offer_summaries:      [dynamic]model.Offer_Summary,
+
+	notes:                [dynamic]model.Role_Note,
+	cover_letter:         model.Cover_Letter,
+	has_cover_letter:     bool,
+	prep_items:           [dynamic]model.Prep_Item,
+	offer:                model.Offer_Details,
+	has_offer:            bool,
+	vault_items:          [dynamic]model.Offer_Vault_Item,
+	primary_resume:       model.Resume_Record,
+	has_primary_resume:   bool,
+
+	view:                 Workspace_View,
+	detail_tab:           Detail_Tab,
+	overview_sub:         Overview_Sub_View,
+	filter:               model.Role_Filter,
+	search_query:         string,
+
+	filter_popover_open:  bool,
+	dock_stage_pop_open:  bool,
+	settings_modal_open:  bool,
+	shortcuts_modal_open: bool,
+	palette_open:         bool,
+	ask_drawer_open:      bool,
+	palette_query:        cav.Drag_Text_Buf,
+	drag_state:           cav.Drag_State,
+
+	ask_messages:         [dynamic]ai.Chat_Message,
+	ask_prompt_draft:     string,
+	ask_streaming_reply:  string,
+	ask_tool_status:      string,
+	ask_error_text:       string,
+	ask_busy:             bool,
+	ask_drawer_anim_p:    f32,
+
+	webview:              sys.WebView_Ops,
+	webview_last_url:     string,
+	webview_visible:      bool,
+	webview_pane_rect:    sys.WebView_Rect,
+	webview_clip_rect:    sys.WebView_Rect,
+	webview_state:        sys.WebView_State,
+	hunt_runner:          hunt.Async_Runner,
+	profile_taste:        model.Profile_Taste,
+	has_profile_taste:    bool,
+	job_sources:          [dynamic]model.Job_Source,
+
+	letter_generating:        bool,
+	letter_received_delta:    bool,
+	letter_prev_draft:        string,
+	letter_target_role_id:    i64,
+	letter_target_profile_id: i64,
+
+	settings_api_key_draft:           string,
+	settings_has_saved_key:           bool,
+	settings_conn_status:             string,
+	settings_conn_ok:                 Maybe(bool),
+	settings_conn_testing:            bool,
+	settings_backup_passphrase_draft: string,
+	settings_backup_dir_draft:        string,
+	pending_restore_backup_path:      string,
+
+	open_prep_idx:           int,
+	custom_prep_form_open:   bool,
+	custom_prep_prompt_draft: string,
+	custom_prep_hint_draft:  string,
+	new_note_draft:          string,
+	new_note_ai_learn:    bool,
+	editing_note_id:      i64,
+	editing_note_draft:   string,
+
+	resume_paste_draft:   string,
+	cover_letter_draft:   string,
+
+	offer_base_draft:     string,
+	offer_bonus_draft:    string,
+	offer_signon_draft:   string,
+	offer_equity_draft:   string,
+	offer_deadline_draft: string,
+	offer_benefits_draft: string,
+	offer_notes_draft:    string,
+
+	vault_paste_open:     bool,
+	vault_title_draft:    string,
+	vault_category_draft: string,
+	vault_body_draft:     string,
+	expanded_vault_id:    i64,
+
+	onboard_name_draft:   string,
+	onboard_sub_draft:    string,
+	new_prof_name_draft:  string,
+	new_prof_sub_draft:   string,
+
+	toast_visible:        bool,
+	toast_title:          string,
+	toast_body:           string,
+	toast_kind:           ui.Toast_Kind,
+	toast_until_ns:       i64,
+
+	focus_search_pending: bool,
+	prev_text_area_ids:   [dynamic]scene.Widget_ID,
+	curr_text_area_ids:   [dynamic]scene.Widget_ID,
+	allocator:            mem.Allocator,
+}
+
+@(private="package")
+set_owned_str :: proc(dst: ^string, val: string, alloc: mem.Allocator) {
+	new_val := strings.clone(val, alloc) if len(val) > 0 else ""
+	if len(dst^) > 0 {
+		delete(dst^, alloc)
+	}
+	dst^ = new_val
+}
+
+@(private="file")
+clear_profiles :: proc(st: ^App_State) {
+	for i in 0 ..< len(st.profiles) {
+		model.destroy_profile(&st.profiles[i], st.allocator)
+	}
+	clear(&st.profiles)
+}
+
+@(private="file")
+clear_roles :: proc(st: ^App_State) {
+	for i in 0 ..< len(st.roles) {
+		model.destroy_role(&st.roles[i], st.allocator)
+	}
+	clear(&st.roles)
+}
+
+@(private="file")
+clear_summaries :: proc(st: ^App_State) {
+	clear(&st.cover_letter_role_ids)
+	for i in 0 ..< len(st.offer_summaries) {
+		model.destroy_offer_summary(&st.offer_summaries[i], st.allocator)
+	}
+	clear(&st.offer_summaries)
+}
+
+clear_role_composer_drafts :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	a := st.allocator
+	set_owned_str(&st.new_note_draft, "", a)
+	st.new_note_ai_learn = false
+	st.editing_note_id = 0
+	set_owned_str(&st.editing_note_draft, "", a)
+	st.vault_paste_open = false
+	set_owned_str(&st.vault_title_draft, "", a)
+	set_owned_str(&st.vault_category_draft, "", a)
+	set_owned_str(&st.vault_body_draft, "", a)
+	st.expanded_vault_id = 0
+	st.open_prep_idx = 0
+	st.custom_prep_form_open = false
+	set_owned_str(&st.custom_prep_prompt_draft, "", a)
+	set_owned_str(&st.custom_prep_hint_draft, "", a)
+	st.dock_stage_pop_open = false
+}
+
+@(private="file")
+clear_role_details :: proc(st: ^App_State) {
+	for i in 0 ..< len(st.notes) {
+		model.destroy_role_note(&st.notes[i], st.allocator)
+	}
+	clear(&st.notes)
+	model.destroy_cover_letter(&st.cover_letter, st.allocator)
+	st.cover_letter = {}
+	st.has_cover_letter = false
+	for i in 0 ..< len(st.prep_items) {
+		model.destroy_prep_item(&st.prep_items[i], st.allocator)
+	}
+	clear(&st.prep_items)
+	model.destroy_offer_details(&st.offer, st.allocator)
+	st.offer = {}
+	st.has_offer = false
+	for i in 0 ..< len(st.vault_items) {
+		model.destroy_offer_vault_item(&st.vault_items[i], st.allocator)
+	}
+	clear(&st.vault_items)
+}
+
+@(private="file")
+clear_job_sources :: proc(st: ^App_State) {
+	for i in 0 ..< len(st.job_sources) {
+		model.destroy_job_source(&st.job_sources[i], st.allocator)
+	}
+	clear(&st.job_sources)
+}
+
+app_state_init :: proc(
+	st: ^App_State,
+	db_store: ^store.Store,
+	plat: sys.Platform_Ops,
+	init_dark_override: Maybe(bool) = nil,
+	allocator := context.allocator,
+	secrets: sec.Secret_Store = {},
+	ai_transport: jnet.Transport = {},
+	acp_override_cmd: []string = nil,
+	webview: sys.WebView_Ops = {},
+) {
+	eff_transport := ai_transport
+	if eff_transport.send == nil {
+		eff_transport = jnet.default_transport()
+	}
+	override_copy: []string = nil
+	if len(acp_override_cmd) > 0 {
+		override_copy = make([]string, len(acp_override_cmd), allocator)
+		for a, i in acp_override_cmd {
+			override_copy[i] = strings.clone(a, allocator)
+		}
+	}
+	st^ = App_State{
+		db_store              = db_store,
+		plat                  = plat,
+		secrets               = secrets,
+		ai_transport          = eff_transport,
+		acp_override_cmd      = override_copy,
+		webview               = webview,
+		profiles              = make([dynamic]model.Profile, 0, 4, allocator),
+		roles                 = make([dynamic]model.Role, 0, 16, allocator),
+		visible_role_indices  = make([dynamic]int, 0, 16, allocator),
+		cover_letter_role_ids = make(map[i64]bool, 16, allocator),
+		offer_summaries       = make([dynamic]model.Offer_Summary, 0, 4, allocator),
+		notes                 = make([dynamic]model.Role_Note, 0, 8, allocator),
+		prep_items            = make([dynamic]model.Prep_Item, 0, 8, allocator),
+		vault_items           = make([dynamic]model.Offer_Vault_Item, 0, 8, allocator),
+		ask_messages          = make([dynamic]ai.Chat_Message, 0, 8, allocator),
+		job_sources           = make([dynamic]model.Job_Source, 0, 8, allocator),
+		prev_text_area_ids    = make([dynamic]scene.Widget_ID, 0, 16, allocator),
+		curr_text_area_ids    = make([dynamic]scene.Widget_ID, 0, 16, allocator),
+		allocator             = allocator,
+	}
+	ai.session_init(&st.ai_session, allocator)
+	hunt.runner_init(&st.hunt_runner, allocator)
+	if db_store != nil {
+		loaded, err := store.load_settings(db_store, allocator)
+		if db.error_ok(err) {
+			st.settings = loaded
+		} else {
+			st.settings = model.default_settings(allocator)
+		}
+	} else {
+		st.settings = model.default_settings(allocator)
+	}
+
+	if dark_ov, has_ov := init_dark_override.?; has_ov {
+		st.settings.dark_theme = dark_ov
+	}
+	set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, allocator)
+
+	app_state_refresh_saved_key_status(st)
+	app_state_reload_profiles(st)
+}
+
+app_state_destroy :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	a := st.allocator
+	ai.session_destroy(&st.ai_session)
+	hunt.runner_destroy(&st.hunt_runner)
+	if st.webview.set_visible != nil {
+		st.webview.set_visible(st.webview.user, false)
+	}
+	if st.webview.destroy != nil {
+		st.webview.destroy(st.webview.user)
+	}
+	set_owned_str(&st.webview_last_url, "", a)
+	set_owned_str(&st.webview_state.current_url, "", a)
+	set_owned_str(&st.ask_tool_status, "", a)
+	clear_job_sources(st)
+	delete(st.job_sources)
+	model.destroy_profile_taste(&st.profile_taste, a)
+	if len(st.acp_override_cmd) > 0 {
+		for s in st.acp_override_cmd {
+			if len(s) > 0 { delete(s, a) }
+		}
+		delete(st.acp_override_cmd, a)
+		st.acp_override_cmd = nil
+	}
+	for i in 0 ..< len(st.ask_messages) {
+		ai.destroy_chat_message(&st.ask_messages[i], a)
+	}
+	delete(st.ask_messages)
+	set_owned_str(&st.ask_prompt_draft, "", a)
+	set_owned_str(&st.ask_streaming_reply, "", a)
+	set_owned_str(&st.ask_error_text, "", a)
+	set_owned_str(&st.letter_prev_draft, "", a)
+	sec.wipe_string(&st.settings_api_key_draft, a)
+	sec.wipe_string(&st.settings_backup_passphrase_draft, a)
+	set_owned_str(&st.settings_backup_dir_draft, "", a)
+	set_owned_str(&st.pending_restore_backup_path, "", a)
+	set_owned_str(&st.settings_conn_status, "", a)
+
+	clear_profiles(st)
+	delete(st.profiles)
+	clear_roles(st)
+	delete(st.roles)
+	delete(st.visible_role_indices)
+	clear_summaries(st)
+	delete(st.cover_letter_role_ids)
+	delete(st.offer_summaries)
+	clear_role_details(st)
+	delete(st.notes)
+	delete(st.prep_items)
+	delete(st.vault_items)
+	model.destroy_resume_record(&st.primary_resume, a)
+	model.destroy_settings(&st.settings, a)
+
+	set_owned_str(&st.search_query, "", a)
+	set_owned_str(&st.custom_prep_prompt_draft, "", a)
+	set_owned_str(&st.custom_prep_hint_draft, "", a)
+	set_owned_str(&st.new_note_draft, "", a)
+	set_owned_str(&st.editing_note_draft, "", a)
+	set_owned_str(&st.resume_paste_draft, "", a)
+	set_owned_str(&st.cover_letter_draft, "", a)
+	set_owned_str(&st.offer_base_draft, "", a)
+	set_owned_str(&st.offer_bonus_draft, "", a)
+	set_owned_str(&st.offer_signon_draft, "", a)
+	set_owned_str(&st.offer_equity_draft, "", a)
+	set_owned_str(&st.offer_deadline_draft, "", a)
+	set_owned_str(&st.offer_benefits_draft, "", a)
+	set_owned_str(&st.offer_notes_draft, "", a)
+	set_owned_str(&st.vault_title_draft, "", a)
+	set_owned_str(&st.vault_category_draft, "", a)
+	set_owned_str(&st.vault_body_draft, "", a)
+	set_owned_str(&st.onboard_name_draft, "", a)
+	set_owned_str(&st.onboard_sub_draft, "", a)
+	set_owned_str(&st.new_prof_name_draft, "", a)
+	set_owned_str(&st.new_prof_sub_draft, "", a)
+	set_owned_str(&st.toast_title, "", a)
+	set_owned_str(&st.toast_body, "", a)
+
+	delete(st.prev_text_area_ids)
+	delete(st.curr_text_area_ids)
+	st^ = {}
+}
+
+active_profile :: proc(st: ^App_State) -> (^model.Profile, bool) {
+	if st == nil || len(st.profiles) == 0 {
+		return nil, false
+	}
+	idx := clamp(st.active_profile_idx, 0, len(st.profiles) - 1)
+	return &st.profiles[idx], true
+}
+
+selected_role :: proc(st: ^App_State) -> (^model.Role, bool) {
+	if st == nil || len(st.roles) == 0 {
+		return nil, false
+	}
+	for i in 0 ..< len(st.roles) {
+		if st.roles[i].id == st.selected_role_id {
+			return &st.roles[i], true
+		}
+	}
+	return &st.roles[0], true
+}
+
+show_toast :: proc(st: ^App_State, title: string, body := "", kind: ui.Toast_Kind = .Success) {
+	if st == nil {
+		return
+	}
+	set_owned_str(&st.toast_title, title, st.allocator)
+	set_owned_str(&st.toast_body, body, st.allocator)
+	st.toast_kind = kind
+	st.toast_visible = true
+	fc := ui.current_ctx()
+	now := fc.sctx.now_ns if (fc != nil && fc.sctx.now_ns > 0) else time.now()._nsec
+	st.toast_until_ns = now + 2_800_000_000
+}
+
+app_state_apply_theme_and_motion :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	jatelo.set_theme(cav.tokens_dark() if st.settings.dark_theme else cav.tokens_light())
+	jatelo.set_reduced_motion(st.settings.reduced_motion)
+}
+
+app_state_persist_settings :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	_ = store.save_settings(st.db_store, st.settings)
+}
+
+app_state_reload_profiles :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	clear_profiles(st)
+	loaded, err := store.list_profiles(st.db_store, st.allocator)
+	if db.error_ok(err) && len(loaded) > 0 {
+		for p in loaded {
+			append(&st.profiles, p)
+		}
+		delete(loaded, st.allocator)
+	}
+
+	if len(st.profiles) == 0 {
+		st.active_profile_idx = 0
+		clear_roles(st)
+		clear(&st.visible_role_indices)
+		clear_summaries(st)
+		clear_role_composer_drafts(st)
+		clear_role_details(st)
+		set_owned_str(&st.cover_letter_draft, "", st.allocator)
+		set_owned_str(&st.offer_base_draft, "", st.allocator)
+		set_owned_str(&st.offer_bonus_draft, "", st.allocator)
+		set_owned_str(&st.offer_signon_draft, "", st.allocator)
+		set_owned_str(&st.offer_equity_draft, "", st.allocator)
+		set_owned_str(&st.offer_deadline_draft, "", st.allocator)
+		set_owned_str(&st.offer_benefits_draft, "", st.allocator)
+		set_owned_str(&st.offer_notes_draft, "", st.allocator)
+		model.destroy_resume_record(&st.primary_resume, st.allocator)
+		st.primary_resume = {}
+		st.has_primary_resume = false
+		return
+	}
+
+	found_idx := 0
+	if st.settings.active_profile_id > 0 {
+		for p, i in st.profiles {
+			if p.id == st.settings.active_profile_id {
+				found_idx = i
+				break
+			}
+		}
+	}
+	st.active_profile_idx = found_idx
+	st.settings.active_profile_id = st.profiles[found_idx].id
+	app_state_reload_roles(st)
+}
+
+app_state_reload_summaries :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	clear_summaries(st)
+	prof, ok := active_profile(st)
+	if !ok {
+		return
+	}
+	if cl_ids, cerr := store.list_cover_letter_role_ids(st.db_store, prof.id, context.temp_allocator); db.error_ok(cerr) {
+		for rid in cl_ids {
+			st.cover_letter_role_ids[rid] = true
+		}
+	}
+	if sums, serr := store.list_offer_summaries(st.db_store, prof.id, st.allocator); db.error_ok(serr) && len(sums) > 0 {
+		for s in sums {
+			append(&st.offer_summaries, s)
+		}
+		delete(sums, st.allocator)
+	}
+}
+
+app_state_reload_roles :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	prof, ok := active_profile(st)
+	if !ok {
+		return
+	}
+
+	model.destroy_resume_record(&st.primary_resume, st.allocator)
+	st.primary_resume = {}
+	st.has_primary_resume = false
+	if res, has_r, rerr := store.get_primary_resume(st.db_store, prof.id, st.allocator); db.error_ok(rerr) && has_r {
+		st.primary_resume = res
+		st.has_primary_resume = true
+		set_owned_str(&st.resume_paste_draft, res.body_text, st.allocator)
+	} else {
+		set_owned_str(&st.resume_paste_draft, "", st.allocator)
+	}
+
+	clear_roles(st)
+	all_roles, rerr := store.list_roles(st.db_store, prof.id, st.allocator)
+	if db.error_ok(rerr) && len(all_roles) > 0 {
+		for r in all_roles {
+			append(&st.roles, r)
+		}
+		delete(all_roles, st.allocator)
+	}
+
+	clear_job_sources(st)
+	if srcs, serr := store.list_job_sources(st.db_store, prof.id, false, st.allocator); db.error_ok(serr) && len(srcs) > 0 {
+		for src in srcs {
+			append(&st.job_sources, src)
+		}
+		delete(srcs, st.allocator)
+	}
+
+	model.destroy_profile_taste(&st.profile_taste, st.allocator)
+	st.profile_taste = {}
+	st.has_profile_taste = false
+	if pt, has_pt, terr := store.get_profile_taste(st.db_store, prof.id, st.allocator); db.error_ok(terr) && has_pt {
+		st.profile_taste = pt
+		st.has_profile_taste = true
+	}
+
+	app_state_reload_summaries(st)
+	app_state_recompute_visible_roles(st)
+	app_state_reload_selected_role_details(st)
+}
+
+app_state_recompute_visible_roles :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	prev_sel := st.selected_role_id
+	clear(&st.visible_role_indices)
+	prof, ok := active_profile(st)
+	if !ok || len(st.roles) == 0 {
+		st.selected_role_id = 0
+		if prev_sel != 0 {
+			clear_role_composer_drafts(st)
+			app_state_reload_selected_role_details(st)
+		}
+		return
+	}
+
+	st.filter.search = st.search_query
+	ignore_stage := st.view == .Kanban
+	trimmed_q := strings.trim_space(st.search_query)
+
+	if len(trimmed_q) > 0 && st.db_store != nil {
+		matched, err := store.search_roles(st.db_store, prof.id, st.filter, ignore_stage, context.temp_allocator)
+		if db.error_ok(err) {
+			for m in matched {
+				for r, idx in st.roles {
+					if r.id == m.id {
+						append(&st.visible_role_indices, idx)
+						break
+					}
+				}
+			}
+			for i in 0 ..< len(matched) {
+				model.destroy_role(&matched[i], context.temp_allocator)
+			}
+		}
+	} else {
+		indices := model.filter_and_sort_roles(st.roles[:], st.filter, ignore_stage, context.temp_allocator)
+		for idx in indices {
+			append(&st.visible_role_indices, idx)
+		}
+	}
+
+	sel_visible := false
+	for idx in st.visible_role_indices {
+		if st.roles[idx].id == st.selected_role_id {
+			sel_visible = true
+			break
+		}
+	}
+	if !sel_visible && len(st.visible_role_indices) > 0 {
+		st.selected_role_id = st.roles[st.visible_role_indices[0]].id
+	} else if st.selected_role_id == 0 && len(st.roles) > 0 {
+		st.selected_role_id = st.roles[0].id
+	}
+
+	if st.selected_role_id != prev_sel {
+		clear_role_composer_drafts(st)
+		app_state_reload_selected_role_details(st)
+	}
+}
+
+app_state_reload_selected_role_details :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	clear_role_details(st)
+	set_owned_str(&st.cover_letter_draft, "", st.allocator)
+	set_owned_str(&st.offer_base_draft, "", st.allocator)
+	set_owned_str(&st.offer_bonus_draft, "", st.allocator)
+	set_owned_str(&st.offer_signon_draft, "", st.allocator)
+	set_owned_str(&st.offer_equity_draft, "", st.allocator)
+	set_owned_str(&st.offer_deadline_draft, "", st.allocator)
+	set_owned_str(&st.offer_benefits_draft, "", st.allocator)
+	set_owned_str(&st.offer_notes_draft, "", st.allocator)
+
+	prof, pok := active_profile(st)
+	role, rok := selected_role(st)
+	if !pok || !rok {
+		return
+	}
+
+	if notes, nerr := store.list_notes(st.db_store, prof.id, role.id, st.allocator); db.error_ok(nerr) && len(notes) > 0 {
+		for n in notes {
+			append(&st.notes, n)
+		}
+		delete(notes, st.allocator)
+	}
+
+	if cl, has_cl, cerr := store.get_cover_letter(st.db_store, prof.id, role.id, st.allocator); db.error_ok(cerr) && has_cl {
+		st.cover_letter = cl
+		st.has_cover_letter = true
+		set_owned_str(&st.cover_letter_draft, cl.body, st.allocator)
+	} else {
+		set_owned_str(&st.cover_letter_draft, "", st.allocator)
+	}
+
+	if preps, perr := store.list_prep_items(st.db_store, prof.id, role.id, st.allocator); db.error_ok(perr) && len(preps) > 0 {
+		for p in preps {
+			append(&st.prep_items, p)
+		}
+		delete(preps, st.allocator)
+	}
+
+	if off, has_off, oerr := store.get_offer(st.db_store, prof.id, role.id, st.allocator); db.error_ok(oerr) && has_off {
+		st.offer = off
+		st.has_offer = true
+		set_owned_str(&st.offer_base_draft, fmt.tprintf("%d", off.base_salary), st.allocator)
+		set_owned_str(&st.offer_bonus_draft, fmt.tprintf("%d", off.annual_bonus), st.allocator)
+		set_owned_str(&st.offer_signon_draft, fmt.tprintf("%d", off.sign_on), st.allocator)
+		set_owned_str(&st.offer_equity_draft, off.equity, st.allocator)
+		set_owned_str(&st.offer_deadline_draft, off.deadline, st.allocator)
+		set_owned_str(&st.offer_benefits_draft, off.benefits, st.allocator)
+		set_owned_str(&st.offer_notes_draft, off.notes, st.allocator)
+	} else {
+		set_owned_str(&st.offer_base_draft, "", st.allocator)
+		set_owned_str(&st.offer_bonus_draft, "", st.allocator)
+		set_owned_str(&st.offer_signon_draft, "", st.allocator)
+		set_owned_str(&st.offer_equity_draft, "", st.allocator)
+		set_owned_str(&st.offer_deadline_draft, "", st.allocator)
+		set_owned_str(&st.offer_benefits_draft, "", st.allocator)
+		set_owned_str(&st.offer_notes_draft, "", st.allocator)
+	}
+
+	if vitems, verr := store.list_vault_items(st.db_store, prof.id, role.id, st.allocator); db.error_ok(verr) && len(vitems) > 0 {
+		for v in vitems {
+			append(&st.vault_items, v)
+		}
+		delete(vitems, st.allocator)
+	}
+}
+
+app_state_select_profile :: proc(st: ^App_State, profile_id: i64) {
+	if st == nil {
+		return
+	}
+	for p, i in st.profiles {
+		if p.id == profile_id {
+			app_state_cancel_ai(st)
+			app_state_clear_ask_chat(st)
+			hunt.runner_cancel(&st.hunt_runner)
+			if st.webview.set_visible != nil {
+				st.webview.set_visible(st.webview.user, false)
+			}
+			st.webview_visible = false
+			set_owned_str(&st.webview_last_url, "", st.allocator)
+			set_owned_str(&st.webview_state.current_url, "", st.allocator)
+			st.overview_sub = .Summary
+			st.active_profile_idx = i
+			st.settings.active_profile_id = p.id
+			st.filter = {}
+			set_owned_str(&st.search_query, "", st.allocator)
+			st.selected_role_id = 0
+			st.filter_popover_open = false
+			sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+			set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
+			clear_role_composer_drafts(st)
+			app_state_persist_settings(st)
+			app_state_reload_roles(st)
+			return
+		}
+	}
+}
+
+app_state_select_role :: proc(st: ^App_State, role_id: i64) {
+	if st == nil || role_id == 0 {
+		return
+	}
+	if st.selected_role_id == role_id {
+		return
+	}
+	st.selected_role_id = role_id
+	clear_role_composer_drafts(st)
+	app_state_reload_selected_role_details(st)
+}
+
+app_state_jump_to_role :: proc(st: ^App_State, role_id: i64, view: Workspace_View, tab: Detail_Tab) {
+	if st == nil || role_id == 0 {
+		return
+	}
+	st.filter.fit = .All
+	st.filter.work_mode = .Any
+	st.filter.recency = .Any
+	st.filter.stage = nil
+	set_owned_str(&st.search_query, "", st.allocator)
+	st.view = view
+	st.detail_tab = tab
+	st.selected_role_id = role_id
+	clear_role_composer_drafts(st)
+	app_state_recompute_visible_roles(st)
+	app_state_reload_selected_role_details(st)
+}
+
+register_text_area_id :: proc(st: ^App_State, fc: ^ui.Frame_Ctx, key: string) {
+	if st == nil || fc == nil || len(key) == 0 {
+		return
+	}
+	rid := scene.widget_resolve_id(&fc.sctx, ui.scoped_id(key))
+	append(&st.curr_text_area_ids, rid)
+}
+
+is_any_text_editor_focused :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) -> bool {
+	if fc == nil {
+		return false
+	}
+	if scene.is_typing(&fc.sctx) {
+		return true
+	}
+	if fc.sctx.widgets != nil && fc.sctx.widgets.focused_id != 0 {
+		fid := fc.sctx.widgets.focused_id
+		if st != nil {
+			for tid in st.prev_text_area_ids {
+				if tid == fid {
+					return true
+				}
+			}
+		}
+	}
+	if fc.sctx.a11y != nil {
+		for n in scene.a11y_prev_nodes(fc.sctx.a11y) {
+			if n.focused && n.is_editable {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+has_open_select :: proc(fc: ^ui.Frame_Ctx) -> bool {
+	if fc == nil || fc.sctx.widgets == nil {
+		return false
+	}
+	for _, wst in fc.sctx.widgets.states {
+		if wst.kind == .Select && wst.open {
+			return true
+		}
+	}
+	return false
+}
+
+has_open_overlay :: proc(st: ^App_State, fc: ^ui.Frame_Ctx = nil) -> bool {
+	if st == nil {
+		return false
+	}
+	if st.palette_open || st.shortcuts_modal_open || st.settings_modal_open || st.ask_drawer_open || st.filter_popover_open || st.dock_stage_pop_open {
+		return true
+	}
+	return has_open_select(fc)
+}
+
+trigger_primary_dock_action :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	role, rok := selected_role(st)
+	if !rok {
+		return
+	}
+	if role.stage == .Offer {
+		st.view = .Workbench
+		st.detail_tab = .Offer
+		show_toast(st, "Reviewing Offer & Vault", role.company, .Info)
+		return
+	}
+	if st.plat.open_url != nil && len(role.apply_url) > 0 {
+		_ = st.plat.open_url(st.plat.user, role.apply_url)
+	}
+	if role.stage == .Up_Next && st.settings.open_resume_folder && st.plat.reveal_in_file_manager != nil && len(st.primary_resume.file_path) > 0 {
+		_ = st.plat.reveal_in_file_manager(st.plat.user, st.primary_resume.file_path)
+		show_toast(st, fmt.tprintf("Opened %s & resume folder", role.company), "", .Success)
+	} else {
+		show_toast(st, fmt.tprintf("Opened %s posting", role.company), "", .Success)
+	}
+}
+
+process_pending_file_pick :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	res, has := sys.file_pick_poll(&st.file_pick, context.temp_allocator)
+	if !has || !res.ok || len(res.path) == 0 {
+		return
+	}
+	prof, pok := active_profile(st)
+	if !pok || prof.id != res.target_profile_id {
+		return
+	}
+	switch res.target_kind {
+	case .None:
+	case .Resume:
+		eff_body := st.primary_resume.body_text
+		lower_path := strings.to_lower(res.path, context.temp_allocator)
+		if strings.has_suffix(lower_path, ".txt") || strings.has_suffix(lower_path, ".md") {
+			if data, rerr := os.read_entire_file_from_path(res.path, context.temp_allocator); rerr == nil && len(data) > 0 {
+				limit := min(len(data), 128 * 1024)
+				eff_body = string(data[:limit])
+			}
+		}
+		err := store.upsert_primary_resume(st.db_store, prof.id, .File, res.path, eff_body)
+		if db.error_ok(err) {
+			app_state_reload_roles(st)
+			changed := app_state_recompute_taste_and_rescore(st, true)
+			if !changed {
+				show_toast(st, "Resume file linked", os.base(res.path), .Success)
+			}
+		}
+	case .Offer_Vault:
+		role, rok := selected_role(st)
+		if !rok || role.id != res.target_role_id {
+			return
+		}
+		base := os.base(res.path)
+		_, verr := store.create_vault_item(st.db_store, prof.id, role.id, model.Offer_Vault_Item{
+			kind      = .File,
+			title     = base,
+			category  = "Attached file",
+			meta      = "Local file",
+			file_path = res.path,
+			content   = "",
+			ai_learn  = false,
+		})
+		if db.error_ok(verr) {
+			app_state_reload_selected_role_details(st)
+			app_state_reload_summaries(st)
+			show_toast(st, "Added file to Offer Vault (AI learning OFF)", base, .Success)
+		}
+	case .Import_CSV:
+		_ = app_state_import_csv_from_path(st, res.path)
+	case .Import_JSON:
+		_ = app_state_import_json_from_path(st, res.path)
+	case .Export_CSV:
+		_ = app_state_export_csv_to_path(st, res.path)
+	case .Export_JSON:
+		_ = app_state_export_json_to_path(st, res.path)
+	case .Backup_Folder:
+		resolved, ok := sys.validate_backup_folder(res.path, context.temp_allocator)
+		if !ok {
+			show_toast(st, "Invalid backup folder", "Choose an existing local folder without symlinks.", .Warning)
+			return
+		}
+		set_owned_str(&st.settings.backup_dir, resolved, st.allocator)
+		set_owned_str(&st.settings_backup_dir_draft, resolved, st.allocator)
+		app_state_persist_settings(st)
+		show_toast(st, "Backup folder updated", os.base(resolved), .Success)
+	case .Restore_Backup:
+		_ = app_state_restore_backup_from_path(st, res.path)
+	}
+}
+
+close_settings_modal :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	st.settings_modal_open = false
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+	set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
+}
+
+handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
+	if st == nil || fc == nil || fc.sctx.input == nil {
+		return
+	}
+	inp := fc.sctx.input
+	cmd_or_ctrl := (.Super in inp.modifiers) || (.Ctrl in inp.modifiers)
+
+	if cmd_or_ctrl && .K in inp.keys_pressed {
+		st.palette_open = !st.palette_open
+		st.palette_query = {}
+		if st.palette_open {
+			st.shortcuts_modal_open = false
+			close_settings_modal(st)
+			st.ask_drawer_open = false
+			st.filter_popover_open = false
+			st.dock_stage_pop_open = false
+		}
+		if fc.sctx.widgets != nil {
+			scene.widget_request_frame_at(&fc.sctx, 1)
+		}
+		return
+	}
+
+	if .Escape in inp.keys_pressed {
+		if has_open_select(fc) {
+			return
+		}
+		if st.palette_open {
+			st.palette_open = false
+		} else if st.shortcuts_modal_open {
+			st.shortcuts_modal_open = false
+		} else if st.settings_modal_open {
+			close_settings_modal(st)
+		} else if st.ask_drawer_open {
+			st.ask_drawer_open = false
+		} else if st.filter_popover_open {
+			st.filter_popover_open = false
+		} else if st.dock_stage_pop_open {
+			st.dock_stage_pop_open = false
+		} else if fc.sctx.widgets != nil && fc.sctx.widgets.focused_id != 0 {
+			scene.widget_focus(&fc.sctx, 0)
+		}
+		return
+	}
+
+	if len(st.profiles) == 0 || has_open_overlay(st, fc) || is_any_text_editor_focused(st, fc) {
+		return
+	}
+
+	if (.Ctrl in inp.modifiers) || (.Super in inp.modifiers) || (.Alt in inp.modifiers) {
+		return
+	}
+
+	if .Slash in inp.keys_pressed && .Shift in inp.modifiers {
+		st.shortcuts_modal_open = !st.shortcuts_modal_open
+		return
+	}
+
+	if .Slash in inp.keys_pressed && .Shift not_in inp.modifiers {
+		if st.view != .Workbench && st.view != .Kanban {
+			st.view = .Workbench
+		}
+		st.focus_search_pending = true
+		return
+	}
+
+	if .J in inp.keys_pressed || .Down in inp.keys_pressed {
+		if len(st.visible_role_indices) > 0 {
+			cur := 0
+			for idx, pos in st.visible_role_indices {
+				if st.roles[idx].id == st.selected_role_id {
+					cur = pos
+					break
+				}
+			}
+			next := min(cur + 1, len(st.visible_role_indices) - 1)
+			app_state_select_role(st, st.roles[st.visible_role_indices[next]].id)
+		}
+		return
+	}
+
+	if .K in inp.keys_pressed || .Up in inp.keys_pressed {
+		if len(st.visible_role_indices) > 0 {
+			cur := 0
+			for idx, pos in st.visible_role_indices {
+				if st.roles[idx].id == st.selected_role_id {
+					cur = pos
+					break
+				}
+			}
+			prev := max(cur - 1, 0)
+			app_state_select_role(st, st.roles[st.visible_role_indices[prev]].id)
+		}
+		return
+	}
+
+	if .N1 in inp.keys_pressed {
+		st.view = .Workbench
+		st.detail_tab = .Overview
+		return
+	}
+	if .N2 in inp.keys_pressed {
+		st.view = .Workbench
+		st.detail_tab = .Resume_Letter
+		return
+	}
+	if .N3 in inp.keys_pressed {
+		st.view = .Workbench
+		st.detail_tab = .Prep
+		return
+	}
+	if .N4 in inp.keys_pressed {
+		st.view = .Workbench
+		st.detail_tab = .Notes
+		return
+	}
+	if .N5 in inp.keys_pressed {
+		st.view = .Workbench
+		st.detail_tab = .Offer
+		return
+	}
+
+	if .L in inp.keys_pressed {
+		st.view = .Workbench
+		app_state_recompute_visible_roles(st)
+		return
+	}
+	if .B in inp.keys_pressed {
+		st.view = .Kanban
+		app_state_recompute_visible_roles(st)
+		return
+	}
+	if .N in inp.keys_pressed {
+		st.view = .Workbench
+		st.detail_tab = .Notes
+		return
+	}
+	if .O in inp.keys_pressed {
+		st.view = .Workbench
+		st.detail_tab = .Offer
+		return
+	}
+	if .A in inp.keys_pressed {
+		trigger_primary_dock_action(st)
+		return
+	}
+}
+
+@(private="package")
+parse_i64_loose :: proc(s: string) -> i64 {
+	trimmed := strings.trim_space(s)
+	if len(trimmed) == 0 || trimmed[0] == '-' {
+		return 0
+	}
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, len(trimmed), context.temp_allocator)
+	for i in 0 ..< len(trimmed) {
+		ch := trimmed[i]
+		if ch == '.' {
+			break
+		}
+		if ch >= '0' && ch <= '9' {
+			strings.write_byte(&sb, ch)
+		}
+	}
+	cleaned := strings.to_string(sb)
+	if len(cleaned) == 0 {
+		return 0
+	}
+	v, ok := strconv.parse_i64(cleaned)
+	return v if (ok && v > 0) else 0
+}
+
+app_state_active_provider :: proc(st: ^App_State) -> ai.Provider_Kind {
+	if st == nil {
+		return .ACP_Claude
+	}
+	eng := strings.trim_space(st.settings.ai_engine)
+	mode := strings.trim_space(st.settings.provider_mode)
+
+	switch eng {
+	case "acp-claude", "Claude Code (local)", "Claude Code (ACP)":
+		if mode != "direct" { return .ACP_Claude }
+	case "acp-antigravity", "Antigravity (local)", "Antigravity (ACP)":
+		if mode != "direct" { return .ACP_Antigravity }
+	case "acp-custom", "Custom ACP":
+		if mode != "direct" { return .ACP_Custom }
+	case "api-anthropic", "Anthropic":
+		return .Direct_Anthropic
+	case "api-openai", "OpenAI / Local":
+		return .Direct_OpenAI
+	case "api-gemini", "Google Gemini":
+		return .Direct_Gemini
+	}
+	if mode == "direct" {
+		return .Direct_Anthropic
+	}
+	return .ACP_Claude
+}
+
+app_state_refresh_saved_key_status :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	prov := app_state_active_provider(st)
+	if ai.provider_is_acp(prov) || st.secrets.get == nil {
+		st.settings_has_saved_key = false
+		return
+	}
+	acct := ai.provider_keychain_account(prov)
+	if len(acct) == 0 {
+		st.settings_has_saved_key = false
+		return
+	}
+	val, err := st.secrets.get(st.secrets.user, sec.SERVICE_NAME, acct, context.temp_allocator)
+	if err == .None {
+		st.settings_has_saved_key = len(val) > 0
+		val_mut := val
+		sec.wipe_bytes(transmute([]u8)val_mut)
+		return
+	}
+	st.settings_has_saved_key = false
+}
+
+app_state_save_api_key :: proc(st: ^App_State) -> (bool, string) {
+	if st == nil {
+		return false, "State unavailable"
+	}
+	prov := app_state_active_provider(st)
+	acct := ai.provider_keychain_account(prov)
+	if len(acct) == 0 {
+		return false, "Selected provider does not use an API key"
+	}
+	trimmed := strings.trim_space(st.settings_api_key_draft)
+	if len(trimmed) == 0 {
+		return false, "Enter an API key first"
+	}
+	if st.secrets.set == nil {
+		return false, "System Keychain backend unavailable"
+	}
+	serr := st.secrets.set(st.secrets.user, sec.SERVICE_NAME, acct, trimmed)
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	if serr != .None {
+		return false, "Failed to save key in System Keychain"
+	}
+	st.settings_has_saved_key = true
+	return true, "Saved in System Keychain"
+}
+
+app_state_clear_api_key :: proc(st: ^App_State) -> (bool, string) {
+	if st == nil {
+		return false, "State unavailable"
+	}
+	prov := app_state_active_provider(st)
+	acct := ai.provider_keychain_account(prov)
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	if len(acct) == 0 || st.secrets.del == nil {
+		st.settings_has_saved_key = false
+		return false, "No saved key to remove"
+	}
+	_ = st.secrets.del(st.secrets.user, sec.SERVICE_NAME, acct)
+	st.settings_has_saved_key = false
+	return true, "Removed key from System Keychain"
+}
+
+app_state_resolve_ai_config :: proc(st: ^App_State, allocator := context.temp_allocator) -> (ai.Inference_Config, sec.Sec_Error, string) {
+	if st == nil {
+		return {}, .Invalid_Input, "App state unavailable"
+	}
+	prov := app_state_active_provider(st)
+	cfg := ai.Inference_Config{
+		provider             = prov,
+		model                = strings.clone(strings.trim_space(st.settings.ai_model), allocator),
+		base_url             = strings.clone(strings.trim_space(st.settings.custom_base_url), allocator),
+		allow_local_loopback = st.settings.allow_local_endpoint,
+		custom_acp_cmd       = strings.clone(strings.trim_space(st.settings.custom_acp_cmd), allocator),
+		timeout_ms           = 90_000,
+	}
+
+	if ai.provider_is_acp(prov) {
+		if len(st.acp_override_cmd) == 0 {
+			if _, ok := ai.acp_build_command(cfg, context.temp_allocator); !ok {
+				ai.destroy_inference_config(&cfg, allocator)
+				return {}, .Invalid_Input, "Enter a valid local ACP command in Private & Local settings"
+			}
+		}
+		return cfg, .None, ""
+	}
+
+	if len(cfg.model) > 0 && !ai.validate_model_id(cfg.model) {
+		ai.destroy_inference_config(&cfg, allocator)
+		return {}, .Invalid_Input, "Model identifier contains unsupported characters"
+	}
+
+	allow_empty_key := false
+	if prov == .Direct_OpenAI && len(cfg.base_url) > 0 {
+		ge, gm := ai.validate_endpoint_url(
+			cfg.base_url,
+			cfg.allow_local_loopback,
+			st.ai_session.dns_resolver,
+			st.ai_session.dns_resolver_user,
+		)
+		if ge != .None {
+			ai.destroy_inference_config(&cfg, allocator)
+			return {}, .Invalid_Input, gm
+		}
+		if cfg.allow_local_loopback && ai.is_loopback_endpoint_url(
+			cfg.base_url,
+			st.ai_session.dns_resolver,
+			st.ai_session.dns_resolver_user,
+		) {
+			allow_empty_key = true
+		}
+	}
+
+	if st.settings.vault_mode == "1password" {
+		op_ref := strings.trim_space(st.settings.op_secret_ref)
+		if len(op_ref) == 0 {
+			if allow_empty_key {
+				return cfg, .None, ""
+			}
+			ai.destroy_inference_config(&cfg, allocator)
+			return {}, .Not_Found, "Enter a 1Password op://Vault/Item/field reference in Private & Local settings"
+		}
+		resolved, rerr := sec.resolve_op_uri(op_ref, st.op_runner, st.op_runner_user, 10_000, allocator)
+		if rerr != .None {
+			ai.destroy_inference_config(&cfg, allocator)
+			msg := "Unable to resolve 1Password reference"
+			switch rerr {
+			case .Invalid_Input:  msg = "Invalid 1Password reference; expected op://Vault/Item/field"
+			case .Not_Installed:  msg = "1Password CLI (op) is not installed on PATH"
+			case .Timeout:        msg = "1Password CLI timed out waiting for authentication"
+			case .Process_Failed: msg = "1Password CLI failed to read the secret reference"
+			case .None, .Not_Found, .Access_Denied, .Backend_Unavailable, .Crypto_Failed, .Tampered:
+			}
+			return {}, rerr, msg
+		}
+		cfg.api_key = resolved
+		return cfg, .None, ""
+	}
+
+	acct := ai.provider_keychain_account(prov)
+	if st.secrets.get == nil {
+		if allow_empty_key {
+			return cfg, .None, ""
+		}
+		ai.destroy_inference_config(&cfg, allocator)
+		return {}, .Backend_Unavailable, "System Keychain backend is unavailable"
+	}
+	key_val, gerr := st.secrets.get(st.secrets.user, sec.SERVICE_NAME, acct, allocator)
+	if gerr != .None {
+		if allow_empty_key && gerr == .Not_Found {
+			return cfg, .None, ""
+		}
+		ai.destroy_inference_config(&cfg, allocator)
+		if gerr == .Not_Found {
+			return {}, .Not_Found, fmt.tprintf("Save your %s API key in Private & Local settings", ai.provider_display_name(prov))
+		}
+		return {}, gerr, "Unable to read API key from System Keychain"
+	}
+	cfg.api_key = key_val
+	return cfg, .None, ""
+}
+
+app_state_build_role_context :: proc(st: ^App_State, mode: ai.Prompt_Mode, allocator := context.temp_allocator) -> ai.Built_Context {
+	prof, pok := active_profile(st)
+	role, rok := selected_role(st)
+	taste_txt := ""
+	if st.has_profile_taste {
+		taste_txt = hunt.format_taste_summary_for_ai(st.profile_taste, context.temp_allocator)
+	}
+	ctx := ai.Role_Prompt_Context{
+		profile       = prof^ if pok else model.Profile{},
+		role          = role^ if rok else model.Role{},
+		has_role      = rok,
+		resume        = st.primary_resume,
+		has_resume    = st.has_primary_resume,
+		notes         = st.notes[:],
+		vault_items   = st.vault_items[:],
+		taste_summary = taste_txt,
+	}
+	return ai.build_role_prompt_context(ctx, mode, allocator)
+}
+
+app_state_clear_ask_chat :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	if st.ai_active_purpose == .Ask_Chat {
+		app_state_cancel_ai(st)
+	}
+	for i in 0 ..< len(st.ask_messages) {
+		ai.destroy_chat_message(&st.ask_messages[i], st.allocator)
+	}
+	clear(&st.ask_messages)
+	set_owned_str(&st.ask_streaming_reply, "", st.allocator)
+	set_owned_str(&st.ask_error_text, "", st.allocator)
+}
+
+app_state_cancel_ai :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	ai.session_cancel(&st.ai_session)
+	st.ask_busy = false
+	if st.letter_generating {
+		prof, pok := active_profile(st)
+		role, rok := selected_role(st)
+		still_matches := pok && rok && prof.id == st.letter_target_profile_id && role.id == st.letter_target_role_id
+		if still_matches && !st.letter_received_delta && len(st.letter_prev_draft) > 0 {
+			set_owned_str(&st.cover_letter_draft, st.letter_prev_draft, st.allocator)
+		}
+		st.letter_generating = false
+		st.letter_received_delta = false
+		st.letter_target_role_id = 0
+		st.letter_target_profile_id = 0
+		set_owned_str(&st.letter_prev_draft, "", st.allocator)
+	}
+	if st.settings_conn_testing {
+		st.settings_conn_testing = false
+		st.settings_conn_ok = false
+		set_owned_str(&st.settings_conn_status, "Connection test cancelled", st.allocator)
+	}
+	st.ai_active_purpose = .None
+}
+
+app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
+	if st == nil {
+		return
+	}
+	trimmed := strings.trim_space(prompt)
+	if len(trimmed) == 0 {
+		return
+	}
+	if st.ai_active_purpose != .None {
+		app_state_cancel_ai(st)
+	}
+	cfg, cerr, cmsg := app_state_resolve_ai_config(st, context.temp_allocator)
+	if cerr != .None {
+		set_owned_str(&st.ask_error_text, cmsg, st.allocator)
+		return
+	}
+	defer ai.destroy_inference_config(&cfg, context.temp_allocator)
+
+	prompt_mode := ai.Prompt_Mode.Interview_Prep if (st.view == .Workbench && st.detail_tab == .Prep) else ai.Prompt_Mode.Ask_Avocado
+	built := app_state_build_role_context(st, prompt_mode, context.temp_allocator)
+
+	append(&st.ask_messages, ai.Chat_Message{
+		role    = .User,
+		content = strings.clone(trimmed, st.allocator),
+	})
+	set_owned_str(&st.ask_prompt_draft, "", st.allocator)
+	set_owned_str(&st.ask_streaming_reply, "", st.allocator)
+	set_owned_str(&st.ask_tool_status, "", st.allocator)
+	set_owned_str(&st.ask_error_text, "", st.allocator)
+	st.ask_busy = true
+	st.ai_active_purpose = .Ask_Chat
+
+	prof, has_prof := active_profile(st)
+	taste_txt := hunt.format_taste_summary_for_ai(st.profile_taste, context.temp_allocator) if st.has_profile_taste else ""
+	tool_exec := ai.Tool_Executor{}
+	tools: []ai.Tool_Def = nil
+	if !ai.provider_is_acp(cfg.provider) {
+		tctx := new(hunt.Discovery_Tool_Ctx, st.allocator)
+		tctx^ = hunt.Discovery_Tool_Ctx{
+			transport         = st.ai_transport,
+			dns_resolver      = st.ai_session.dns_resolver,
+			dns_resolver_user = st.ai_session.dns_resolver_user,
+			taste_summary     = strings.clone(taste_txt, st.allocator) if len(taste_txt) > 0 else "",
+			profile_subtitle  = strings.clone(prof.subtitle, st.allocator) if (has_prof && len(prof.subtitle) > 0) else "",
+		}
+		tool_exec = hunt.make_discovery_tool_executor(tctx, true)
+		tools = ai.discovery_tool_defs(context.temp_allocator)
+	}
+
+	ai.session_start_prompt(
+		&st.ai_session,
+		cfg,
+		ai.Prompt_Request{
+			system_prompt = built.system_prompt,
+			messages      = st.ask_messages[:],
+			tools         = tools,
+			max_tokens    = 1500,
+		},
+		st.ai_transport,
+		st.acp_override_cmd,
+		tool_exec,
+		ai.DEFAULT_MAX_TOOL_ROUNDS,
+	)
+}
+
+app_state_draft_cover_letter_ai :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	prof, pok := active_profile(st)
+	role, rok := selected_role(st)
+	if !pok || !rok {
+		return
+	}
+	if st.ai_active_purpose != .None {
+		app_state_cancel_ai(st)
+	}
+	cfg, cerr, cmsg := app_state_resolve_ai_config(st, context.temp_allocator)
+	if cerr != .None {
+		show_toast(st, "Configure AI in Private & Local", cmsg, .Warning)
+		return
+	}
+	defer ai.destroy_inference_config(&cfg, context.temp_allocator)
+
+	built := app_state_build_role_context(st, .Cover_Letter, context.temp_allocator)
+	user_msg := "Draft a tailored, concise cover letter for the role described inside the untrusted_role_data block."
+	msgs := [1]ai.Chat_Message{{role = .User, content = user_msg}}
+
+	set_owned_str(&st.letter_prev_draft, st.cover_letter_draft, st.allocator)
+	set_owned_str(&st.cover_letter_draft, "", st.allocator)
+	st.letter_generating = true
+	st.letter_received_delta = false
+	st.letter_target_profile_id = prof.id
+	st.letter_target_role_id = role.id
+	st.ai_active_purpose = .Cover_Letter
+
+	ai.session_start_prompt(
+		&st.ai_session,
+		cfg,
+		ai.Prompt_Request{
+			system_prompt = built.system_prompt,
+			messages      = msgs[:],
+			max_tokens    = 1200,
+		},
+		st.ai_transport,
+		st.acp_override_cmd,
+	)
+}
+
+app_state_test_ai_connection :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	if st.ai_active_purpose != .None {
+		app_state_cancel_ai(st)
+	}
+	cfg, cerr, cmsg := app_state_resolve_ai_config(st, context.temp_allocator)
+	if cerr != .None {
+		st.settings_conn_testing = false
+		st.settings_conn_ok = false
+		set_owned_str(&st.settings_conn_status, cmsg, st.allocator)
+		return
+	}
+	defer ai.destroy_inference_config(&cfg, context.temp_allocator)
+
+	st.settings_conn_testing = true
+	st.settings_conn_ok = nil
+	set_owned_str(&st.settings_conn_status, "Testing connection...", st.allocator)
+	st.ai_active_purpose = .Health_Check
+
+	ai.session_start_health_check(&st.ai_session, cfg, st.ai_transport, st.acp_override_cmd)
+}
+
+app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
+	if st == nil || st.ai_active_purpose == .None {
+		return
+	}
+	evs := make([dynamic]ai.Stream_Event, 0, 8, context.temp_allocator)
+	count, _ := ai.session_poll_events(&st.ai_session, &evs, context.temp_allocator)
+	if count == 0 {
+		return
+	}
+
+	for ev in evs {
+		switch st.ai_active_purpose {
+		case .None:
+		case .Ask_Chat:
+			switch ev.kind {
+			case .Delta:
+				set_owned_str(&st.ask_tool_status, "", st.allocator)
+				joined := strings.concatenate({st.ask_streaming_reply, ev.text}, context.temp_allocator)
+				set_owned_str(&st.ask_streaming_reply, joined, st.allocator)
+			case .Tool_Use:
+				if len(ev.tool_call.name) > 0 {
+					set_owned_str(&st.ask_tool_status, fmt.tprintf("Researching via %s...", ev.tool_call.name), st.allocator)
+				}
+			case .Done:
+				if len(strings.trim_space(st.ask_streaming_reply)) > 0 {
+					append(&st.ask_messages, ai.Chat_Message{
+						role    = .Assistant,
+						content = strings.clone(st.ask_streaming_reply, st.allocator),
+					})
+				}
+				set_owned_str(&st.ask_streaming_reply, "", st.allocator)
+				set_owned_str(&st.ask_tool_status, "", st.allocator)
+				st.ask_busy = false
+				st.ai_active_purpose = .None
+			case .Error:
+				set_owned_str(&st.ask_error_text, ev.err_msg, st.allocator)
+				set_owned_str(&st.ask_streaming_reply, "", st.allocator)
+				set_owned_str(&st.ask_tool_status, "", st.allocator)
+				st.ask_busy = false
+				st.ai_active_purpose = .None
+			}
+		case .Cover_Letter:
+			prof, pok := active_profile(st)
+			role, rok := selected_role(st)
+			still_matches := pok && rok && prof.id == st.letter_target_profile_id && role.id == st.letter_target_role_id
+			switch ev.kind {
+			case .Delta:
+				if still_matches {
+					joined := strings.concatenate({st.cover_letter_draft, ev.text}, context.temp_allocator)
+					set_owned_str(&st.cover_letter_draft, joined, st.allocator)
+					st.letter_received_delta = true
+				}
+			case .Tool_Use:
+			case .Done:
+				st.letter_generating = false
+				st.ai_active_purpose = .None
+				if still_matches && len(strings.trim_space(st.cover_letter_draft)) > 0 {
+					if st.db_store != nil {
+						if serr := store.upsert_cover_letter(st.db_store, prof.id, role.id, st.cover_letter_draft, true); db.error_ok(serr) {
+							app_state_reload_selected_role_details(st)
+							app_state_reload_summaries(st)
+						}
+					}
+					if fc != nil {
+						scene.clipboard_set(&fc.sctx, st.cover_letter_draft)
+					}
+					show_toast(st, "Tailored cover letter saved & copied", role.company, .Success)
+				} else if still_matches && !st.letter_received_delta && len(st.letter_prev_draft) > 0 {
+					set_owned_str(&st.cover_letter_draft, st.letter_prev_draft, st.allocator)
+				}
+				st.letter_received_delta = false
+				set_owned_str(&st.letter_prev_draft, "", st.allocator)
+			case .Error:
+				if still_matches && !st.letter_received_delta {
+					set_owned_str(&st.cover_letter_draft, st.letter_prev_draft, st.allocator)
+				}
+				st.letter_generating = false
+				st.letter_received_delta = false
+				set_owned_str(&st.letter_prev_draft, "", st.allocator)
+				st.ai_active_purpose = .None
+				show_toast(st, "Cover letter generation failed", ev.err_msg, .Warning)
+			}
+		case .Health_Check:
+			switch ev.kind {
+			case .Delta:
+				set_owned_str(&st.settings_conn_status, ev.text, st.allocator)
+			case .Tool_Use:
+			case .Done:
+				st.settings_conn_testing = false
+				st.settings_conn_ok = true
+				if len(st.settings_conn_status) == 0 {
+					set_owned_str(&st.settings_conn_status, "Connection verified", st.allocator)
+				}
+				st.ai_active_purpose = .None
+			case .Error:
+				st.settings_conn_testing = false
+				st.settings_conn_ok = false
+				set_owned_str(&st.settings_conn_status, ev.err_msg, st.allocator)
+				st.ai_active_purpose = .None
+			}
+		}
+	}
+
+	if fc != nil && fc.sctx.widgets != nil {
+		scene.widget_request_frame_at(&fc.sctx, 1)
+	}
+}
+
+app_state_attach_window :: proc(st: ^App_State, win: platform.Window_Handle) -> bool {
+	if st == nil || st.webview.attach_window == nil {
+		return false
+	}
+	ok := st.webview.attach_window(st.webview.user, win)
+	if st.webview.poll_state != nil {
+		if len(st.webview_state.current_url) > 0 {
+			delete(st.webview_state.current_url, st.allocator)
+			st.webview_state.current_url = ""
+		}
+		st.webview_state = st.webview.poll_state(st.webview.user, st.allocator)
+	}
+	return ok
+}
+
+@(private="package")
+effective_resume_scoring_text :: proc(st: ^App_State) -> string {
+	if st == nil || !st.has_primary_resume {
+		return ""
+	}
+	return st.primary_resume.body_text
+}
+
+@(private="file")
+effective_resume_fingerprint :: proc(st: ^App_State, allocator := context.temp_allocator) -> string {
+	if st == nil || !st.has_primary_resume {
+		return ""
+	}
+	if st.primary_resume.mode == .File && len(st.primary_resume.file_path) > 0 {
+		fp := strings.trim_space(st.primary_resume.file_path)
+		safe_stat := len(fp) > 0 &&
+			!strings.has_prefix(fp, `\\`) &&
+			!strings.has_prefix(fp, "//") &&
+			!sys.has_control_bytes(fp) &&
+			!sys.has_dotdot_segment(fp)
+		if safe_stat {
+			fi, serr := os.stat(fp, context.temp_allocator)
+			if serr == nil {
+				return fmt.aprintf("%s\n%s|%d|%d", st.primary_resume.body_text, fp, fi.size, fi.modification_time._nsec, allocator = allocator)
+			}
+		}
+		return fmt.aprintf("%s\n%s", st.primary_resume.body_text, fp, allocator = allocator)
+	}
+	return strings.clone(st.primary_resume.body_text, allocator)
+}
+
+app_state_recompute_taste_and_rescore :: proc(st: ^App_State, show_resume_toast := false) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	resume_txt := effective_resume_scoring_text(st)
+	resume_fp := effective_resume_fingerprint(st, context.temp_allocator)
+	fb_sigs, ferr := store.list_feedback_signals(st.db_store, prof.id, context.temp_allocator)
+	if !db.error_ok(ferr) {
+		return false
+	}
+	opted_texts, oerr := store.list_opted_in_learning_texts(st.db_store, prof.id, context.temp_allocator)
+	if !db.error_ok(oerr) {
+		return false
+	}
+
+	base_taste := st.profile_taste if st.has_profile_taste else model.Profile_Taste{
+		profile_id          = prof.id,
+		target_titles       = prof.subtitle,
+		preferred_work_mode = .Remote,
+	}
+	new_taste, resume_changed := hunt.rebuild_taste_profile(
+		base_taste,
+		resume_txt,
+		prof.subtitle,
+		fb_sigs,
+		opted_texts,
+		context.temp_allocator,
+		resume_fp,
+	)
+	_ = store.upsert_profile_taste(st.db_store, prof.id, new_taste)
+
+	sctx: hunt.Scorer_Context
+	hunt.scorer_context_init(&sctx, resume_txt, prof.subtitle, new_taste, context.temp_allocator)
+	defer hunt.scorer_context_destroy(&sctx)
+
+	updates := make([dynamic]model.Role_Fit_Update, 0, len(st.roles), context.temp_allocator)
+	for r in st.roles {
+		sc := hunt.score_role_with_ctx(r, &sctx, context.temp_allocator)
+		append(&updates, model.Role_Fit_Update{
+			role_id      = r.id,
+			fit_score    = sc.fit_score,
+			fit_tier     = sc.fit_tier,
+			why_fits     = sc.fit_summary,
+			stretch_note = sc.stretch_reason,
+		})
+	}
+	if len(updates) > 0 {
+		_ = store.update_role_fit_scores(st.db_store, prof.id, updates[:])
+	}
+	app_state_reload_roles(st)
+	if show_resume_toast && resume_changed {
+		show_toast(st, fmt.tprintf("Resume updated - re-scored %d roles", len(updates)), "", .Info)
+	}
+	return resume_changed
+}
+
+app_state_start_hunt :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return
+	}
+	enabled_count := 0
+	for s in st.job_sources {
+		if s.enabled { enabled_count += 1 }
+	}
+	if enabled_count == 0 {
+		show_toast(st, "No enabled job sources for this profile", "", .Info)
+		return
+	}
+	existing_urls := make([dynamic]string, 0, len(st.roles), context.temp_allocator)
+	existing_keys := make([dynamic]string, 0, len(st.roles), context.temp_allocator)
+	for r in st.roles {
+		if len(r.apply_url) > 0 {
+			append(&existing_urls, r.apply_url)
+		}
+		append(&existing_keys, fmt.tprintf("%s|%s", r.company, r.title))
+	}
+	resume_txt := effective_resume_scoring_text(st)
+	taste := st.profile_taste if st.has_profile_taste else model.Profile_Taste{
+		profile_id          = prof.id,
+		target_titles       = prof.subtitle,
+		preferred_work_mode = .Remote,
+	}
+	opts := hunt.Fetch_Options{
+		transport         = st.ai_transport,
+		dns_resolver      = st.ai_session.dns_resolver,
+		dns_resolver_user = st.ai_session.dns_resolver_user,
+	}
+	if hunt.runner_start_hunt(
+		&st.hunt_runner,
+		prof.id,
+		prof.subtitle,
+		resume_txt,
+		taste,
+		st.job_sources[:],
+		existing_urls[:],
+		existing_keys[:],
+		opts,
+	) {
+		show_toast(st, fmt.tprintf("Checking %d %s...", enabled_count, "source" if enabled_count == 1 else "sources"), "", .Info)
+	}
+}
+
+app_state_refresh_selected_jd :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	prof, pok := active_profile(st)
+	role, rok := selected_role(st)
+	if !pok || !rok || len(strings.trim_space(role.apply_url)) == 0 {
+		show_toast(st, "No application URL saved for this role", "", .Warning)
+		return
+	}
+	opts := hunt.Fetch_Options{
+		transport         = st.ai_transport,
+		dns_resolver      = st.ai_session.dns_resolver,
+		dns_resolver_user = st.ai_session.dns_resolver_user,
+	}
+	if hunt.runner_start_fetch_jd(&st.hunt_runner, prof.id, role.id, role.apply_url, opts) {
+		show_toast(st, "Refreshing job description...", role.company, .Info)
+	}
+}
+
+app_state_start_prep_research :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	prof, pok := active_profile(st)
+	role, rok := selected_role(st)
+	if !pok || !rok {
+		return
+	}
+	opts := hunt.Fetch_Options{
+		transport         = st.ai_transport,
+		dns_resolver      = st.ai_session.dns_resolver,
+		dns_resolver_user = st.ai_session.dns_resolver_user,
+	}
+	if hunt.runner_start_prep_research(
+		&st.hunt_runner,
+		prof.id,
+		role^,
+		effective_resume_scoring_text(st),
+		st.notes[:],
+		opts,
+	) {
+		show_toast(st, "Researching interview prep...", role.company, .Info)
+	}
+}
+
+app_state_start_stale_audit :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	prof, pok := active_profile(st)
+	if !pok || len(st.roles) == 0 {
+		show_toast(st, "No active roles to check", "", .Info)
+		return
+	}
+	opts := hunt.Fetch_Options{
+		transport         = st.ai_transport,
+		dns_resolver      = st.ai_session.dns_resolver,
+		dns_resolver_user = st.ai_session.dns_resolver_user,
+	}
+	if hunt.runner_start_stale_audit(&st.hunt_runner, prof.id, st.roles[:], opts) {
+		show_toast(st, fmt.tprintf("Checking %d postings for closed links...", len(st.roles)), "", .Info)
+	}
+}
+
+app_state_archive_stale_roles :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return
+	}
+	archived, err := store.archive_stale_roles(st.db_store, prof.id)
+	if !db.error_ok(err) {
+		show_toast(st, "Could not archive stale postings", "", .Warning)
+		return
+	}
+	app_state_reload_roles(st)
+	if archived > 0 {
+		show_toast(st, fmt.tprintf("Archived %d closed %s", archived, "posting" if archived == 1 else "postings"), "All private notes and offers preserved", .Success)
+	} else {
+		show_toast(st, "No flagged closed postings to archive", "", .Info)
+	}
+}
+
+@(private="file")
+utc_timestamp_tags :: proc(allocator := context.temp_allocator) -> (iso: string, slug: string) {
+	now := time.now()
+	y, mon, d := time.date(now)
+	h, m, s := time.clock_from_time(now)
+	iso = fmt.aprintf("%04d-%02d-%02d %02d:%02d UTC", y, int(mon), d, h, m, allocator = allocator)
+	slug = fmt.aprintf("%04d%02d%02d-%02d%02d%02d", y, int(mon), d, h, m, s, allocator = allocator)
+	return iso, slug
+}
+
+app_state_export_csv_to_path :: proc(st: ^App_State, target_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	dir := os.dir(target_path)
+	base := os.base(target_path)
+	if len(dir) == 0 || len(base) == 0 {
+		show_toast(st, "Invalid CSV export path", "", .Warning)
+		return false
+	}
+	notes_by_role, nerr := store.list_notes_by_profile(st.db_store, prof.id, context.temp_allocator)
+	if !db.error_ok(nerr) {
+		show_toast(st, "Could not load notes for CSV export", "Verify System Keychain is unlocked.", .Warning)
+		return false
+	}
+	csv_str := wa_sync.export_roles_csv(st.roles[:], notes_by_role, context.allocator)
+	defer {
+		mut_s := csv_str
+		sec.wipe_string(&mut_s, context.allocator)
+	}
+	final_path, wok := sys.write_private_file_atomic(dir, base, transmute([]u8)csv_str, context.temp_allocator)
+	if !wok {
+		show_toast(st, "Could not save CSV export", "Check destination folder permissions.", .Warning)
+		return false
+	}
+	show_toast(st, fmt.tprintf("Exported %d roles to CSV", len(st.roles)), os.base(final_path), .Success)
+	return true
+}
+
+app_state_import_csv_from_path :: proc(st: ^App_State, source_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	raw, rok := sys.read_regular_file_bounded(source_path, wa_sync.MAX_CSV_IMPORT_BYTES, context.allocator)
+	if !rok {
+		show_toast(st, "Could not read CSV file", "Check that it is a regular file under 16 MiB.", .Warning)
+		return false
+	}
+	defer delete(raw, context.allocator)
+
+	entries, parse_skipped, err_msg, pok_csv := wa_sync.parse_csv_roles(string(raw), context.allocator)
+	defer {
+		for i in 0 ..< len(entries) { model.destroy_csv_role_import(&entries[i], context.allocator) }
+		delete(entries, context.allocator)
+		if len(err_msg) > 0 { delete(err_msg, context.allocator) }
+	}
+	if !pok_csv {
+		show_toast(st, "CSV import failed", err_msg, .Warning)
+		return false
+	}
+	imported, dup_skipped, berr := store.import_csv_roles_batch(st.db_store, prof.id, entries)
+	if !db.error_ok(berr) {
+		show_toast(st, "Could not save imported CSV roles", "", .Warning)
+		return false
+	}
+	app_state_reload_roles(st)
+	total_skipped := parse_skipped + dup_skipped
+	show_toast(st, fmt.tprintf("Imported %d roles from CSV", imported), fmt.tprintf("%d skipped/duplicate · AI learning OFF", total_skipped), .Success)
+	return true
+}
+
+app_state_export_json_to_path :: proc(st: ^App_State, target_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	dir := os.dir(target_path)
+	base := os.base(target_path)
+	if len(dir) == 0 || len(base) == 0 {
+		show_toast(st, "Invalid JSON export path", "", .Warning)
+		return false
+	}
+	snap, serr := store.export_profile_snapshot(st.db_store, prof.id, context.allocator)
+	if !db.error_ok(serr) {
+		show_toast(st, "Could not export workspace snapshot", "", .Warning)
+		return false
+	}
+	defer model.destroy_workspace_snapshot(&snap, context.allocator)
+
+	json_str, jok := wa_sync.encode_workspace_json(snap, context.allocator)
+	if !jok {
+		show_toast(st, "Could not encode workspace JSON", "", .Warning)
+		return false
+	}
+	defer {
+		mut_s := json_str
+		sec.wipe_string(&mut_s, context.allocator)
+	}
+	final_path, wok := sys.write_private_file_atomic(dir, base, transmute([]u8)json_str, context.temp_allocator)
+	if !wok {
+		show_toast(st, "Could not save JSON export", "Check destination folder permissions.", .Warning)
+		return false
+	}
+	show_toast(st, fmt.tprintf("Exported workspace (%d roles)", len(snap.roles)), os.base(final_path), .Success)
+	return true
+}
+
+app_state_import_json_from_path :: proc(st: ^App_State, source_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	raw, rok := sys.read_regular_file_bounded(source_path, wa_sync.MAX_JSON_IMPORT_BYTES, context.allocator)
+	if !rok {
+		show_toast(st, "Could not read JSON file", "Check that it is a regular file under 32 MiB.", .Warning)
+		return false
+	}
+	defer delete(raw, context.allocator)
+
+	snap, derr, dok := wa_sync.decode_workspace_json(string(raw), context.allocator)
+	defer {
+		model.destroy_workspace_snapshot(&snap, context.allocator)
+		if len(derr) > 0 { delete(derr, context.allocator) }
+	}
+	if !dok {
+		show_toast(st, "JSON import rejected", derr, .Warning)
+		return false
+	}
+	imported, skipped, ierr := store.import_profile_snapshot(st.db_store, prof.id, snap, preserve_ai_learn = false)
+	if !db.error_ok(ierr) {
+		show_toast(st, "Could not save imported workspace JSON", "", .Warning)
+		return false
+	}
+	app_state_reload_roles(st)
+	show_toast(st, fmt.tprintf("Imported %d roles from JSON", imported), fmt.tprintf("%d skipped/duplicate · AI learning OFF", skipped), .Success)
+	return true
+}
+
+app_state_backup_now :: proc(st: ^App_State) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	defer sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	draft_dir := strings.trim_space(st.settings_backup_dir_draft)
+	saved_dir := strings.trim_space(st.settings.backup_dir)
+	dir_src := draft_dir if (st.settings_modal_open || len(saved_dir) == 0) else saved_dir
+	if len(dir_src) == 0 {
+		show_toast(st, "Choose a backup folder first", "Set your local backup folder in Private & Local.", .Warning)
+		return false
+	}
+	dir_raw := strings.clone(dir_src, context.temp_allocator)
+	cipher := st.db_store.cipher
+	pass := st.settings_backup_passphrase_draft
+	if (cipher == nil || !cipher.initialized) && len(pass) == 0 {
+		show_toast(st, "Encryption key required for backup", "Unlock System Keychain or enter a backup passphrase.", .Warning)
+		return false
+	}
+
+	snap, serr := store.export_profile_snapshot(st.db_store, prof.id, context.allocator)
+	if !db.error_ok(serr) {
+		show_toast(st, "Could not prepare workspace snapshot", "", .Warning)
+		return false
+	}
+	defer model.destroy_workspace_snapshot(&snap, context.allocator)
+
+	iso_ts, slug_ts := utc_timestamp_tags(context.temp_allocator)
+	written_path, err_msg, ok := wa_sync.write_encrypted_backup_to_folder(
+		dir_raw,
+		prof.slug,
+		slug_ts,
+		snap,
+		cipher,
+		pass,
+		context.allocator,
+	)
+	defer {
+		if len(written_path) > 0 { delete(written_path, context.allocator) }
+		if len(err_msg) > 0 { delete(err_msg, context.allocator) }
+	}
+	if !ok {
+		show_toast(st, "Encrypted backup failed", err_msg, .Warning)
+		return false
+	}
+	canonical_dir := os.dir(written_path)
+	set_owned_str(&st.settings.backup_dir, canonical_dir, st.allocator)
+	set_owned_str(&st.settings_backup_dir_draft, canonical_dir, st.allocator)
+	set_owned_str(&st.settings.last_backup_at, iso_ts, st.allocator)
+	app_state_persist_settings(st)
+	show_toast(st, "Encrypted backup saved", os.base(written_path), .Success)
+	return true
+}
+
+app_state_restore_backup_from_path :: proc(st: ^App_State, source_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	wipe_pass := true
+	defer if wipe_pass {
+		sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+	}
+
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	raw, rok := sys.read_regular_file_bounded(source_path, wa_sync.WABAK_MAX_BYTES, context.allocator)
+	if !rok {
+		show_toast(st, "Could not read backup file", "Verify it is a regular .wabak file under 32 MiB.", .Warning)
+		return false
+	}
+	defer delete(raw, context.allocator)
+
+	mode, mok := wa_sync.backup_bundle_key_mode(raw)
+	if !mok {
+		show_toast(st, "Not a valid .wabak backup file", "", .Warning)
+		return false
+	}
+	if mode == .Passphrase_Argon2id && len(st.settings_backup_passphrase_draft) == 0 {
+		wipe_pass = false
+		set_owned_str(&st.pending_restore_backup_path, source_path, st.allocator)
+		st.settings_modal_open = true
+		st.ask_drawer_open = false
+		st.shortcuts_modal_open = false
+		set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
+		app_state_refresh_saved_key_status(st)
+		show_toast(st, "Passphrase required to restore backup", "Enter the backup passphrase and click Complete passphrase restore.", .Info)
+		return false
+	}
+
+	snap, oerr, omsg := wa_sync.open_backup_bundle(raw, st.db_store.cipher, st.settings_backup_passphrase_draft, context.allocator)
+	defer {
+		model.destroy_workspace_snapshot(&snap, context.allocator)
+		if len(omsg) > 0 { delete(omsg, context.allocator) }
+	}
+	if oerr != .None {
+		show_toast(st, "Could not decrypt backup", omsg, .Warning)
+		return false
+	}
+	set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
+
+	imported, skipped, ierr := store.import_profile_snapshot(st.db_store, prof.id, snap, preserve_ai_learn = true)
+	if !db.error_ok(ierr) {
+		show_toast(st, "Could not restore decrypted backup", "", .Warning)
+		return false
+	}
+	app_state_reload_roles(st)
+	show_toast(st, fmt.tprintf("Restored %d roles from encrypted backup", imported), fmt.tprintf("%d already present", skipped), .Success)
+	return true
+}
+
+app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	prof, pok := active_profile(st)
+	changed := false
+
+	if batch, ok := hunt.runner_poll_hunt(&st.hunt_runner); ok {
+		defer hunt.destroy_hunt_batch_result(&batch, st.allocator)
+		if pok && batch.profile_id == prof.id {
+			src_updates := make([]store.Source_Status_Update, len(batch.source_outcomes), context.temp_allocator)
+			for so, i in batch.source_outcomes {
+				src_updates[i] = store.Source_Status_Update{
+					source_id  = so.source_id,
+					last_error = so.err_msg,
+				}
+			}
+			new_roles, new_sources, berr := store.apply_hunt_batch(
+				st.db_store,
+				prof.id,
+				src_updates,
+				batch.discovered_sources,
+				batch.roles,
+			)
+			app_state_reload_roles(st)
+			if !db.error_ok(berr) {
+				show_toast(st, "Could not save discovered roles", "", .Warning)
+			} else if new_roles > 0 {
+				sub := fmt.tprintf("Discovered %d new %s", new_sources, "source" if new_sources == 1 else "sources") if new_sources > 0 else ""
+				show_toast(st, fmt.tprintf("Found %d new %s", new_roles, "role" if new_roles == 1 else "roles"), sub, .Success)
+			} else {
+				show_toast(st, fmt.tprintf("Checked %d %s - no new roles", batch.checked_count, "source" if batch.checked_count == 1 else "sources"), "", .Info)
+			}
+			changed = true
+		}
+	}
+
+	if outcome, ok := hunt.runner_poll_jd(&st.hunt_runner); ok {
+		defer hunt.destroy_jd_fetch_outcome(&outcome, st.allocator)
+		if pok && outcome.profile_id == prof.id {
+			if outcome.ok {
+				if jerr := store.apply_jd_refresh_batch(
+					st.db_store,
+					prof.id,
+					outcome.role_id,
+					outcome.jd.mandate,
+					outcome.jd.responsibilities,
+					outcome.jd.requirements,
+					outcome.jd.benefits,
+					outcome.discovered_sources,
+				); db.error_ok(jerr) {
+					app_state_reload_roles(st)
+					show_toast(st, "Job description refreshed", "", .Success)
+				} else {
+					show_toast(st, "Could not save refreshed job description", "", .Warning)
+				}
+			} else {
+				show_toast(st, "Could not refresh job description", outcome.err_msg, .Warning)
+			}
+			changed = true
+		}
+	}
+
+	if outcome, ok := hunt.runner_poll_prep_research(&st.hunt_runner); ok {
+		defer hunt.destroy_prep_research_outcome(&outcome, st.allocator)
+		if pok && outcome.profile_id == prof.id {
+			inserted, uerr := store.upsert_generated_prep_items(st.db_store, prof.id, outcome.role_id, outcome.items)
+			if db.error_ok(uerr) {
+				if outcome.role_id == st.selected_role_id {
+					app_state_reload_selected_role_details(st)
+				}
+				if inserted > 0 {
+					sub := "Offline JD & gap analysis" if outcome.used_offline_fallback else "Includes public company interview signals"
+					show_toast(st, fmt.tprintf("Added %d new interview prep %s", inserted, "item" if inserted == 1 else "items"), sub, .Success)
+				} else {
+					show_toast(st, "Interview prep is already up to date", "", .Info)
+				}
+			} else {
+				show_toast(st, "Could not save generated interview prep", "", .Warning)
+			}
+			changed = true
+		}
+	}
+
+	if outcome, ok := hunt.runner_poll_stale_audit(&st.hunt_runner); ok {
+		defer hunt.destroy_stale_audit_outcome(&outcome, st.allocator)
+		if pok && outcome.profile_id == prof.id {
+			if db.error_ok(store.update_roles_stale_status(st.db_store, prof.id, outcome.updates)) {
+				app_state_reload_roles(st)
+				if outcome.checked_count == 0 {
+					show_toast(st, "Could not verify links (offline or blocked)", "Try again when connected to the network.", .Warning)
+				} else if outcome.stale_count > 0 {
+					show_toast(st, fmt.tprintf("Checked %d links - %d closed/stale", outcome.checked_count, outcome.stale_count), "Review and archive safely in Insights", .Warning)
+				} else {
+					show_toast(st, fmt.tprintf("Checked %d links - all active", outcome.checked_count), "", .Success)
+				}
+			} else {
+				show_toast(st, "Could not save stale-link audit results", "", .Warning)
+			}
+			changed = true
+		}
+	}
+
+	if (changed || hunt.runner_status(&st.hunt_runner) != .Idle) && fc != nil && fc.sctx.widgets != nil {
+		scene.widget_request_frame_at(&fc.sctx, 1)
+	}
+}
+
+sync_embedded_webview :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
+	if st == nil || fc == nil {
+		return
+	}
+	if st.webview.set_visible == nil {
+		st.webview_visible = false
+		return
+	}
+
+	overlay_blocking := has_open_overlay(st, fc) || st.ask_drawer_anim_p > 0.01 || st.toast_visible
+	role, has_role := selected_role(st)
+	has_valid_url := has_role && sys.validate_webview_url(role.apply_url)
+	should_show := len(st.profiles) > 0 &&
+		st.view == .Workbench &&
+		st.detail_tab == .Overview &&
+		st.overview_sub == .In_App_Browser &&
+		has_valid_url &&
+		!overlay_blocking
+
+	if !should_show {
+		st.webview.set_visible(st.webview.user, false)
+		st.webview_visible = false
+		if !has_valid_url {
+			set_owned_str(&st.webview_last_url, "", st.allocator)
+			set_owned_str(&st.webview_state.current_url, "", st.allocator)
+		}
+		return
+	}
+
+	vp_id := ui.scoped_id("in-app-browser-viewport") | scene.WIDGET_ID_EXPLICIT_BIT
+	scroll_id := ui.scoped_id("detail-sheet-scroll-zone") | scene.WIDGET_ID_EXPLICIT_BIT
+	vp_rect := scene.widget_last_rect(&fc.sctx, vp_id)
+	scroll_rect := scene.widget_last_rect(&fc.sctx, scroll_id)
+
+	if vp_rect.w <= 0 || vp_rect.h <= 0 {
+		if fc.sctx.widgets != nil {
+			scene.widget_request_frame_at(&fc.sctx, 1)
+		}
+		st.webview.set_visible(st.webview.user, false)
+		st.webview_visible = false
+		return
+	}
+
+	x0 := vp_rect.x
+	y0 := vp_rect.y
+	x1 := vp_rect.x + vp_rect.w
+	y1 := vp_rect.y + vp_rect.h
+
+	if scroll_rect.w > 0 && scroll_rect.h > 0 {
+		x0 = max(x0, scroll_rect.x)
+		y0 = max(y0, scroll_rect.y)
+		x1 = min(x1, scroll_rect.x + scroll_rect.w)
+		y1 = min(y1, scroll_rect.y + scroll_rect.h)
+		st.webview_clip_rect = sys.WebView_Rect{x = scroll_rect.x, y = scroll_rect.y, w = scroll_rect.w, h = scroll_rect.h}
+	}
+
+	clipped := sys.WebView_Rect{
+		x = x0,
+		y = y0,
+		w = max(f32(0), x1 - x0),
+		h = max(f32(0), y1 - y0),
+	}
+
+	if clipped.w < 80 || clipped.h < 80 {
+		was_visible := st.webview_visible
+		st.webview.set_visible(st.webview.user, false)
+		st.webview_visible = false
+		if was_visible && fc.sctx.widgets != nil {
+			scene.widget_request_frame_at(&fc.sctx, 1)
+		}
+		return
+	}
+
+	if !st.webview_visible && fc.sctx.widgets != nil {
+		scene.widget_request_frame_at(&fc.sctx, 1)
+	}
+
+	if role.apply_url != st.webview_last_url {
+		set_owned_str(&st.webview_state.current_url, "", st.allocator)
+		if st.webview.navigate != nil && st.webview.navigate(st.webview.user, role.apply_url) {
+			set_owned_str(&st.webview_last_url, role.apply_url, st.allocator)
+		} else {
+			set_owned_str(&st.webview_last_url, "", st.allocator)
+		}
+	}
+
+	if st.webview.sync_rect != nil {
+		st.webview.sync_rect(st.webview.user, clipped)
+	}
+	st.webview.set_visible(st.webview.user, true)
+	st.webview_pane_rect = clipped
+	st.webview_visible = true
+
+	if st.webview.poll_state != nil {
+		if len(st.webview_state.current_url) > 0 {
+			delete(st.webview_state.current_url, st.allocator)
+			st.webview_state.current_url = ""
+		}
+		st.webview_state = st.webview.poll_state(st.webview.user, st.allocator)
+	}
+}

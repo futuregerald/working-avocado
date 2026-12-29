@@ -1,0 +1,292 @@
+package wa_ui
+
+import "core:fmt"
+import "core:strings"
+import cav "jatelo:cavendish"
+import "jatelo:render"
+import "jatelo:scene"
+import "jatelo:ui"
+import "../hunt"
+import "../model"
+
+@(private="file")
+on_trends_audit_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_start_stale_audit(st)
+}
+
+@(private="file")
+on_trends_archive_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_archive_stale_roles(st)
+}
+
+@(private="file")
+Trends_Open_Role_Ctx :: struct {
+	st:      ^App_State,
+	role_id: i64,
+}
+
+@(private="file")
+on_trends_open_role :: proc(user: rawptr) {
+	c := cast(^Trends_Open_Role_Ctx)user
+	app_state_jump_to_role(c.st, c.role_id, .Workbench, .Overview)
+}
+
+@(private="file")
+trends_metric_card :: proc(
+	key: string,
+	eyebrow: string,
+	value: string,
+	sub: string,
+	value_color: render.Color,
+) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	r := fc.sctx.renderer
+	fnt_bold := cav.resolve_font_bold(r, th.fonts)
+
+	return ui.box(
+		cav.card(
+			cav.Card_Props{key = key, tier = .Hairline, padding = 14, gap = 4},
+			ui.text(eyebrow, st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
+			ui.text(value, st = ui.Style{font_size = 22.0, font_id = fnt_bold, color = value_color}),
+			ui.text(sub, wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
+		),
+		st = ui.Style{flex = f32(1), align_items = .Stretch},
+	)
+}
+
+@(private="file")
+trends_bar_row :: proc(
+	label: string,
+	count: int,
+	max_count: int,
+	fill_color: render.Color,
+	bar_max_w: f32,
+) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	r := fc.sctx.renderer
+	fnt_semi := cav.resolve_font_semibold(r, th.fonts)
+	fnt_bold := cav.resolve_font_bold(r, th.fonts)
+
+	frac := f32(count) / f32(max(1, max_count))
+	fill_w := max(f32(4), bar_max_w * frac) if count > 0 else f32(0)
+
+	track := scene.row(
+		scene.rect({fill_w, 8}, fill_color, radius = 4) if fill_w > 0 else scene.spacer(0),
+		width        = bar_max_w,
+		height       = 8,
+		bg           = p.bg_muted,
+		radius       = 4,
+		cross_align  = .Center,
+	)
+
+	return ui.row(
+		ui.box(ui.text(label, max_width = 138, overflow = .Ellipsis, st = ui.Style{font_size = 12.5, font_id = fnt_semi, color = p.fg}), st = ui.Style{width = f32(138)}),
+		track,
+		ui.flex_spacer(),
+		ui.text(fmt.tprintf("%d", count), st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg}),
+		st = ui.Style{gap = f32(10), align_items = .Center},
+	)
+}
+
+build_trends_view :: proc(st: ^App_State) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	ty := th.typography
+	r := fc.sctx.renderer
+	fnt_bold := cav.resolve_font_bold(r, th.fonts)
+	fnt_semi := cav.resolve_font_semibold(r, th.fonts)
+
+	mt := hunt.compute_market_trends(st.roles[:], effective_resume_scoring_text(st), context.temp_allocator)
+	is_auditing := hunt.runner_status(&st.hunt_runner) == .Auditing_Links
+	checked_n, total_n := hunt.runner_audit_progress(&st.hunt_runner)
+	audit_lbl := fmt.tprintf("Checking %d / %d...", checked_n, total_n) if is_auditing else "Check for closed links"
+
+	header_row := ui.row(
+		ui.col(
+			ui.text("Market Trends & Pulse", st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
+			ui.text("Calm snapshot of compensation bands, pipeline conversion, skill demand, and listing health.", wrap = true, st = ui.Style{font_size = 13.0, color = p.fg2}),
+			st = ui.Style{gap = f32(3), flex = f32(1)},
+		),
+		cav.button(cav.Button_Props{
+			key      = "trends-audit-btn",
+			label    = audit_lbl,
+			icon     = .Clock,
+			variant  = .Secondary if mt.stale_count > 0 else .Primary,
+			size     = .Compact,
+			disabled = is_auditing || len(st.roles) == 0,
+			on_click = ui.call(on_trends_audit_click, st),
+		}),
+		cav.button(cav.Button_Props{
+			key      = "trends-archive-stale-btn",
+			label    = fmt.tprintf("Archive stale (%d)", mt.stale_count) if mt.stale_count > 0 else "Archive stale",
+			icon     = .Archive,
+			variant  = .Primary if mt.stale_count > 0 else .Secondary,
+			size     = .Compact,
+			disabled = mt.stale_count == 0,
+			on_click = ui.call(on_trends_archive_click, st),
+		}),
+		st = ui.Style{gap = f32(8), align_items = .Center},
+	)
+
+	salary_val := fmt.tprintf("$%dk", mt.comp_median_k) if mt.comp_listed_count > 0 else "Unlisted"
+	salary_sub := fmt.tprintf("$%dk-$%dk range · %d unlisted", mt.comp_min_k, mt.comp_max_k, mt.comp_unlisted_count) if mt.comp_listed_count > 0 else fmt.tprintf("%d roles without listed pay", mt.comp_unlisted_count)
+	fit_val := fmt.tprintf("%d / %d", mt.solid_fit_count, mt.stretch_count)
+	fit_sub := fmt.tprintf("Solid Fit vs. Stretch · Avg %d%%", mt.avg_fit_score)
+	stale_col := p.coral_text if mt.stale_count > 0 else p.green_text
+	stale_sub := "Ready to archive safely" if mt.stale_count > 0 else "No closed postings flagged"
+
+	metric_strip := ui.row(
+		trends_metric_card("trends-m-active", "ACTIVE ROLES", fmt.tprintf("%d", mt.total_roles), fmt.tprintf("%d listed with salary", mt.comp_listed_count), p.fg),
+		trends_metric_card("trends-m-salary", "MEDIAN LISTED PAY", salary_val, salary_sub, p.fg),
+		trends_metric_card("trends-m-fit", "SOLID FIT / STRETCH", fit_val, fit_sub, p.green_text),
+		trends_metric_card("trends-m-stale", "CLOSED / STALE LINKS", fmt.tprintf("%d", mt.stale_count), stale_sub, stale_col),
+		st = ui.Style{gap = f32(10), align_items = .Stretch},
+	)
+
+	win_w := fc.window_size.x if (fc != nil && fc.window_size.x > 0) else f32(1440)
+	bar_w := clamp((win_w - 640) * 0.34, f32(120), f32(220))
+
+	stage_max := max(1, max(max(mt.stage_up_next, mt.stage_applied), max(mt.stage_interviewing, mt.stage_offer)))
+	funnel_card := cav.card(
+		cav.Card_Props{key = "trends-funnel-card", tier = .Hairline, padding = 14, gap = 8},
+		ui.text("Stage Conversion Funnel", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
+		trends_bar_row("Up Next", mt.stage_up_next, stage_max, stage_dot_color(p, .Up_Next), bar_w),
+		trends_bar_row("Applied", mt.stage_applied, stage_max, stage_dot_color(p, .Applied), bar_w),
+		trends_bar_row("Interviewing", mt.stage_interviewing, stage_max, stage_dot_color(p, .Interviewing), bar_w),
+		trends_bar_row("Offer", mt.stage_offer, stage_max, stage_dot_color(p, .Offer), bar_w),
+	)
+
+	age_max := max(1, max(mt.age_fresh_3d, max(mt.age_aging_4_14d, mt.age_stale_15d_plus)))
+	age_card := cav.card(
+		cav.Card_Props{key = "trends-age-card", tier = .Hairline, padding = 14, gap = 8},
+		ui.text("Listing Age Distribution", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
+		trends_bar_row("Fresh (0-3d)", mt.age_fresh_3d, age_max, p.green, bar_w),
+		trends_bar_row("Aging (4-14d)", mt.age_aging_4_14d, age_max, p.yellow if p.is_dark else p.ochre, bar_w),
+		trends_bar_row("Older (15d+)", mt.age_stale_15d_plus, age_max, p.coral, bar_w),
+	)
+
+	chan_rows := make([dynamic]ui.Node, 0, len(mt.top_channels) + 1, context.temp_allocator)
+	append(&chan_rows, ui.text("Top Discovery Channels", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}))
+	if len(mt.top_channels) == 0 {
+		append(&chan_rows, ui.text("No discovery sources recorded yet.", st = ui.Style{font_size = 12.5, color = p.fg_mute}))
+	} else {
+		ch_max := max(1, mt.top_channels[0].count)
+		for ch in mt.top_channels {
+			append(&chan_rows, trends_bar_row(ch.source, ch.count, ch_max, p.fg if !p.is_dark else p.yellow, bar_w))
+		}
+	}
+	channels_card := cav.card(cav.Card_Props{key = "trends-channels-card", tier = .Hairline, padding = 14, gap = 8}, ..chan_rows[:])
+
+	skill_rows := make([dynamic]ui.Node, 0, len(mt.top_skills) + 1, context.temp_allocator)
+	append(&skill_rows, ui.text("Top Recurring Skills vs. Resume Coverage", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}))
+	if len(mt.top_skills) == 0 {
+		append(&skill_rows, ui.text("Add roles with job descriptions to see skill demand vs. your resume.", st = ui.Style{font_size = 12.5, color = p.fg_mute}))
+	} else {
+		for sk in mt.top_skills {
+			append(&skill_rows, ui.row(
+				ui.text(sk.skill, st = ui.Style{font_size = 12.5, font_id = fnt_semi, color = p.fg}),
+				ui.flex_spacer(),
+				ui.text(fmt.tprintf("%d %s", sk.count, "role" if sk.count == 1 else "roles"), st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+				ui.row(
+					ui.flex_spacer(),
+					cav.pill(cav.Pill_Props{
+						label   = "Covered" if sk.covered_in_resume else "Gap",
+						tone    = .Green if sk.covered_in_resume else .Coral,
+						compact = true,
+					}),
+					st = ui.Style{width = f32(74), align_items = .Center},
+				),
+				st = ui.Style{gap = f32(8), align_items = .Center},
+			))
+		}
+	}
+	is_wide := win_w >= 920
+	left_col := ui.col(
+		funnel_card,
+		age_card,
+		channels_card,
+		st = ui.Style{flex = f32(1) if is_wide else f32(0), gap = f32(12), align_items = .Stretch},
+	)
+	skills_card := ui.box(
+		cav.card(cav.Card_Props{key = "trends-skills-card", tier = .Hairline, padding = 14, gap = 8}, ..skill_rows[:]),
+		st = ui.Style{flex = f32(1) if is_wide else f32(0), align_items = .Stretch},
+	)
+
+	stale_nodes := make([dynamic]ui.Node, 0, 8, context.temp_allocator)
+	append(&stale_nodes, ui.row(
+		ui.text("Flagged Closed / Stale Postings", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
+		ui.flex_spacer(),
+		cav.pill(cav.Pill_Props{
+			label   = fmt.tprintf("%d flagged", mt.stale_count),
+			tone    = .Coral if mt.stale_count > 0 else .Green,
+			compact = true,
+		}),
+		st = ui.Style{align_items = .Center},
+	))
+	append(&stale_nodes, ui.text("Archiving hides closed roles from your active queue while preserving 100% of your private notes, cover letters, and offers.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}))
+
+	flagged_found := 0
+	for role in st.roles {
+		if role.is_archived || !role.is_stale {
+			continue
+		}
+		flagged_found += 1
+		octx := new(Trends_Open_Role_Ctx, context.temp_allocator)
+		octx^ = Trends_Open_Role_Ctx{st = st, role_id = role.id}
+		reason := role.stale_reason if len(role.stale_reason) > 0 else "Posting closed"
+		append(&stale_nodes, scene.row(
+			ui.col(
+				ui.text(fmt.tprintf("%s - %s", role.company, role.title), st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				ui.text(reason, st = ui.Style{font_size = 11.5, color = p.coral_text}),
+				st = ui.Style{gap = f32(2), flex = f32(1)},
+			),
+			cav.button(cav.Button_Props{
+				key      = fmt.tprintf("trends-open-stale-%d", role.id),
+				label    = "Open",
+				variant  = .Secondary,
+				size     = .Compact,
+				on_click = ui.call(on_trends_open_role, octx),
+			}),
+			padding      = scene.pad(10),
+			bg           = p.bg_subtle,
+			radius       = 10,
+			border_width = 1,
+			border_color = p.line,
+			cross_align  = .Center,
+		))
+	}
+	if flagged_found == 0 {
+		append(&stale_nodes, ui.text("All checked postings look active. Run \"Check for closed links\" any time to audit live URLs.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg_mute}))
+	}
+
+	stale_card := cav.card(cav.Card_Props{key = "trends-stale-card", tier = .Hairline, padding = 14, gap = 8}, ..stale_nodes[:])
+
+	charts_section := ui.row(
+		left_col,
+		skills_card,
+		st = ui.Style{gap = f32(12), align_items = .Stretch},
+	) if is_wide else ui.col(
+		left_col,
+		skills_card,
+		st = ui.Style{gap = f32(12), align_items = .Stretch},
+	)
+
+	content := ui.col(
+		header_row,
+		metric_strip,
+		charts_section,
+		stale_card,
+		st = ui.Style{gap = f32(14), padding = f32(22), max_width = f32(1060), align_items = .Stretch},
+	)
+	return ui.box(
+		ui.scroll(content, key = "trends-view-scroll", st = ui.Style{flex = f32(1)}),
+		st = ui.Style{flex = f32(1), background = p.bg, align_items = .Stretch},
+	)
+}

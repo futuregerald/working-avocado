@@ -1,0 +1,280 @@
+package wa_ui
+
+import "core:fmt"
+import "core:math"
+import "core:strings"
+import cav "jatelo:cavendish"
+import "jatelo:render"
+import "jatelo:scene"
+import "jatelo:ui"
+
+@(private="file")
+Brand_Payload :: struct {
+	kind:       u8,
+	outer_ink:  render.Color,
+	inner_ink:  render.Color,
+	green:      render.Color,
+	yellow:     render.Color,
+	yellow_bg:  render.Color,
+	coral:      render.Color,
+	shadow:     render.Color,
+}
+
+@(private="file")
+scale_pt :: proc(b: render.Rect, x, y, vw, vh: f32) -> [2]f32 {
+	return {b.x + (x / vw) * b.w, b.y + (y / vh) * b.h}
+}
+
+@(private="file")
+draw_oval :: proc(r: ^render.Renderer, cx, cy, rx, ry: f32, col: render.Color, segments := 28) {
+	pts := make([][2]f32, segments, context.temp_allocator)
+	for i in 0 ..< segments {
+		a := f32(i) * (2.0 * f32(math.PI) / f32(segments))
+		pts[i] = {cx + math.cos(a) * rx, cy + math.sin(a) * ry}
+	}
+	render.draw_polygon(r, pts, col, aa = true)
+}
+
+@(private="file")
+draw_oval_outline :: proc(r: ^render.Renderer, cx, cy, rx, ry, sw: f32, col: render.Color, segments := 28) {
+	pts := make([][2]f32, segments + 1, context.temp_allocator)
+	for i in 0 ..= segments {
+		a := f32(i) * (2.0 * f32(math.PI) / f32(segments))
+		pts[i] = {cx + math.cos(a) * rx, cy + math.sin(a) * ry}
+	}
+	render.draw_polyline(r, pts, sw, col, aa = true)
+}
+
+@(private="file")
+draw_avocado_pear :: proc(r: ^render.Renderer, b: render.Rect, skin, flesh, pit, leaf, outer_ink, inner_ink: render.Color, sw_base: f32) {
+	cx := b.x + b.w * 0.5
+	s := min(b.w, b.h) / 48.0
+	sw := max(f32(1.2), sw_base * s)
+
+	leaf_pts := [4][2]f32{
+		scale_pt(b, 24.5, 6.0, 48, 48),
+		scale_pt(b, 30.5, 3.6, 48, 48),
+		scale_pt(b, 36.0, 8.0, 48, 48),
+		scale_pt(b, 29.0, 9.6, 48, 48),
+	}
+	render.draw_polygon(r, leaf_pts[:], leaf, aa = true)
+	leaf_ring := [5][2]f32{leaf_pts[0], leaf_pts[1], leaf_pts[2], leaf_pts[3], leaf_pts[0]}
+	render.draw_polyline(r, leaf_ring[:], sw * 0.85, outer_ink, aa = true)
+
+	outer_pts: [28][2]f32
+	for i in 0 ..< 28 {
+		t := f32(i) * (2.0 * f32(math.PI) / 28.0)
+		sn := math.sin(t)
+		cs := math.cos(t)
+		ry := f32(17.5) * s
+		rx_top := f32(9.2) * s
+		rx_bot := f32(14.0) * s
+		blend := clamp((sn + 1.0) * 0.5, 0, 1)
+		rx := rx_top + (rx_bot - rx_top) * blend
+		outer_pts[i] = {cx + cs * rx, b.y + 25.8 * s + sn * ry}
+	}
+	render.draw_polygon(r, outer_pts[:], skin, aa = true)
+
+	inner_pts: [28][2]f32
+	for i in 0 ..< 28 {
+		t := f32(i) * (2.0 * f32(math.PI) / 28.0)
+		sn := math.sin(t)
+		cs := math.cos(t)
+		ry := f32(13.6) * s
+		rx_top := f32(6.5) * s
+		rx_bot := f32(10.6) * s
+		blend := clamp((sn + 1.0) * 0.5, 0, 1)
+		rx := rx_top + (rx_bot - rx_top) * blend
+		inner_pts[i] = {cx + cs * rx, b.y + 26.2 * s + sn * ry}
+	}
+	render.draw_polygon(r, inner_pts[:], flesh, aa = true)
+
+	outer_line: [29][2]f32
+	copy(outer_line[:28], outer_pts[:])
+	outer_line[28] = outer_pts[0]
+	render.draw_polyline(r, outer_line[:], sw, outer_ink, aa = true)
+
+	pit_cy := b.y + 30.5 * s
+	draw_oval(r, cx, pit_cy, 5.4 * s, 6.0 * s, pit, 22)
+	draw_oval_outline(r, cx, pit_cy, 5.4 * s, 6.0 * s, sw * 0.9, inner_ink, 22)
+}
+
+@(private="file")
+draw_brand_mark :: proc(p: ^Brand_Payload, painter: scene.Canvas_Painter) {
+	r := painter.r
+	b := painter.bounds
+	if r == nil || b.w <= 0 || b.h <= 0 {
+		return
+	}
+
+	switch p.kind {
+	case 0:
+		draw_avocado_pear(r, b, p.green, p.yellow_bg, p.coral, p.green, p.outer_ink, p.inner_ink, 2.2)
+	case 1:
+		draw_avocado_pear(r, b, p.green, p.yellow, p.coral, p.yellow, p.outer_ink, p.inner_ink, 2.0)
+	case 2:
+		draw_avocado_pear(r, b, p.green, p.yellow, p.coral, p.yellow, p.outer_ink, p.inner_ink, 2.2)
+	case 3:
+		s := min(b.w, b.h) / 48.0
+		sw := max(f32(1.4), 2.0 * s)
+		draw_oval(r, b.x + 24.0 * s, b.y + 40.0 * s, 14.0 * s, 2.6 * s, p.shadow, 20)
+		draw_oval(r, b.x + 24.8 * s, b.y + 27.5 * s, 12.8 * s, 9.0 * s, p.yellow_bg, 24)
+		draw_oval_outline(r, b.x + 24.8 * s, b.y + 27.5 * s, 12.8 * s, 9.0 * s, sw, p.outer_ink, 24)
+		draw_oval(r, b.x + 27.0 * s, b.y + 28.0 * s, 4.8 * s, 4.0 * s, p.coral, 20)
+		draw_oval_outline(r, b.x + 27.0 * s, b.y + 28.0 * s, 4.8 * s, 4.0 * s, sw * 0.85, p.inner_ink, 20)
+		leaf := [4][2]f32{
+			scale_pt(b, 15.5, 19.8, 48, 48),
+			scale_pt(b, 14.0, 15.0, 48, 48),
+			scale_pt(b, 18.2, 12.2, 48, 48),
+			scale_pt(b, 17.8, 17.5, 48, 48),
+		}
+		render.draw_polygon(r, leaf[:], p.green, aa = true)
+		leaf_ol := [5][2]f32{leaf[0], leaf[1], leaf[2], leaf[3], leaf[0]}
+		render.draw_polyline(r, leaf_ol[:], sw * 0.8, p.outer_ink, aa = true)
+		render.draw_bezier_quad(
+			r,
+			scale_pt(b, 18.6, 25.6, 48, 48),
+			scale_pt(b, 20.2, 26.8, 48, 48),
+			scale_pt(b, 21.8, 25.6, 48, 48),
+			sw * 0.85,
+			p.inner_ink,
+			aa = true,
+		)
+	case 4:
+		s := min(b.w, b.h) / 24.0
+		sw := max(f32(1.3), 1.9 * s)
+		render.draw_line(r, scale_pt(b, 12, 21, 24, 24), scale_pt(b, 12, 8, 24, 24), sw, p.green, aa = true)
+		left_leaf := [4][2]f32{
+			scale_pt(b, 12, 13.5, 24, 24),
+			scale_pt(b, 7.2, 12.6, 24, 24),
+			scale_pt(b, 6.0, 7.8, 24, 24),
+			scale_pt(b, 10.8, 9.2, 24, 24),
+		}
+		render.draw_polygon(r, left_leaf[:], p.green, aa = true)
+		right_leaf := [4][2]f32{
+			scale_pt(b, 12, 10.8, 24, 24),
+			scale_pt(b, 16.8, 9.8, 24, 24),
+			scale_pt(b, 18.0, 5.0, 24, 24),
+			scale_pt(b, 13.2, 6.6, 24, 24),
+		}
+		render.draw_polygon(r, right_leaf[:], p.green, aa = true)
+	}
+}
+
+@(private="file")
+make_brand_canvas :: proc(kind: u8, size: f32) -> ui.Node {
+	fc := ui.current_ctx()
+	assert(fc != nil, "brand mark requires an active Frame_Ctx")
+	th := cav.use_theme()
+	p := th.palette
+	shadow_col := render.Color{0, 0, 0, 0.42} if p.is_dark else render.Color{p.fg_mute[0], p.fg_mute[1], p.fg_mute[2], 0.16}
+	payload := new(Brand_Payload, context.temp_allocator)
+	payload^ = Brand_Payload{
+		kind      = kind,
+		outer_ink = p.fg if p.is_dark else p.ink,
+		inner_ink = p.ink,
+		green     = p.green,
+		yellow    = p.yellow,
+		yellow_bg = render.rgb(0xFFF8D6),
+		coral     = p.coral,
+		shadow    = shadow_col,
+	}
+	return scene.canvas(
+		&fc.sctx,
+		payload,
+		draw_brand_mark,
+		width  = size,
+		height = size,
+		min_w  = size,
+		min_h  = size,
+		clip   = false,
+	)
+}
+
+avocado_emblem :: proc(size: f32 = 26) -> ui.Node {
+	return make_brand_canvas(0, size)
+}
+
+avocado_ripe_mini :: proc(size: f32 = 16) -> ui.Node {
+	return make_brand_canvas(1, size)
+}
+
+avocado_ripe_hero :: proc(size: f32 = 40) -> ui.Node {
+	return make_brand_canvas(2, size)
+}
+
+avocado_resting :: proc(size: f32 = 42) -> ui.Node {
+	return make_brand_canvas(3, size)
+}
+
+morning_sprig :: proc(size: f32 = 16) -> ui.Node {
+	return make_brand_canvas(4, size)
+}
+
+@(private="file")
+Fit_Ring_Payload :: struct {
+	score:     int,
+	label:     string,
+	track_col: render.Color,
+	arc_col:   render.Color,
+	bg_col:    render.Color,
+	fg_col:    render.Color,
+	font:      render.Font_ID,
+}
+
+@(private="file")
+draw_fit_ring :: proc(p: ^Fit_Ring_Payload, painter: scene.Canvas_Painter) {
+	r := painter.r
+	b := painter.bounds
+	if r == nil || b.w <= 0 || b.h <= 0 {
+		return
+	}
+	cx := b.x + b.w * 0.5
+	cy := b.y + b.h * 0.5
+	rad := min(b.w, b.h) * 0.5 - 4.0
+	sw: f32 = 4.5
+
+	render.draw_circle(r, {cx, cy}, rad, p.bg_col, aa = true)
+	render.draw_ring(r, {cx, cy}, rad, sw, p.track_col, aa = true)
+
+	pct := clamp(f32(p.score) / 100.0, 0.0, 1.0)
+	if pct > 0.01 {
+		a0 := -f32(math.PI) * 0.5
+		a1 := a0 + pct * 2.0 * f32(math.PI)
+		render.draw_arc(r, {cx, cy}, rad, a0, a1, sw, p.arc_col, aa = true)
+	}
+
+	fnt := p.font if int(p.font) > 0 else render.font_bold(r)
+	fs: f32 = 13.5
+	tw, lh := render.measure_text(r, p.label, fs, fnt)
+	asc := render.text_ascent(r, fs, fnt)
+	render.draw_text(r, p.label, cx - tw * 0.5, cy - lh * 0.5 + asc, p.fg_col, fs, fnt)
+}
+
+fit_ring_gauge :: proc(score: int, is_stretch: bool, size: f32 = 56) -> ui.Node {
+	fc := ui.current_ctx()
+	assert(fc != nil, "fit_ring_gauge requires an active Frame_Ctx")
+	th := cav.use_theme()
+	p := th.palette
+
+	payload := new(Fit_Ring_Payload, context.temp_allocator)
+	payload^ = Fit_Ring_Payload{
+		score     = clamp(score, 0, 100),
+		label     = strings.clone(fmt.tprintf("%d%%", clamp(score, 0, 100)), context.temp_allocator),
+		track_col = p.line,
+		arc_col   = p.coral if is_stretch else p.green,
+		bg_col    = p.surface,
+		fg_col    = p.fg,
+		font      = cav.resolve_font_bold(fc.sctx.renderer, th.fonts),
+	}
+	return scene.canvas(
+		&fc.sctx,
+		payload,
+		draw_fit_ring,
+		width  = size,
+		height = size,
+		min_w  = size,
+		min_h  = size,
+		clip   = false,
+	)
+}

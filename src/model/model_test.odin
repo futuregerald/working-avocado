@@ -1,0 +1,130 @@
+package model
+
+import "core:strings"
+import "core:testing"
+
+@(test)
+test_filter_and_sort_roles :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	roles := [4]Role{
+		{id = 1, company = "Northstar Cloud", title = "Director, Runtime", work_mode = .Remote, fit_score = 94, fit_tier = .Solid_Fit, age_days = 2, pay_max_k = 365, stage = .Up_Next},
+		{id = 2, company = "Briar Compute", title = "SEM Core", work_mode = .Hybrid, fit_score = 88, fit_tier = .Solid_Fit, age_days = 5, pay_max_k = 305, stage = .Applied},
+		{id = 3, company = "Solstice Data", title = "Director, Analytics", work_mode = .Remote, fit_score = 78, fit_tier = .Stretch, age_days = 6, pay_max_k = 310, stage = .Up_Next},
+		{id = 4, company = "Vela Systems", title = "Director, Dev Platform", work_mode = .Remote, fit_score = 93, fit_tier = .Solid_Fit, age_days = 3, pay_max_k = 325, stage = .Offer},
+	}
+
+	all_best := filter_and_sort_roles(roles[:], Role_Filter{sort = .Best_Match})
+	testing.expect_value(t, len(all_best), 4)
+	testing.expect_value(t, roles[all_best[0]].id, i64(1))
+	testing.expect_value(t, roles[all_best[1]].id, i64(4))
+	testing.expect_value(t, roles[all_best[2]].id, i64(2))
+	testing.expect_value(t, roles[all_best[3]].id, i64(3))
+
+	stretch := filter_and_sort_roles(roles[:], Role_Filter{fit = .Stretch})
+	testing.expect_value(t, len(stretch), 1)
+	testing.expect_value(t, roles[stretch[0]].id, i64(3))
+
+	hybrid := filter_and_sort_roles(roles[:], Role_Filter{work_mode = .Hybrid})
+	testing.expect_value(t, len(hybrid), 1)
+	testing.expect_value(t, roles[hybrid[0]].id, i64(2))
+
+	recent_3 := filter_and_sort_roles(roles[:], Role_Filter{recency = .Days_3, sort = .Newest})
+	testing.expect_value(t, len(recent_3), 2)
+	testing.expect_value(t, roles[recent_3[0]].id, i64(1))
+	testing.expect_value(t, roles[recent_3[1]].id, i64(4))
+
+	recent_7 := filter_and_sort_roles(roles[:], Role_Filter{recency = .Days_7})
+	testing.expect_value(t, len(recent_7), 4)
+
+	only_offer := filter_and_sort_roles(roles[:], Role_Filter{stage = Stage.Offer})
+	testing.expect_value(t, len(only_offer), 1)
+	testing.expect_value(t, roles[only_offer[0]].id, i64(4))
+
+	board_ignore := filter_and_sort_roles(roles[:], Role_Filter{stage = Stage.Offer}, ignore_stage_filter = true)
+	testing.expect_value(t, len(board_ignore), 4)
+
+	by_pay := filter_and_sort_roles(roles[:], Role_Filter{sort = .Highest_Pay})
+	testing.expect_value(t, roles[by_pay[0]].id, i64(1))
+	testing.expect_value(t, roles[by_pay[1]].id, i64(4))
+	testing.expect_value(t, roles[by_pay[2]].id, i64(3))
+
+	by_az := filter_and_sort_roles(roles[:], Role_Filter{sort = .Company_AZ})
+	testing.expect_value(t, roles[by_az[0]].company, "Briar Compute")
+	testing.expect_value(t, roles[by_az[1]].company, "Northstar Cloud")
+	testing.expect_value(t, roles[by_az[2]].company, "Solstice Data")
+	testing.expect_value(t, roles[by_az[3]].company, "Vela Systems")
+
+	by_stage := filter_and_sort_roles(roles[:], Role_Filter{sort = .Stage})
+	testing.expect_value(t, roles[by_stage[0]].stage, Stage.Up_Next)
+	testing.expect_value(t, roles[by_stage[2]].stage, Stage.Applied)
+	testing.expect_value(t, roles[by_stage[3]].stage, Stage.Offer)
+
+	q_match := filter_and_sort_roles(roles[:], Role_Filter{search = "VELA"})
+	testing.expect_value(t, len(q_match), 1)
+	testing.expect_value(t, roles[q_match[0]].id, i64(4))
+}
+
+@(test)
+test_stage_counts_and_offer_math :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	roles := [5]Role{
+		{id = 1, stage = .Up_Next, age_days = 1},
+		{id = 2, stage = .Up_Next, age_days = 6},
+		{id = 3, stage = .Applied, age_days = 2},
+		{id = 4, stage = .Interviewing, age_days = 2},
+		{id = 5, stage = .Offer, age_days = 3},
+	}
+	c := compute_stage_counts(roles[:])
+	testing.expect_value(t, c.total, 5)
+	testing.expect_value(t, c.up_next, 2)
+	testing.expect_value(t, c.fresh_up_next, 1)
+	testing.expect_value(t, c.applied, 1)
+	testing.expect_value(t, c.interviewing, 1)
+	testing.expect_value(t, c.offer, 1)
+
+	off := Offer_Details{base_salary = 295000, annual_bonus = 30000, sign_on = 25000}
+	testing.expect_value(t, offer_total_annual_cash(off), i64(325000))
+	testing.expect_value(t, offer_first_year_cash(off), i64(350000))
+	testing.expect_value(t, format_usd(325000), "$325,000")
+	testing.expect_value(t, format_usd(0), "$0")
+	testing.expect_value(t, format_usd(-50), "$0")
+
+	m1 := make_monogram("Devon Park")
+	defer delete(m1)
+	testing.expect_value(t, m1, "DP")
+
+	m2 := make_monogram("Sam")
+	defer delete(m2)
+	testing.expect_value(t, m2, "SA")
+
+	m3 := make_monogram("   ")
+	defer delete(m3)
+	testing.expect_value(t, m3, "WA")
+}
+
+@(test)
+test_demo_seed_fixtures_privacy_and_validity :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	profiles := demo_seed_profiles()
+	testing.expect_value(t, len(profiles), 2)
+	testing.expect_value(t, len(profiles[0].roles), 6)
+	testing.expect_value(t, len(profiles[1].roles), 3)
+
+	for p in profiles {
+		testing.expect(t, strings.has_suffix(p.email, "@example.com"))
+		quotes := morning_quotes_for_profile(p.slug)
+		testing.expect(t, len(quotes) >= 3)
+		for r in p.roles {
+			testing.expect(t, strings.has_prefix(r.apply_url, "https://"))
+			for n in r.notes {
+				testing.expect(t, !n.ai_learn)
+			}
+			for v in r.vault {
+				testing.expect(t, !v.ai_learn)
+			}
+		}
+	}
+}

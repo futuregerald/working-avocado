@@ -1,0 +1,437 @@
+package wa_ui
+
+import "core:fmt"
+import "core:strings"
+import "jatelo:anim"
+import cav "jatelo:cavendish"
+import "jatelo:render"
+import "jatelo:scene"
+import "jatelo:ui"
+import "../ai"
+
+@(private="file")
+on_ask_close :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.ask_drawer_open = false
+}
+
+@(private="file")
+on_ask_open_settings :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.ask_drawer_open = false
+	st.settings_modal_open = true
+	app_state_refresh_saved_key_status(st)
+}
+
+@(private="file")
+on_ask_prompt_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.ask_prompt_draft, val, st.allocator)
+}
+
+@(private="file")
+on_ask_send_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, st.ask_prompt_draft)
+}
+
+@(private="file")
+on_ask_cancel_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_cancel_ai(st)
+}
+
+@(private="file")
+on_ask_clear_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_clear_ask_chat(st)
+}
+
+@(private="file")
+on_ask_quick_fit :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, "Summarize my fit and top 3 risks for this role.")
+}
+
+@(private="file")
+on_ask_quick_prep :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, "Give me 3 sharp interview questions to prepare for this role.")
+}
+
+@(private="file")
+on_ask_quick_outreach :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, "Draft a concise 3-sentence outreach note to the hiring manager.")
+}
+
+@(private="file")
+on_ask_quick_research :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, "Research similar open roles using my taste profile and tracked job boards.")
+}
+
+build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
+	fc := ui.current_ctx()
+	if st == nil || fc == nil {
+		return scene.spacer(0)
+	}
+	th := cav.use_theme()
+	p := th.palette
+	r := fc.sctx.renderer
+	fnt_bold := cav.resolve_font_bold(r, th.fonts)
+
+	rid := scene.widget_resolve_id(&fc.sctx, ui.scoped_id("ask-avocado-drawer"))
+	panel_zone_id := scene.Widget_ID(u64(rid) ~ 0xd4a1) | scene.WIDGET_ID_EXPLICIT_BIT
+
+	target: f32 = 1.0 if st.ask_drawer_open else 0.0
+	scrim_p := clamp(
+		anim.animate_f32(fc.anim, anim.transition_key_u64(u64(rid), 0xd4a2), target, anim.DUR_UNFURL_FADE, anim.EASE_OUT_QUINT),
+		0, 1,
+	)
+	drawer_p := clamp(
+		anim.animate_f32(fc.anim, anim.transition_key_u64(u64(rid), 0xd4a3), target, anim.DUR_UNFURL, anim.EASE_OUT_QUINT),
+		0, 1,
+	)
+	st.ask_drawer_anim_p = drawer_p
+
+	if !st.ask_drawer_open && fc.sctx.widgets != nil {
+		mst := scene.widget_get(&fc.sctx, rid, .Dialog)
+		if mst.open {
+			mst.open = false
+			if fc.sctx.widgets.focused_id != 0 {
+				scene.widget_focus(&fc.sctx, 0)
+			}
+			scene.widget_set(&fc.sctx, rid, mst)
+		}
+	}
+
+	if !st.ask_drawer_open && scrim_p <= 0.01 && drawer_p <= 0.01 {
+		return scene.spacer(0)
+	}
+
+	fb_w := fc.window_size.x if fc.window_size.x > 0 else f32(1440)
+	fb_h := fc.window_size.y if fc.window_size.y > 0 else f32(900)
+	top_y := min(f32(62), max(f32(0), fb_h - 240))
+	drawer_h := max(f32(200), fb_h - top_y)
+	drawer_w := min(f32(420), max(f32(320), fb_w - 40))
+	inner_w := drawer_w - 32
+
+	if st.ask_drawer_open && fc.sctx.widgets != nil {
+		mst := scene.widget_get(&fc.sctx, rid, .Dialog)
+		was_open := mst.open
+		if !mst.open {
+			mst.open = true
+		}
+		zst := scene.widget_get(&fc.sctx, panel_zone_id, .Click_Zone)
+		drawer_rect := zst.last_rect
+		if drawer_rect.w <= 0 || drawer_rect.h <= 0 {
+			drawer_rect = render.Rect{fb_w - drawer_w, top_y, drawer_w, drawer_h}
+		}
+		fc.sctx.widgets.modal_rect = drawer_rect
+		scene.widget_stamp_overlay_rect(fc.sctx.widgets, render.Rect{0, top_y, fb_w, drawer_h})
+		if was_open && fc.sctx.input != nil && zst.last_rect.w > 0 {
+			if fc.sctx.input.mouse_pressed[.Left] || fc.sctx.input.mouse_pressed_raw[.Left] {
+				if !render.rect_contains_point(zst.last_rect, fc.sctx.input.mouse_pos) {
+					st.ask_drawer_open = false
+					mst.open = false
+					if fc.sctx.widgets.focused_id != 0 {
+						scene.widget_focus(&fc.sctx, 0)
+					}
+					scene.widget_request_frame_at(&fc.sctx, 1)
+				}
+			}
+		}
+		scene.widget_set(&fc.sctx, rid, mst)
+	}
+
+	if st.ask_drawer_open && fc.sctx.a11y != nil {
+		scene.a11y_emit(fc.sctx.a11y, .Dialog, "Ask Avocado", id = rid)
+	}
+
+	prov := app_state_active_provider(st)
+	role, has_role := selected_role(st)
+	role_chip_txt := fmt.tprintf("%s · %s", role.company, role.title) if has_role else "General desk"
+
+	opt_notes := 0
+	for n in st.notes {
+		if n.ai_learn { opt_notes += 1 }
+	}
+	opt_vault := 0
+	for v in st.vault_items {
+		if v.ai_learn { opt_vault += 1 }
+	}
+	count_txt := fmt.tprintf("%d notes · %d vault", opt_notes, opt_vault)
+
+	header := ui.row(
+		avocado_emblem(22),
+		ui.text("Ask Avocado", st = ui.Style{font_size = 15.0, font_id = fnt_bold, color = p.fg}),
+		cav.pill(cav.Pill_Props{label = ai.provider_display_name(prov), tone = .Neutral, compact = true}),
+		ui.flex_spacer(),
+		cav.button(cav.Button_Props{
+			key      = "ask-settings-btn",
+			icon     = .Settings,
+			variant  = .Ghost,
+			size     = .Compact,
+			on_click = ui.call(on_ask_open_settings, st),
+		}),
+		cav.button(cav.Button_Props{
+			key      = "ask-close-btn",
+			icon     = .Close,
+			variant  = .Ghost,
+			size     = .Compact,
+			on_click = ui.call(on_ask_close, st),
+		}),
+		st = ui.Style{gap = f32(8), align_items = .Center},
+	)
+
+	chip_bg := p.yellow_soft if has_role else p.bg_subtle
+	chip_fg := p.fg if has_role else p.fg2
+	chip_bdr := p.ochre if has_role else p.line
+	chip_text_max_w := max(f32(120), inner_w - 40)
+	role_chip := scene.row(
+		ui.text(
+			role_chip_txt,
+			max_width = chip_text_max_w,
+			overflow  = .Ellipsis,
+			st        = ui.Style{font_size = 11.0, font_id = fnt_bold, color = chip_fg},
+		),
+		padding      = scene.pad_xy(8, 3),
+		min_height   = 20,
+		bg           = chip_bg,
+		radius       = 999,
+		border_width = 1,
+		border_color = chip_bdr,
+		cross_align  = .Center,
+	)
+
+	trust_row: ui.Node
+	if inner_w >= 370 {
+		trust_row = ui.row(
+			cav.pill(cav.Pill_Props{label = "Only opted-in notes & vault items shared", tone = .Green, compact = true}),
+			ui.flex_spacer(),
+			ui.text(count_txt, st = ui.Style{font_size = 10.5, color = p.fg_mute}),
+			st = ui.Style{gap = f32(6), align_items = .Center},
+		)
+	} else {
+		trust_row = ui.col(
+			cav.pill(cav.Pill_Props{label = "Only opted-in notes & vault items shared", tone = .Green, compact = true}),
+			ui.text(count_txt, st = ui.Style{font_size = 10.5, color = p.fg_mute}),
+			st = ui.Style{gap = f32(4), align_items = .Start},
+		)
+	}
+
+	context_strip := scene.col(
+		ui.row(role_chip, st = ui.Style{align_items = .Center}),
+		trust_row,
+		spacing      = 6,
+		padding      = scene.pad(10),
+		bg           = p.bg_subtle,
+		radius       = 10,
+		border_width = 1,
+		border_color = p.line,
+		cross_align  = .Stretch,
+	)
+
+	msg_nodes := make([dynamic]ui.Node, 0, len(st.ask_messages) + 4, context.temp_allocator)
+	if len(st.ask_messages) == 0 && len(st.ask_streaming_reply) == 0 && !st.ask_busy {
+		append(&msg_nodes, ui.col(
+			avocado_resting(36),
+			ui.text("Quiet counsel on this role", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
+			ui.text("Ask about role fit, interview angles, or outreach. Only opted-in notes and vault items are included.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg_mute}),
+			ui.col(
+				cav.button(cav.Button_Props{
+					key      = "ask-chip-fit",
+					label    = "Summarize fit & risks",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_fit, st),
+				}),
+				cav.button(cav.Button_Props{
+					key      = "ask-chip-prep",
+					label    = "Prep 3 interview questions",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_prep, st),
+				}),
+				cav.button(cav.Button_Props{
+					key      = "ask-chip-outreach",
+					label    = "Draft outreach note",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_outreach, st),
+				}),
+				cav.button(cav.Button_Props{
+					key      = "ask-chip-research",
+					label    = "Research & find similar roles",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_research, st),
+				}),
+				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Start},
+			),
+			st = ui.Style{gap = f32(8), padding = f32(12), width = inner_w - 8, align_items = .Stretch},
+		))
+	} else {
+		for m in st.ask_messages {
+			is_user := m.role == .User
+			lbl := "You" if is_user else "Avocado"
+			bubble_bg := p.yellow_callout if is_user else p.bg_subtle
+			bubble_border := p.ochre if is_user else p.line
+			append(&msg_nodes, scene.col(
+				ui.text(lbl, st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				ui.text(m.content, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg}),
+				spacing      = 4,
+				padding      = scene.pad(10),
+				bg           = bubble_bg,
+				radius       = 10,
+				border_width = 1,
+				border_color = bubble_border,
+				cross_align  = .Stretch,
+			))
+		}
+		if st.ask_busy || len(st.ask_streaming_reply) > 0 {
+			reply_txt := st.ask_streaming_reply if len(st.ask_streaming_reply) > 0 else (st.ask_tool_status if len(st.ask_tool_status) > 0 else "Thinking...")
+			badge_lbl := "Researching" if len(st.ask_tool_status) > 0 else "Streaming"
+			append(&msg_nodes, scene.col(
+				ui.row(
+					ui.text("Avocado", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+					cav.pill(cav.Pill_Props{label = badge_lbl, tone = .Yellow, compact = true}),
+					st = ui.Style{gap = f32(6), align_items = .Center},
+				),
+				ui.text(reply_txt, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg}),
+				spacing      = 4,
+				padding      = scene.pad(10),
+				bg           = p.bg_subtle,
+				radius       = 10,
+				border_width = 1,
+				border_color = p.line,
+				cross_align  = .Stretch,
+			))
+		}
+	}
+
+	if len(st.ask_error_text) > 0 {
+		append(&msg_nodes, scene.col(
+			ui.text("Could not complete request", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.coral_text}),
+			ui.text(st.ask_error_text, wrap = true, st = ui.Style{font_size = 12.0, color = p.coral_text}),
+			spacing      = 4,
+			padding      = scene.pad(10),
+			bg           = p.coral_tint,
+			radius       = 10,
+			border_width = 1,
+			border_color = p.coral,
+			cross_align  = .Stretch,
+		))
+	}
+
+	transcript := ui.box(
+		ui.scroll(
+			ui.col(..msg_nodes[:], st = ui.Style{gap = f32(10), padding_right = f32(6), align_items = .Stretch}),
+			key = "ask-transcript-scroll",
+			st  = ui.Style{flex = f32(1)},
+		),
+		st = ui.Style{flex = f32(1), align_items = .Stretch},
+	)
+
+	send_or_cancel: ui.Node
+	if st.ask_busy {
+		send_or_cancel = cav.button(cav.Button_Props{
+			key      = "ask-cancel-btn",
+			label    = "Cancel",
+			icon     = .Close,
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_ask_cancel_click, st),
+		})
+	} else {
+		send_or_cancel = cav.button(cav.Button_Props{
+			key      = "ask-send-btn",
+			label    = "Send",
+			icon     = .Chevron_Right,
+			variant  = .Primary,
+			size     = .Compact,
+			disabled = len(strings.trim_space(st.ask_prompt_draft)) == 0,
+			on_click = ui.call(on_ask_send_click, st),
+		})
+	}
+
+	has_clearable := len(st.ask_messages) > 0 || len(st.ask_streaming_reply) > 0 || len(st.ask_error_text) > 0
+	composer_actions := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+	if has_clearable {
+		append(&composer_actions, cav.button(cav.Button_Props{
+			key      = "ask-clear-btn",
+			label    = "Clear",
+			variant  = .Ghost,
+			size     = .Compact,
+			on_click = ui.call(on_ask_clear_click, st),
+		}))
+	}
+	append(&composer_actions, ui.flex_spacer())
+	append(&composer_actions, send_or_cancel)
+
+	composer := ui.col(
+		ui.input(
+			st.ask_prompt_draft,
+			on_change   = ui.String_Binding{on_change = on_ask_prompt_change, user = st},
+			on_submit   = ui.call(on_ask_send_click, st),
+			placeholder = "Ask about this role, fit, or interview prep...",
+			width       = inner_w,
+			height      = 34,
+			key         = "ask-prompt-input",
+		),
+		ui.row(..composer_actions[:], st = ui.Style{gap = f32(8), align_items = .Center}),
+		st = ui.Style{gap = f32(8), align_items = .Stretch},
+	)
+
+	panel_content := scene.col(
+		header,
+		scene.rect({0, 1}, p.line),
+		context_strip,
+		transcript,
+		scene.rect({0, 1}, p.line),
+		composer,
+		spacing     = 10,
+		padding     = scene.pad(16),
+		width       = drawer_w,
+		height      = drawer_h,
+		bg          = p.surface,
+		cross_align = .Stretch,
+	)
+
+	drawer_with_div := scene.row(
+		scene.rect({2, drawer_h}, p.border),
+		panel_content,
+		width       = drawer_w + 2,
+		height      = drawer_h,
+		cross_align = .Stretch,
+	)
+
+	zoned := drawer_with_div
+	zoned, _ = scene.zone(&fc.sctx, drawer_with_div, panel_zone_id)
+
+	slide_x := (drawer_w + 2) * (1.0 - drawer_p)
+	left_x := max(f32(0), fb_w - (drawer_w + 2)) + slide_x
+
+	scrim_max: f32 = 0.48 if p.is_dark else 0.28
+	scrim_alpha := max(f32(0.001), scrim_max * scrim_p) if st.ask_drawer_open else (scrim_max * scrim_p)
+	scrim_col := render.Color{0, 0, 0, scrim_alpha}
+
+	backdrop := scene.row(
+		scene.spacer(left_x),
+		scene.opacity(max(f32(0.001), drawer_p), zoned),
+		width       = fb_w,
+		height      = drawer_h,
+		bg          = scrim_col,
+		cross_align = .Stretch,
+	)
+
+	return scene.overlay(
+		render.Rect{0, top_y - 4, fb_w, 0},
+		backdrop,
+		placement = .Below,
+		opacity   = 1,
+		no_shadow = true,
+		pin       = true,
+	)
+}

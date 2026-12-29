@@ -1,0 +1,1203 @@
+package wa_ui
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import cav "jatelo:cavendish"
+import "jatelo:db"
+import "jatelo:scene"
+import "jatelo:ui"
+import "../ai"
+import "../model"
+import "../sec"
+import store "../store"
+import "../sys"
+
+@(private="file")
+on_onboard_name_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.onboard_name_draft, val, st.allocator)
+}
+
+@(private="file")
+on_onboard_sub_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.onboard_sub_draft, val, st.allocator)
+}
+
+@(private="file")
+on_onboard_create :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	if st.db_store == nil {
+		return
+	}
+	name := strings.trim_space(st.onboard_name_draft)
+	if len(name) == 0 {
+		name = "My Workspace"
+	}
+	pid, err := store.create_profile(st.db_store, name, st.onboard_sub_draft)
+	if db.error_ok(err) {
+		set_owned_str(&st.onboard_name_draft, "", st.allocator)
+		set_owned_str(&st.onboard_sub_draft, "", st.allocator)
+		st.settings.active_profile_id = pid
+		app_state_persist_settings(st)
+		app_state_reload_profiles(st)
+		show_toast(st, "Workspace created on this device", name, .Success)
+	}
+}
+
+@(private="file")
+on_onboard_demo :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	if st.db_store == nil {
+		return
+	}
+	if db.error_ok(store.seed_demo_profiles(st.db_store)) {
+		app_state_reload_profiles(st)
+		show_toast(st, "Sample workspaces loaded", "", .Success)
+	}
+}
+
+build_onboarding_view :: proc(st: ^App_State) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	ty := th.typography
+	r := fc.sctx.renderer
+	fnt_bold := cav.resolve_font_bold(r, th.fonts)
+
+	card := cav.card(
+		cav.Card_Props{key = "onboard-card", tier = .Elevated, padding = 24, gap = 14, width = 480},
+		ui.row(
+			avocado_ripe_hero(44),
+			ui.col(
+				ui.text("Welcome to Working Avocado", st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
+				ui.text("A quiet, local-first job-search desk for any career path.", wrap = true, st = ui.Style{font_size = 13.0, color = p.fg2}),
+				st = ui.Style{gap = f32(3)},
+			),
+			st = ui.Style{gap = f32(12), align_items = .Center},
+		),
+		scene.rect({0, 1}, p.line),
+		ui.col(
+			ui.text("Your name or workspace label", st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg2}),
+			ui.input(
+				st.onboard_name_draft,
+				on_change   = ui.String_Binding{on_change = on_onboard_name_change, user = st},
+				placeholder = "e.g. Jordan Rivera",
+				width       = 428,
+				height      = 36,
+				key         = "onboard-name-input",
+				a11y_label  = "Your name",
+			),
+			st = ui.Style{gap = f32(4)},
+		),
+		ui.col(
+			ui.text("Target role & pay (optional)", st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg2}),
+			ui.input(
+				st.onboard_sub_draft,
+				on_change   = ui.String_Binding{on_change = on_onboard_sub_change, user = st},
+				placeholder = "e.g. Product Designer · Remote · $160k+",
+				width       = 428,
+				height      = 36,
+				key         = "onboard-sub-input",
+				a11y_label  = "Target role and pay",
+			),
+			st = ui.Style{gap = f32(4)},
+		),
+		ui.row(
+			cav.button(cav.Button_Props{
+				key      = "onboard-create-btn",
+				label    = "Create Workspace",
+				icon     = .Check,
+				variant  = .Primary,
+				size     = .Default,
+				on_click = ui.call(on_onboard_create, st),
+			}),
+			cav.button(cav.Button_Props{
+				key      = "onboard-demo-btn",
+				label    = "Try sample roles",
+				icon     = .Sparkles,
+				variant  = .Secondary,
+				size     = .Default,
+				on_click = ui.call(on_onboard_demo, st),
+			}),
+			st = ui.Style{gap = f32(10), align_items = .Center},
+		),
+		ui.text("Everything stays in a private local vault on this device. AI learning toggles start OFF by default.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+	)
+
+	return ui.col(
+		ui.flex_spacer(),
+		ui.row(ui.flex_spacer(), card, ui.flex_spacer()),
+		ui.flex_spacer(),
+		st = ui.Style{flex = f32(1), background = p.bg, padding = f32(24), align_items = .Stretch},
+	)
+}
+
+@(private="file")
+Jump_Role_Tab_Ctx :: struct {
+	st:      ^App_State,
+	role_id: i64,
+	tab:     Detail_Tab,
+}
+
+@(private="file")
+on_jump_role_tab :: proc(user: rawptr) {
+	c := cast(^Jump_Role_Tab_Ctx)user
+	app_state_jump_to_role(c.st, c.role_id, .Workbench, c.tab)
+}
+
+build_resumes_view :: proc(st: ^App_State) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	ty := th.typography
+	r := fc.sctx.renderer
+	fnt_bold := cav.resolve_font_bold(r, th.fonts)
+
+	prof, has_prof := active_profile(st)
+	heading := fmt.tprintf("%s's Resumes & Letters", prof.first_name if has_prof else "Your")
+
+	win_w := fc.window_size.x if (fc != nil && fc.window_size.x > 0) else f32(1440)
+	card_w := max(f32(420), min(f32(776), win_w - 280))
+	master_card := build_resume_editor_card(st, card_w)
+
+	role_cards := make([dynamic]ui.Node, 0, len(st.roles), context.temp_allocator)
+	for role in st.roles {
+		jctx := new(Jump_Role_Tab_Ctx, context.temp_allocator)
+		jctx^ = Jump_Role_Tab_Ctx{st = st, role_id = role.id, tab = .Resume_Letter}
+		has_cl := st.cover_letter_role_ids[role.id]
+		card_key := fmt.tprintf("resumes-role-%d", role.id)
+		append(&role_cards, cav.card(
+			cav.Card_Props{
+				key         = card_key,
+				tier        = .Hairline,
+				interactive = true,
+				on_click    = ui.call(on_jump_role_tab, jctx),
+				padding     = 13,
+				gap         = 5,
+			},
+			ui.row(
+				ui.text(role.company, st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
+				ui.flex_spacer(),
+				cav.pill(cav.Pill_Props{
+					label   = "Letter ready" if has_cl else "No letter yet",
+					tone    = .Green if has_cl else .Neutral,
+					compact = true,
+				}),
+				st = ui.Style{align_items = .Center},
+			),
+			ui.text(role.title, st = ui.Style{font_size = 13.0, color = p.fg2}),
+		))
+	}
+
+	content := ui.col(
+		ui.text(heading, st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
+		master_card,
+		ui.text("TAILORED COVER LETTERS", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, padding_top = f32(6)}),
+		ui.col(..role_cards[:], st = ui.Style{gap = f32(8), align_items = .Stretch}),
+		st = ui.Style{gap = f32(12), padding = f32(22), max_width = f32(820), align_items = .Stretch},
+	)
+	return ui.box(ui.scroll(content, key = "resumes-view-scroll", st = ui.Style{flex = f32(1)}), st = ui.Style{flex = f32(1), background = p.bg, align_items = .Stretch})
+}
+
+build_offers_view :: proc(st: ^App_State) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	ty := th.typography
+	r := fc.sctx.renderer
+	fnt_bold := cav.resolve_font_bold(r, th.fonts)
+
+	cards := make([dynamic]ui.Node, 0, len(st.offer_summaries), context.temp_allocator)
+	for sum in st.offer_summaries {
+		jctx := new(Jump_Role_Tab_Ctx, context.temp_allocator)
+		jctx^ = Jump_Role_Tab_Ctx{st = st, role_id = sum.role_id, tab = .Offer}
+		card_key := fmt.tprintf("offers-card-%d", sum.role_id)
+		cash := model.offer_total_annual_cash(model.Offer_Details{
+			base_salary  = sum.base_salary,
+			annual_bonus = sum.annual_bonus,
+			sign_on      = sum.sign_on,
+		})
+
+		append(&cards, cav.card(
+			cav.Card_Props{
+				key         = card_key,
+				tier        = .Elevated,
+				selected    = true,
+				interactive = true,
+				on_click    = ui.call(on_jump_role_tab, jctx),
+				padding     = 16,
+				gap         = 8,
+			},
+			ui.row(
+				avocado_ripe_hero(36),
+				ui.col(
+					ui.row(
+						ui.text(sum.company, st = ui.Style{font_size = 16.0, font_id = fnt_bold, color = p.fg}),
+						cav.sticker(cav.Sticker_Props{label = "OFFER", tone = .Yellow}),
+						st = ui.Style{gap = f32(8), align_items = .Center},
+					),
+					ui.text(sum.title, st = ui.Style{font_size = 13.0, color = p.fg2}),
+					st = ui.Style{gap = f32(2)},
+				),
+				ui.flex_spacer(),
+				ui.col(
+					ui.text(model.format_usd(cash), st = ui.Style{font_size = 18.0, font_id = fnt_bold, color = p.fg}),
+					ui.text(fmt.tprintf("Vault: %d items (%d shared)", sum.vault_total, sum.vault_shared), st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+					st = ui.Style{gap = f32(2), align_items = .End},
+				),
+				st = ui.Style{gap = f32(12), align_items = .Center},
+			),
+		))
+	}
+
+	if len(cards) == 0 {
+		append(&cards, cav.empty_state(cav.Empty_State_Props{
+			key   = "offers-empty",
+			glyph = avocado_resting(42),
+			title = "No offers on the table yet",
+			body  = "Open any role's Offer tab to record compensation numbers and store private offer documents.",
+		}))
+	}
+
+	content := ui.col(
+		ui.text("Offers & Vault Comparison", st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
+		ui.col(..cards[:], st = ui.Style{gap = f32(12), align_items = .Stretch}),
+		st = ui.Style{gap = f32(14), padding = f32(22), max_width = f32(820), align_items = .Stretch},
+	)
+	return ui.box(ui.scroll(content, key = "offers-view-scroll", st = ui.Style{flex = f32(1)}), st = ui.Style{flex = f32(1), background = p.bg, align_items = .Stretch})
+}
+
+@(private="file")
+on_close_settings :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	close_settings_modal(st)
+}
+
+@(private="file")
+on_settings_theme_seg :: proc(idx: int, user: rawptr) {
+	st := cast(^App_State)user
+	st.settings.dark_theme = idx == 1
+	app_state_apply_theme_and_motion(st)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_reduced_sw :: proc(val: bool, user: rawptr) {
+	st := cast(^App_State)user
+	st.settings.reduced_motion = val
+	app_state_apply_theme_and_motion(st)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_vault_seg :: proc(idx: int, user: rawptr) {
+	st := cast(^App_State)user
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	set_owned_str(&st.settings.vault_mode, "1password" if idx == 1 else "keychain", st.allocator)
+	app_state_refresh_saved_key_status(st)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_provider_mode_seg :: proc(idx: int, user: rawptr) {
+	st := cast(^App_State)user
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	if idx == 1 {
+		set_owned_str(&st.settings.provider_mode, "direct", st.allocator)
+		cur_prov := app_state_active_provider(st)
+		if ai.provider_is_acp(cur_prov) {
+			set_owned_str(&st.settings.ai_engine, "Anthropic", st.allocator)
+		}
+	} else {
+		set_owned_str(&st.settings.provider_mode, "acp", st.allocator)
+		cur_prov := app_state_active_provider(st)
+		if !ai.provider_is_acp(cur_prov) {
+			set_owned_str(&st.settings.ai_engine, "Claude Code (ACP)", st.allocator)
+		}
+	}
+	st.settings_conn_ok = nil
+	set_owned_str(&st.settings_conn_status, "", st.allocator)
+	app_state_refresh_saved_key_status(st)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_engine_select :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	set_owned_str(&st.settings.ai_engine, val, st.allocator)
+	st.settings_conn_ok = nil
+	set_owned_str(&st.settings_conn_status, "", st.allocator)
+	app_state_refresh_saved_key_status(st)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_api_key_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	if len(val) > 0 {
+		st.settings_api_key_draft = strings.clone(val, st.allocator)
+	}
+}
+
+@(private="file")
+on_settings_save_key :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	ok, msg := app_state_save_api_key(st)
+	show_toast(st, msg, "", .Success if ok else .Warning)
+}
+
+@(private="file")
+on_settings_clear_key :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	ok, msg := app_state_clear_api_key(st)
+	show_toast(st, msg, "", .Info if ok else .Warning)
+}
+
+@(private="file")
+on_settings_op_ref_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.op_secret_ref, val, st.allocator)
+	trimmed := strings.trim_space(val)
+	if len(trimmed) == 0 {
+		app_state_persist_settings(st)
+		return
+	}
+	if _, perr := sec.parse_op_uri(trimmed, context.temp_allocator); perr == .None {
+		app_state_persist_settings(st)
+	}
+}
+
+@(private="file")
+on_settings_acp_cmd_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.custom_acp_cmd, val, st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_base_url_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.custom_base_url, val, st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_loopback_sw :: proc(val: bool, user: rawptr) {
+	st := cast(^App_State)user
+	st.settings.allow_local_endpoint = val
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_test_conn :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_test_ai_connection(st)
+}
+
+@(private="file")
+on_new_prof_name_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.new_prof_name_draft, val, st.allocator)
+}
+
+@(private="file")
+on_new_prof_sub_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.new_prof_sub_draft, val, st.allocator)
+}
+
+@(private="file")
+on_add_profile_submit :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	if st.db_store == nil {
+		return
+	}
+	name := strings.trim_space(st.new_prof_name_draft)
+	if len(name) == 0 {
+		return
+	}
+	pid, err := store.create_profile(st.db_store, name, st.new_prof_sub_draft)
+	if db.error_ok(err) {
+		set_owned_str(&st.new_prof_name_draft, "", st.allocator)
+		set_owned_str(&st.new_prof_sub_draft, "", st.allocator)
+		app_state_reload_profiles(st)
+		app_state_select_profile(st, pid)
+		show_toast(st, "Added isolated workspace", name, .Success)
+	}
+}
+
+@(private="file")
+on_settings_import_csv :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_CSV, prof.id, 0, "Import CSV Tracker", "~")
+}
+
+@(private="file")
+on_settings_export_csv :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	def_name := fmt.tprintf("~/working-avocado-%s.csv", prof.slug if len(prof.slug) > 0 else "roles")
+	_ = sys.save_file_for_slot(st.plat, &st.file_pick, .Export_CSV, prof.id, "Export CSV Tracker", def_name)
+}
+
+@(private="file")
+on_settings_import_json :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_JSON, prof.id, 0, "Import Workspace JSON", "~")
+}
+
+@(private="file")
+on_settings_export_json :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	def_name := fmt.tprintf("~/working-avocado-%s.json", prof.slug if len(prof.slug) > 0 else "workspace")
+	_ = sys.save_file_for_slot(st.plat, &st.file_pick, .Export_JSON, prof.id, "Export Workspace JSON", def_name)
+}
+
+@(private="file")
+on_settings_backup_dir_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings_backup_dir_draft, val, st.allocator)
+	trimmed := strings.trim_space(val)
+	if len(trimmed) == 0 {
+		set_owned_str(&st.settings.backup_dir, "", st.allocator)
+		app_state_persist_settings(st)
+		return
+	}
+	if resolved, ok := sys.validate_backup_folder(trimmed, context.temp_allocator); ok {
+		set_owned_str(&st.settings.backup_dir, resolved, st.allocator)
+		app_state_persist_settings(st)
+	}
+}
+
+@(private="file")
+on_settings_choose_backup_folder :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	def_dir := st.settings.backup_dir if len(st.settings.backup_dir) > 0 else "~"
+	_ = sys.pick_folder_for_slot(st.plat, &st.file_pick, .Backup_Folder, prof.id, "Choose Backup Folder", def_dir)
+}
+
+@(private="file")
+on_settings_backup_pass_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+	if len(val) > 0 {
+		st.settings_backup_passphrase_draft = strings.clone(val, st.allocator)
+	}
+}
+
+@(private="file")
+on_settings_backup_now :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	_ = app_state_backup_now(st)
+}
+
+@(private="file")
+on_settings_restore_backup :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	def_dir := st.settings.backup_dir if len(st.settings.backup_dir) > 0 else "~"
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Restore_Backup, prof.id, 0, "Restore Encrypted Backup", def_dir)
+}
+
+@(private="file")
+on_settings_complete_pending_restore :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	if len(st.pending_restore_backup_path) == 0 {
+		return
+	}
+	target := strings.clone(st.pending_restore_backup_path, context.temp_allocator)
+	_ = app_state_restore_backup_from_path(st, target)
+}
+
+build_settings_modal :: proc(st: ^App_State) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+
+	theme_opts := [2]cav.Segmented_Tab_Option{{label = "Light"}, {label = "Dark"}}
+	vault_opts := [2]cav.Segmented_Tab_Option{{label = "System Keychain"}, {label = "1Password (op://)"}}
+	mode_opts := [2]cav.Segmented_Tab_Option{{label = "ACP Agent"}, {label = "Direct API"}}
+	acp_opts := [3]string{"Claude Code (ACP)", "Antigravity (ACP)", "Custom ACP"}
+	direct_opts := [3]string{"Anthropic", "OpenAI / Local", "Google Gemini"}
+
+	active_prov := app_state_active_provider(st)
+	is_direct := !ai.provider_is_acp(active_prov)
+	cur_engine := ai.provider_display_name(active_prov)
+	engine_opts := direct_opts[:] if is_direct else acp_opts[:]
+	field_w := f32(500)
+
+	is_db_enc := store.is_encrypted(st.db_store)
+	is_mem_db := st.db_store == nil || st.db_store.db_path == ":memory:"
+	enc_label := "Encrypted at rest" if is_db_enc else ("Unencrypted (in-memory)" if is_mem_db else "Unencrypted (Keychain unavailable)")
+	enc_tone := cav.Pill_Tone.Green if is_db_enc else (cav.Pill_Tone.Neutral if is_mem_db else cav.Pill_Tone.Coral)
+
+	priv_rows := make([dynamic]ui.Node, 0, 12, context.temp_allocator)
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title          = "Local Vault Encryption",
+		subtitle       = "Resumes, cover letters, notes, and offer vault items encrypted at rest.",
+		trailing       = cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
+		wrap_on_narrow = true,
+	}))
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title            = "Credential Vault",
+		show_top_divider = true,
+		wrap_on_narrow   = true,
+		trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+			key       = "settings-vault-seg",
+			options   = vault_opts[:],
+			active    = 1 if st.settings.vault_mode == "1password" else 0,
+			on_change = ui.Int_Binding{on_change = on_settings_vault_seg, user = st},
+			height    = 30,
+			min_tab_w = 104,
+			max_width = 248,
+		}),
+	}))
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title            = "Inference Mode",
+		show_top_divider = true,
+		wrap_on_narrow   = true,
+		trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+			key       = "settings-provider-mode-seg",
+			options   = mode_opts[:],
+			active    = 1 if is_direct else 0,
+			on_change = ui.Int_Binding{on_change = on_settings_provider_mode_seg, user = st},
+			height    = 30,
+			min_tab_w = 92,
+			max_width = 216,
+		}),
+	}))
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title            = "Provider Preset",
+		show_top_divider = true,
+		wrap_on_narrow   = true,
+		trailing         = ui.select(cur_engine, engine_opts, on_change = ui.String_Binding{on_change = on_settings_engine_select, user = st}, width = 196, key = "settings-engine-select"),
+	}))
+
+	if !is_direct && active_prov == .ACP_Custom {
+		append(&priv_rows, ui.col(
+			ui.text("Custom ACP Command", st = ui.Style{font_size = 12.0, color = p.fg2}),
+			ui.input(
+				st.settings.custom_acp_cmd,
+				on_change   = ui.String_Binding{on_change = on_settings_acp_cmd_change, user = st},
+				placeholder = "e.g. my-acp-agent --stdio",
+				width       = field_w,
+				height      = 32,
+				key         = "settings-acp-cmd-input",
+			),
+			st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+		))
+	}
+
+	if is_direct {
+		if st.settings.vault_mode == "1password" {
+			op_ref_trimmed := strings.trim_space(st.settings.op_secret_ref)
+			op_badge_lbl := "Not set"
+			op_badge_tone := cav.Pill_Tone.Neutral
+			if len(op_ref_trimmed) > 0 {
+				_, perr := sec.parse_op_uri(op_ref_trimmed, context.temp_allocator)
+				if perr == .None {
+					op_badge_lbl = "Valid op:// ref"
+					op_badge_tone = .Green
+				} else {
+					op_badge_lbl = "Invalid op:// format"
+					op_badge_tone = .Coral
+				}
+			}
+			append(&priv_rows, ui.col(
+				ui.row(
+					ui.text("1Password Secret Reference", st = ui.Style{font_size = 12.0, color = p.fg2}),
+					ui.flex_spacer(),
+					cav.pill(cav.Pill_Props{label = op_badge_lbl, tone = op_badge_tone, compact = true}),
+					st = ui.Style{align_items = .Center},
+				),
+				ui.input(
+					st.settings.op_secret_ref,
+					on_change   = ui.String_Binding{on_change = on_settings_op_ref_change, user = st},
+					placeholder = "op://Vault/Item/field",
+					width       = field_w,
+					height      = 32,
+					key         = "settings-op-ref-input",
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+			))
+		} else {
+			key_status_lbl := "Saved in System Keychain" if st.settings_has_saved_key else "Not set"
+			key_status_tone := cav.Pill_Tone.Green if st.settings_has_saved_key else cav.Pill_Tone.Neutral
+			append(&priv_rows, ui.col(
+				ui.row(
+					ui.text("API Key (Stored in System Keychain)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+					ui.flex_spacer(),
+					cav.pill(cav.Pill_Props{label = key_status_lbl, tone = key_status_tone, compact = true}),
+					st = ui.Style{align_items = .Center},
+				),
+				ui.input(
+					st.settings_api_key_draft,
+					on_change   = ui.String_Binding{on_change = on_settings_api_key_change, user = st},
+					placeholder = "Paste API key (stored only in System Keychain)",
+					password    = true,
+					width       = field_w,
+					height      = 32,
+					key         = "settings-api-key-input",
+				),
+				ui.row(
+					cav.button(cav.Button_Props{
+						key      = "settings-save-key-btn",
+						label    = "Save key",
+						icon     = .Check,
+						variant  = .Primary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_save_key, st),
+					}),
+					cav.button(cav.Button_Props{
+						key      = "settings-clear-key-btn",
+						label    = "Remove",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_clear_key, st),
+					}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+			))
+		}
+
+		if active_prov == .Direct_OpenAI {
+			append(&priv_rows, ui.col(
+				ui.text("Custom Base URL (Optional)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.input(
+					st.settings.custom_base_url,
+					on_change   = ui.String_Binding{on_change = on_settings_base_url_change, user = st},
+					placeholder = "https://api.openai.com/v1 or http://127.0.0.1:11434/v1",
+					width       = field_w,
+					height      = 32,
+					key         = "settings-base-url-input",
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+			))
+			append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+				title            = "Allow local loopback",
+				subtitle         = "Permit plain HTTP strictly to 127.0.0.1, localhost, or [::1] for local models.",
+				show_top_divider = true,
+				wrap_on_narrow   = true,
+				trailing         = cav.toggle_switch(cav.Switch_Props{
+					key       = "settings-loopback-sw",
+					on        = st.settings.allow_local_endpoint,
+					compact   = true,
+					on_change = ui.Bool_Binding{on_change = on_settings_loopback_sw, user = st},
+				}),
+			}))
+		}
+	}
+
+	conn_children := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+	append(&conn_children, cav.button(cav.Button_Props{
+		key      = "settings-test-conn-btn",
+		label    = "Testing..." if st.settings_conn_testing else "Test connection",
+		icon     = .Check,
+		variant  = .Secondary,
+		size     = .Compact,
+		on_click = ui.call(on_settings_test_conn, st),
+	}))
+	if st.settings_conn_testing {
+		append(&conn_children, cav.pill(cav.Pill_Props{label = "Testing", tone = .Neutral, compact = true}))
+	} else if ok_val, has_ok := st.settings_conn_ok.?; has_ok {
+		append(&conn_children, cav.pill(cav.Pill_Props{
+			label   = "Connected" if ok_val else "Failed",
+			tone    = .Green if ok_val else .Coral,
+			compact = true,
+		}))
+	}
+	conn_block := make([dynamic]ui.Node, 0, 2, context.temp_allocator)
+	append(&conn_block, ui.row(..conn_children[:], st = ui.Style{gap = f32(8), align_items = .Center}))
+	if len(st.settings_conn_status) > 0 {
+		detail_col := p.fg2
+		if ok_val, has_ok := st.settings_conn_ok.?; has_ok && !ok_val {
+			detail_col = p.coral_text
+		}
+		append(&conn_block, ui.text(st.settings_conn_status, wrap = true, st = ui.Style{font_size = 11.5, color = detail_col}))
+	}
+	append(&priv_rows, ui.col(..conn_block[:], st = ui.Style{gap = f32(6), padding_top = f32(8), width = field_w, align_items = .Stretch}))
+
+	opt_in_notes := 0
+	for n in st.notes {
+		if n.ai_learn {
+			opt_in_notes += 1
+		}
+	}
+	opt_in_vault := 0
+	for v in st.vault_items {
+		if v.ai_learn {
+			opt_in_vault += 1
+		}
+	}
+	role, has_role := selected_role(st)
+	ctx_line := fmt.tprintf(
+		"Active role: %s · Opted-in context: %d notes, %d vault items",
+		role.company if has_role else "None selected",
+		opt_in_notes,
+		opt_in_vault,
+	)
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title            = "Ask Avocado Scope",
+		subtitle         = ctx_line,
+		show_top_divider = true,
+	}))
+
+	enabled_srcs := 0
+	auto_srcs := 0
+	for js in st.job_sources {
+		if js.enabled { enabled_srcs += 1 }
+		if js.auto_discovered { auto_srcs += 1 }
+	}
+	disc_line := fmt.tprintf("%d active job sources (%d auto-discovered) · taste profile %s", enabled_srcs, auto_srcs, "synced" if st.has_profile_taste else "ready")
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title            = "Discovery & Taste",
+		subtitle         = disc_line,
+		show_top_divider = true,
+	}))
+
+	prof_summary := make([dynamic]string, 0, len(st.profiles), context.temp_allocator)
+	for pr in st.profiles {
+		append(&prof_summary, pr.display_name)
+	}
+	prof_list_txt := strings.join(prof_summary[:], " · ", context.temp_allocator) if len(prof_summary) > 0 else "No profiles yet"
+
+	body_inner := ui.col(
+		cav.settings_group(
+			cav.Settings_Group_Props{
+				eyebrow  = "Privacy & AI Connection",
+				title    = "Private on This Device",
+				subtitle = "Encrypted local vault on this device, unlocked via System Keychain or 1Password (op://). Notes and Offer Vault items stay OFF by default.",
+			},
+			..priv_rows[:],
+		),
+		cav.settings_group(
+			cav.Settings_Group_Props{
+				eyebrow  = "Appearance & Motion",
+				title    = "Desk Lighting & Accessibility",
+				subtitle = "Persisted locally on this device.",
+			},
+			cav.settings_row(cav.Settings_Row_Props{
+				title          = "Theme",
+				subtitle       = "Choose light or dark lighting for your desk.",
+				wrap_on_narrow = true,
+				trailing       = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+					key       = "settings-theme-seg",
+					options   = theme_opts[:],
+					active    = 1 if st.settings.dark_theme else 0,
+					on_change = ui.Int_Binding{on_change = on_settings_theme_seg, user = st},
+					height    = 30,
+					min_tab_w = 64,
+				}),
+			}),
+			cav.settings_row(cav.Settings_Row_Props{
+				title            = "Reduced Motion",
+				subtitle         = "Turn off animations, tilted badges, and click bursts.",
+				show_top_divider = true,
+				wrap_on_narrow   = true,
+				trailing         = cav.toggle_switch(cav.Switch_Props{
+					key       = "settings-reduced-sw",
+					on        = st.settings.reduced_motion,
+					compact   = true,
+					on_change = ui.Bool_Binding{on_change = on_settings_reduced_sw, user = st},
+				}),
+			}),
+		),
+		cav.settings_group(
+			cav.Settings_Group_Props{
+				eyebrow  = "Workspaces",
+				title    = "Isolated Profiles",
+				subtitle = prof_list_txt,
+			},
+			ui.col(
+				ui.row(
+					ui.input(st.new_prof_name_draft, on_change = ui.String_Binding{on_change = on_new_prof_name_change, user = st}, placeholder = "New profile name", width = 196, height = 32, key = "settings-prof-name"),
+					ui.input(st.new_prof_sub_draft, on_change = ui.String_Binding{on_change = on_new_prof_sub_change, user = st}, placeholder = "Target role (optional)", width = 188, height = 32, key = "settings-prof-sub"),
+					cav.button(cav.Button_Props{
+						key      = "settings-add-profile-btn",
+						label    = "Add",
+						icon     = .Plus,
+						variant  = .Primary,
+						size     = .Compact,
+						on_click = ui.call(on_add_profile_submit, st),
+					}),
+					st = ui.Style{gap = f32(6), align_items = .Center},
+				),
+				st = ui.Style{padding_top = f32(8)},
+			),
+		),
+		cav.settings_group(
+			cav.Settings_Group_Props{
+				eyebrow  = "Portability & Sync",
+				title    = "Data Portability & Encrypted Backups",
+				subtitle = "Export or import CSV and JSON files, or save encrypted .wabak backups to any synced folder.",
+			},
+			ui.col(
+				ui.text("Import & Export", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.row(
+					cav.button(cav.Button_Props{
+						key      = "settings-import-csv-btn",
+						label    = "Import CSV",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_import_csv, st),
+					}),
+					cav.button(cav.Button_Props{
+						key      = "settings-export-csv-btn",
+						label    = "Export CSV",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_export_csv, st),
+					}),
+					cav.button(cav.Button_Props{
+						key      = "settings-import-json-btn",
+						label    = "Import JSON",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_import_json, st),
+					}),
+					cav.button(cav.Button_Props{
+						key      = "settings-export-json-btn",
+						label    = "Export JSON",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_export_json, st),
+					}),
+					st = ui.Style{gap = f32(6), align_items = .Center},
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Stretch},
+			),
+			ui.col(
+				ui.text("Backup folder (e.g. Dropbox or synced drive)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.row(
+					ui.input(
+						st.settings_backup_dir_draft,
+						on_change   = ui.String_Binding{on_change = on_settings_backup_dir_change, user = st},
+						placeholder = "/path/to/synced-folder/backups",
+						width       = 356,
+						height      = 32,
+						key         = "settings-backup-dir-input",
+					),
+					cav.button(cav.Button_Props{
+						key      = "settings-backup-folder-btn",
+						label    = "Choose folder",
+						icon     = .Folder,
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_choose_backup_folder, st),
+					}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(10), align_items = .Stretch},
+			),
+			ui.col(
+				ui.text("Optional backup passphrase (leave blank to use System Keychain)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.input(
+					st.settings_backup_passphrase_draft,
+					on_change   = ui.String_Binding{on_change = on_settings_backup_pass_change, user = st},
+					placeholder = "Optional passphrase to restore on another device",
+					password    = true,
+					width       = field_w,
+					height      = 32,
+					key         = "settings-backup-pass-input",
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+			),
+			ui.col(
+				ui.row(
+					cav.button(cav.Button_Props{
+						key      = "settings-backup-now-btn",
+						label    = "Backup now",
+						icon     = .Check,
+						variant  = .Primary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_backup_now, st),
+					}),
+					cav.button(cav.Button_Props{
+						key      = "settings-restore-backup-btn",
+						label    = "Restore backup",
+						icon     = .Folder,
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_restore_backup, st),
+					}),
+					ui.flex_spacer(),
+					cav.pill(cav.Pill_Props{
+						label   = fmt.tprintf("Backed up %s", st.settings.last_backup_at) if len(st.settings.last_backup_at) > 0 else "Never backed up",
+						tone    = .Green if len(st.settings.last_backup_at) > 0 else .Neutral,
+						compact = true,
+					}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+				ui.row(
+					ui.text(fmt.tprintf("Pending restore: %s", os.base(st.pending_restore_backup_path)), max_width = 250, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, color = p.fg2}),
+					ui.flex_spacer(),
+					cav.button(cav.Button_Props{
+						key      = "settings-complete-restore-btn",
+						label    = "Complete passphrase restore",
+						icon     = .Check,
+						variant  = .Primary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_complete_pending_restore, st),
+					}),
+					st = ui.Style{gap = f32(8), align_items = .Center, padding_top = f32(4)},
+				) if len(st.pending_restore_backup_path) > 0 else ui.box(),
+				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+			),
+		),
+		st = ui.Style{gap = f32(12), padding_right = f32(14), align_items = .Stretch},
+	)
+
+	fb_h := fc.window_size.y if (fc != nil && fc.window_size.y > 0) else f32(900)
+	scroll_h := clamp(fb_h - 240, f32(300), f32(540))
+	body := ui.scroll(body_inner, size = {548, scroll_h}, key = "settings-modal-scroll")
+
+	return cav.modal_sheet(
+		st.settings_modal_open,
+		"Private & Local",
+		body,
+		footer = ui.col(
+			scene.rect({0, 1}, p.line),
+			ui.row(
+				ui.text("Private local vault protected on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+				ui.flex_spacer(),
+				cav.button(cav.Button_Props{
+					key      = "settings-close-btn",
+					label    = "Done",
+					variant  = .Primary,
+					size     = .Compact,
+					on_click = ui.call(on_close_settings, st),
+				}),
+				st = ui.Style{align_items = .Center},
+			),
+			st = ui.Style{gap = f32(12), align_items = .Stretch},
+		),
+		on_dismiss = ui.call(on_close_settings, st),
+		width      = 600,
+		key        = "settings-modal",
+	)
+}
+
+@(private="file")
+on_close_shortcuts :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.shortcuts_modal_open = false
+}
+
+@(private="file")
+shortcut_row :: proc(desc: string, keys: string) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	fnt_bold := cav.resolve_font_bold(fc.sctx.renderer, th.fonts)
+	return ui.row(
+		ui.text(desc, st = ui.Style{font_size = 12.5, color = p.fg2}),
+		ui.flex_spacer(),
+		scene.row(
+			scene.text(keys, size = 11.0, color = p.fg, font = fnt_bold),
+			padding      = scene.pad_xy(7, 2),
+			bg           = p.bg_subtle,
+			radius       = 6,
+			border_width = 1,
+			border_color = p.line,
+			cross_align  = .Center,
+		),
+		st = ui.Style{align_items = .Center, padding_y = f32(3)},
+	)
+}
+
+build_shortcuts_modal :: proc(st: ^App_State) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	fnt_bold := cav.resolve_font_bold(fc.sctx.renderer, th.fonts)
+
+	left_col := ui.col(
+		ui.text("MOVING AROUND", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+		shortcut_row("Next / previous role", "J / K"),
+		shortcut_row("Switch reading tabs", "1 - 5"),
+		shortcut_row("List / Board view", "L / B"),
+		shortcut_row("Focus queue search", "/"),
+		st = ui.Style{flex = f32(1), gap = f32(4), align_items = .Stretch},
+	)
+
+	right_col := ui.col(
+		ui.text("QUICK ACTIONS", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+		shortcut_row("Primary dock action", "A"),
+		shortcut_row("Jump to Notes tab", "N"),
+		shortcut_row("Jump to Offer tab", "O"),
+		shortcut_row("Command Palette", "Ctrl+K"),
+		shortcut_row("Shortcuts / Close", "? / Esc"),
+		st = ui.Style{flex = f32(1), gap = f32(4), align_items = .Stretch},
+	)
+
+	return cav.modal_sheet(
+		st.shortcuts_modal_open,
+		"Keyboard Shortcuts",
+		ui.row(left_col, right_col, st = ui.Style{gap = f32(22), align_items = .Start}),
+		footer = ui.row(
+			ui.flex_spacer(),
+			cav.button(cav.Button_Props{
+				key      = "shortcuts-close-btn",
+				label    = "Done",
+				variant  = .Primary,
+				size     = .Compact,
+				on_click = ui.call(on_close_shortcuts, st),
+			}),
+		),
+		on_dismiss = ui.call(on_close_shortcuts, st),
+		width      = 560,
+		key        = "shortcuts-modal",
+	)
+}
+
+build_command_palette :: proc(st: ^App_State) -> ui.Node {
+	actions := make([dynamic]ui.Palette_Action, 0, 16 + len(st.roles) + len(st.profiles), context.temp_allocator)
+	append(&actions, ui.Palette_Action{title = "Ask Avocado", category = "Assistant", shortcut = "", icon = .Sparkles})
+	append(&actions, ui.Palette_Action{title = "Find new roles (Hunt now)", category = "Discovery", shortcut = "", icon = .Search})
+	append(&actions, ui.Palette_Action{title = "Switch to List View", category = "View", shortcut = "L", icon = .List})
+	append(&actions, ui.Palette_Action{title = "Switch to Board View", category = "View", shortcut = "B", icon = .Columns})
+	append(&actions, ui.Palette_Action{title = "Toggle Light / Dark Theme", category = "Appearance", shortcut = "", icon = .Sun})
+	append(&actions, ui.Palette_Action{title = "Open Resumes & Letters", category = "View", shortcut = "", icon = .Book_Open})
+	append(&actions, ui.Palette_Action{title = "Open Offers Summary", category = "View", shortcut = "", icon = .Star})
+	append(&actions, ui.Palette_Action{title = "Open Private & Local Settings", category = "Settings", shortcut = "", icon = .Settings})
+	append(&actions, ui.Palette_Action{title = "Show Keyboard Shortcuts", category = "Help", shortcut = "?", icon = .Command})
+	append(&actions, ui.Palette_Action{title = "Add a Private Note", category = "Role", shortcut = "N", icon = .Plus})
+	append(&actions, ui.Palette_Action{title = "Jump to Offer & Vault", category = "Role", shortcut = "O", icon = .Star})
+	append(&actions, ui.Palette_Action{title = "View market trends & stale links", category = "Insights", shortcut = "", icon = .Sliders})
+	append(&actions, ui.Palette_Action{title = "Check for closed links", category = "Insights", shortcut = "", icon = .Clock})
+	append(&actions, ui.Palette_Action{title = "Import CSV tracker", category = "Data", shortcut = "", icon = .Folder})
+	append(&actions, ui.Palette_Action{title = "Export CSV tracker", category = "Data", shortcut = "", icon = .Copy})
+	append(&actions, ui.Palette_Action{title = "Backup workspace now", category = "Backup", shortcut = "", icon = .Check})
+	append(&actions, ui.Palette_Action{title = "Restore encrypted backup", category = "Backup", shortcut = "", icon = .Folder})
+
+	fixed_count := len(actions)
+	prof_start := fixed_count
+	if len(st.profiles) >= 2 {
+		for pr in st.profiles {
+			append(&actions, ui.Palette_Action{
+				title    = fmt.tprintf("Switch workspace: %s", pr.display_name),
+				category = "Profile",
+				icon     = .Layers,
+			})
+		}
+	}
+	role_start := len(actions)
+	for role in st.roles {
+		append(&actions, ui.Palette_Action{
+			title    = fmt.tprintf("%s - %s", role.company, role.title),
+			category = model.stage_label(role.stage),
+			icon     = .Search,
+		})
+	}
+
+	node, res := cav.command_palette(
+		st.palette_open,
+		cav.drag_buf_str(&st.palette_query),
+		actions[:],
+		key         = "wa-cmd-palette",
+		placeholder = "Jump to role, view, workspace, or action...",
+	)
+	if res.query_changed {
+		cav.drag_buf_set(&st.palette_query, res.query)
+	}
+	if res.invoked {
+		st.palette_open = false
+		idx := res.invoked_idx
+		switch idx {
+		case 0:
+			st.ask_drawer_open = true
+			close_settings_modal(st)
+		case 1:
+			app_state_start_hunt(st)
+		case 2:
+			st.view = .Workbench
+			app_state_recompute_visible_roles(st)
+		case 3:
+			st.view = .Kanban
+			app_state_recompute_visible_roles(st)
+		case 4:
+			st.settings.dark_theme = !st.settings.dark_theme
+			app_state_apply_theme_and_motion(st)
+			app_state_persist_settings(st)
+		case 5:
+			st.view = .Resumes
+		case 6:
+			st.view = .Offers
+		case 7:
+			st.settings_modal_open = true
+			st.ask_drawer_open = false
+			set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
+			app_state_refresh_saved_key_status(st)
+		case 8:
+			close_settings_modal(st)
+			st.shortcuts_modal_open = true
+		case 9:
+			st.view = .Workbench
+			st.detail_tab = .Notes
+		case 10:
+			st.view = .Workbench
+			st.detail_tab = .Offer
+		case 11:
+			st.view = .Trends
+		case 12:
+			st.view = .Trends
+			app_state_start_stale_audit(st)
+		case 13:
+			if prof, pok := active_profile(st); pok {
+				_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_CSV, prof.id, 0, "Import CSV Tracker", "~")
+			}
+		case 14:
+			if prof, pok := active_profile(st); pok {
+				def_name := fmt.tprintf("~/working-avocado-%s.csv", prof.slug if len(prof.slug) > 0 else "roles")
+				_ = sys.save_file_for_slot(st.plat, &st.file_pick, .Export_CSV, prof.id, "Export CSV Tracker", def_name)
+			}
+		case 15:
+			if len(strings.trim_space(st.settings.backup_dir)) == 0 {
+				st.settings_modal_open = true
+				st.ask_drawer_open = false
+				st.shortcuts_modal_open = false
+				set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
+				app_state_refresh_saved_key_status(st)
+				show_toast(st, "Choose a backup folder first", "Set your local backup folder in Private & Local.", .Info)
+			} else {
+				_ = app_state_backup_now(st)
+			}
+		case 16:
+			if prof, pok := active_profile(st); pok {
+				def_dir := st.settings.backup_dir if len(st.settings.backup_dir) > 0 else "~"
+				_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Restore_Backup, prof.id, 0, "Restore Encrypted Backup", def_dir)
+			}
+		case:
+			if idx >= prof_start && idx < role_start {
+				p_idx := idx - prof_start
+				if p_idx >= 0 && p_idx < len(st.profiles) {
+					app_state_select_profile(st, st.profiles[p_idx].id)
+				}
+			} else if idx >= role_start {
+				r_idx := idx - role_start
+				if r_idx >= 0 && r_idx < len(st.roles) {
+					app_state_jump_to_role(st, st.roles[r_idx].id, .Workbench, .Overview)
+				}
+			}
+		}
+	} else if res.dismissed {
+		st.palette_open = false
+	}
+
+	return node
+}
