@@ -139,7 +139,32 @@ validate_backup_folder :: proc(raw_dir: string, allocator := context.temp_alloca
 	if !validate_windows_local_path(expanded) {
 		return "", false
 	}
-	fi, lerr := os.lstat(expanded, context.temp_allocator)
+	norm := strings.trim_right(expanded, `/\`)
+	if len(norm) == 2 && norm[1] == ':' {
+		norm = strings.concatenate([]string{norm, `\`}, context.temp_allocator)
+	}
+	if !validate_windows_local_path(norm) {
+		return "", false
+	}
+
+	if len(norm) > 3 {
+		for i := 3; i <= len(norm); i += 1 {
+			if i == len(norm) || norm[i] == '\\' || norm[i] == '/' {
+				prefix := norm[:i]
+				pfi, perr := os.lstat(prefix, context.temp_allocator)
+				if perr != nil {
+					return "", false
+				}
+				ptype := pfi.type
+				os.file_info_delete(pfi, context.temp_allocator)
+				if ptype != .Directory {
+					return "", false
+				}
+			}
+		}
+	}
+
+	fi, lerr := os.lstat(norm, context.temp_allocator)
 	if lerr != nil {
 		return "", false
 	}
@@ -147,7 +172,7 @@ validate_backup_folder :: proc(raw_dir: string, allocator := context.temp_alloca
 	if fi.type != .Directory {
 		return "", false
 	}
-	return strings.clone(expanded, allocator), true
+	return strings.clone(norm, allocator), true
 }
 
 write_private_file_atomic :: proc(
@@ -240,42 +265,54 @@ read_regular_file_bounded :: proc(
 	if !validate_windows_local_path(expanded) {
 		return nil, false
 	}
-	fi, lerr := os.lstat(expanded, context.temp_allocator)
-	if lerr != nil {
+	wpath := win32.utf8_to_wstring(expanded, context.temp_allocator)
+	h := win32.CreateFileW(
+		wpath,
+		win32.GENERIC_READ,
+		win32.FILE_SHARE_READ,
+		nil,
+		win32.OPEN_EXISTING,
+		win32.FILE_FLAG_OPEN_REPARSE_POINT,
+		nil,
+	)
+	if h == win32.INVALID_HANDLE_VALUE {
 		return nil, false
 	}
-	ftype := fi.type
-	fsize := fi.size
-	os.file_info_delete(fi, context.temp_allocator)
-	if ftype != .Regular || fsize > i64(max_bytes) {
-		return nil, false
-	}
-	f, oerr := os.open(expanded, {.Read})
-	if oerr != nil {
-		return nil, false
-	}
-	defer os.close(f)
+	defer win32.CloseHandle(h)
 
-	init_cap := int(fsize) if fsize > 0 && fsize <= i64(max_bytes) else 256
+	if win32.GetFileType(h) != win32.FILE_TYPE_DISK {
+		return nil, false
+	}
+	info: win32.BY_HANDLE_FILE_INFORMATION
+	if !win32.GetFileInformationByHandle(h, &info) {
+		return nil, false
+	}
+	if (info.dwFileAttributes & (win32.FILE_ATTRIBUTE_REPARSE_POINT | win32.FILE_ATTRIBUTE_DIRECTORY)) != 0 {
+		return nil, false
+	}
+	fsize := (u64(info.nFileSizeHigh) << 32) | u64(info.nFileSizeLow)
+	if fsize > u64(max_bytes) {
+		return nil, false
+	}
+
+	init_cap := int(fsize) if fsize > 0 && fsize <= u64(max_bytes) else 256
 	buf := make([dynamic]u8, 0, init_cap, allocator)
 	chunk: [4096]u8
 	for {
-		n, rerr := os.read(f, chunk[:])
-		if rerr != nil {
-			if rerr == .EOF {
-				break
-			}
+		n: win32.DWORD = 0
+		ok := win32.ReadFile(h, raw_data(chunk[:]), win32.DWORD(len(chunk)), &n, nil)
+		if !ok {
 			delete(buf)
 			return nil, false
 		}
 		if n == 0 {
 			break
 		}
-		if len(buf) + n > max_bytes {
+		if len(buf) + int(n) > max_bytes {
 			delete(buf)
 			return nil, false
 		}
-		append(&buf, ..chunk[:n])
+		append(&buf, ..chunk[:int(n)])
 	}
 	return buf[:], true
 }

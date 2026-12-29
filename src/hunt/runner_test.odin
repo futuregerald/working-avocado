@@ -228,4 +228,29 @@ test_runner_async_prep_research_and_stale_audit :: proc(t: ^testing.T) {
 	checked, total := runner_audit_progress(&r)
 	testing.expect_value(t, checked, 2)
 	testing.expect_value(t, total, 2)
+
+	mt_offline: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt_offline)
+	defer jnet.mock_transport_destroy(&mt_offline)
+	jnet.mock_on(&mt_offline, .Head, "https://jobs.example.com/stale-1", 503, "")
+	jnet.mock_on(&mt_offline, .Head, "https://jobs.example.com/live-2", 429, "")
+	opts_off := Fetch_Options{
+		transport    = jnet.mock_transport_as_transport(&mt_offline),
+		dns_resolver = runner_test_dns,
+	}
+	testing.expect(t, runner_start_stale_audit(&r, 10, audit_roles[:], opts_off))
+	got_off := false
+	off_out: Stale_Audit_Outcome
+	for _ in 0 ..< 200 {
+		if o, ok := runner_poll_stale_audit(&r); ok {
+			off_out = o
+			got_off = true
+			break
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, got_off)
+	defer destroy_stale_audit_outcome(&off_out)
+	testing.expect_value(t, off_out.checked_count, 0)
+	testing.expect_value(t, off_out.stale_count, 0)
 }

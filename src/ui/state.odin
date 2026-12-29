@@ -174,13 +174,11 @@ App_State :: struct {
 
 @(private="package")
 set_owned_str :: proc(dst: ^string, val: string, alloc: mem.Allocator) {
+	new_val := strings.clone(val, alloc) if len(val) > 0 else ""
 	if len(dst^) > 0 {
 		delete(dst^, alloc)
-		dst^ = ""
 	}
-	if len(val) > 0 {
-		dst^ = strings.clone(val, alloc)
-	}
+	dst^ = new_val
 }
 
 @(private="file")
@@ -729,6 +727,8 @@ app_state_select_profile :: proc(st: ^App_State, profile_id: i64) {
 			set_owned_str(&st.search_query, "", st.allocator)
 			st.selected_role_id = 0
 			st.filter_popover_open = false
+			sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+			set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
 			clear_role_composer_drafts(st)
 			app_state_persist_settings(st)
 			app_state_reload_roles(st)
@@ -1376,7 +1376,7 @@ app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
 	}
 	defer ai.destroy_inference_config(&cfg, context.temp_allocator)
 
-	prompt_mode := ai.Prompt_Mode.Interview_Prep if st.detail_tab == .Prep else ai.Prompt_Mode.Ask_Avocado
+	prompt_mode := ai.Prompt_Mode.Interview_Prep if (st.view == .Workbench && st.detail_tab == .Prep) else ai.Prompt_Mode.Ask_Avocado
 	built := app_state_build_role_context(st, prompt_mode, context.temp_allocator)
 
 	append(&st.ask_messages, ai.Chat_Message{
@@ -1628,11 +1628,19 @@ effective_resume_fingerprint :: proc(st: ^App_State, allocator := context.temp_a
 		return ""
 	}
 	if st.primary_resume.mode == .File && len(st.primary_resume.file_path) > 0 {
-		fi, serr := os.stat(st.primary_resume.file_path, context.temp_allocator)
-		if serr == nil {
-			return fmt.aprintf("%s\n%s|%d|%d", st.primary_resume.body_text, st.primary_resume.file_path, fi.size, fi.modification_time._nsec, allocator = allocator)
+		fp := strings.trim_space(st.primary_resume.file_path)
+		safe_stat := len(fp) > 0 &&
+			!strings.has_prefix(fp, `\\`) &&
+			!strings.has_prefix(fp, "//") &&
+			!sys.has_control_bytes(fp) &&
+			!sys.has_dotdot_segment(fp)
+		if safe_stat {
+			fi, serr := os.stat(fp, context.temp_allocator)
+			if serr == nil {
+				return fmt.aprintf("%s\n%s|%d|%d", st.primary_resume.body_text, fp, fi.size, fi.modification_time._nsec, allocator = allocator)
+			}
 		}
-		return fmt.aprintf("%s\n%s", st.primary_resume.body_text, st.primary_resume.file_path, allocator = allocator)
+		return fmt.aprintf("%s\n%s", st.primary_resume.body_text, fp, allocator = allocator)
 	}
 	return strings.clone(st.primary_resume.body_text, allocator)
 }
@@ -1857,11 +1865,10 @@ app_state_export_csv_to_path :: proc(st: ^App_State, target_path: string) -> boo
 		show_toast(st, "Invalid CSV export path", "", .Warning)
 		return false
 	}
-	notes_by_role := make(map[i64][]model.Role_Note, len(st.roles) + 1, context.temp_allocator)
-	for r in st.roles {
-		if rnotes, nerr := store.list_notes(st.db_store, prof.id, r.id, context.temp_allocator); db.error_ok(nerr) && len(rnotes) > 0 {
-			notes_by_role[r.id] = rnotes
-		}
+	notes_by_role, nerr := store.list_notes_by_profile(st.db_store, prof.id, context.temp_allocator)
+	if !db.error_ok(nerr) {
+		show_toast(st, "Could not load notes for CSV export", "Verify System Keychain is unlocked.", .Warning)
+		return false
 	}
 	csv_str := wa_sync.export_roles_csv(st.roles[:], notes_by_role, context.allocator)
 	defer {
@@ -1990,18 +1997,20 @@ app_state_backup_now :: proc(st: ^App_State) -> bool {
 	if st == nil || st.db_store == nil {
 		return false
 	}
+	defer sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+
 	prof, pok := active_profile(st)
 	if !pok {
 		return false
 	}
-	dir_raw := strings.trim_space(st.settings.backup_dir)
-	if len(dir_raw) == 0 {
-		dir_raw = strings.trim_space(st.settings_backup_dir_draft)
-	}
-	if len(dir_raw) == 0 {
+	draft_dir := strings.trim_space(st.settings_backup_dir_draft)
+	saved_dir := strings.trim_space(st.settings.backup_dir)
+	dir_src := draft_dir if (st.settings_modal_open || len(saved_dir) == 0) else saved_dir
+	if len(dir_src) == 0 {
 		show_toast(st, "Choose a backup folder first", "Set your local backup folder in Private & Local.", .Warning)
 		return false
 	}
+	dir_raw := strings.clone(dir_src, context.temp_allocator)
 	cipher := st.db_store.cipher
 	pass := st.settings_backup_passphrase_draft
 	if (cipher == nil || !cipher.initialized) && len(pass) == 0 {
@@ -2026,7 +2035,6 @@ app_state_backup_now :: proc(st: ^App_State) -> bool {
 		pass,
 		context.allocator,
 	)
-	sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
 	defer {
 		if len(written_path) > 0 { delete(written_path, context.allocator) }
 		if len(err_msg) > 0 { delete(err_msg, context.allocator) }
@@ -2035,8 +2043,9 @@ app_state_backup_now :: proc(st: ^App_State) -> bool {
 		show_toast(st, "Encrypted backup failed", err_msg, .Warning)
 		return false
 	}
-	set_owned_str(&st.settings.backup_dir, dir_raw, st.allocator)
-	set_owned_str(&st.settings_backup_dir_draft, dir_raw, st.allocator)
+	canonical_dir := os.dir(written_path)
+	set_owned_str(&st.settings.backup_dir, canonical_dir, st.allocator)
+	set_owned_str(&st.settings_backup_dir_draft, canonical_dir, st.allocator)
 	set_owned_str(&st.settings.last_backup_at, iso_ts, st.allocator)
 	app_state_persist_settings(st)
 	show_toast(st, "Encrypted backup saved", os.base(written_path), .Success)
@@ -2047,6 +2056,11 @@ app_state_restore_backup_from_path :: proc(st: ^App_State, source_path: string) 
 	if st == nil || st.db_store == nil {
 		return false
 	}
+	wipe_pass := true
+	defer if wipe_pass {
+		sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+	}
+
 	prof, pok := active_profile(st)
 	if !pok {
 		return false
@@ -2064,14 +2078,18 @@ app_state_restore_backup_from_path :: proc(st: ^App_State, source_path: string) 
 		return false
 	}
 	if mode == .Passphrase_Argon2id && len(st.settings_backup_passphrase_draft) == 0 {
+		wipe_pass = false
 		set_owned_str(&st.pending_restore_backup_path, source_path, st.allocator)
 		st.settings_modal_open = true
+		st.ask_drawer_open = false
+		st.shortcuts_modal_open = false
+		set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
+		app_state_refresh_saved_key_status(st)
 		show_toast(st, "Passphrase required to restore backup", "Enter the backup passphrase and click Complete passphrase restore.", .Info)
 		return false
 	}
 
 	snap, oerr, omsg := wa_sync.open_backup_bundle(raw, st.db_store.cipher, st.settings_backup_passphrase_draft, context.allocator)
-	sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
 	defer {
 		model.destroy_workspace_snapshot(&snap, context.allocator)
 		if len(omsg) > 0 { delete(omsg, context.allocator) }
@@ -2163,14 +2181,9 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				if outcome.role_id == st.selected_role_id {
 					app_state_reload_selected_role_details(st)
 				}
-				q_cnt := 0
-				imp_cnt := 0
-				for it in outcome.items {
-					if it.kind == .Question { q_cnt += 1 } else { imp_cnt += 1 }
-				}
 				if inserted > 0 {
 					sub := "Offline JD & gap analysis" if outcome.used_offline_fallback else "Includes public company interview signals"
-					show_toast(st, fmt.tprintf("Generated %d study questions & %d coaching tips", q_cnt, imp_cnt), sub, .Success)
+					show_toast(st, fmt.tprintf("Added %d new interview prep %s", inserted, "item" if inserted == 1 else "items"), sub, .Success)
 				} else {
 					show_toast(st, "Interview prep is already up to date", "", .Info)
 				}
@@ -2186,7 +2199,9 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		if pok && outcome.profile_id == prof.id {
 			if db.error_ok(store.update_roles_stale_status(st.db_store, prof.id, outcome.updates)) {
 				app_state_reload_roles(st)
-				if outcome.stale_count > 0 {
+				if outcome.checked_count == 0 {
+					show_toast(st, "Could not verify links (offline or blocked)", "Try again when connected to the network.", .Warning)
+				} else if outcome.stale_count > 0 {
 					show_toast(st, fmt.tprintf("Checked %d links - %d closed/stale", outcome.checked_count, outcome.stale_count), "Review and archive safely in Insights", .Warning)
 				} else {
 					show_toast(st, fmt.tprintf("Checked %d links - all active", outcome.checked_count), "", .Success)

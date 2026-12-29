@@ -612,7 +612,7 @@ runner_worker_proc :: proc(t: ^thread.Thread) {
 		}
 		outcome := Stale_Audit_Outcome{
 			profile_id    = job.profile_id,
-			checked_count = sync.atomic_load(&r.audit_checked),
+			checked_count = len(updates),
 			stale_count   = stale_cnt,
 			updates       = updates,
 		}

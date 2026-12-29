@@ -4,21 +4,27 @@ import "core:fmt"
 import "core:mem"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import jnet "jatelo:net"
 import "../model"
 import "../sys"
 
-EXPORT_JSON_VERSION   :: "wa_export_v1"
-MAX_CSV_IMPORT_BYTES  :: 16 * 1024 * 1024
-MAX_CSV_IMPORT_ROWS   :: 10_000
-MAX_JSON_IMPORT_BYTES :: 32 * 1024 * 1024
+EXPORT_JSON_VERSION     :: "wa_export_v1"
+MAX_CSV_IMPORT_BYTES    :: 16 * 1024 * 1024
+MAX_CSV_IMPORT_ROWS     :: 10_000
+MAX_JSON_IMPORT_BYTES   :: 32 * 1024 * 1024
+MAX_JSON_IMPORT_ROLES   :: 10_000
+MAX_JSON_IMPORT_RESUMES :: 256
+MAX_JSON_IMPORT_SOURCES :: 2_000
+MAX_JSON_ITEMS_PER_ROLE :: 2_000
 
 @(private="file")
 strip_utf8_bom :: proc(s: string) -> string {
-	if len(s) >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF {
-		return s[3:]
+	out := s
+	for len(out) >= 3 && out[0] == 0xEF && out[1] == 0xBB && out[2] == 0xBF {
+		out = out[3:]
 	}
-	return s
+	return out
 }
 
 @(private="file")
@@ -36,12 +42,12 @@ sanitize_csv_cell :: proc(raw: string, allocator := context.temp_allocator) -> s
 	}
 	needs_prefix := false
 	b0 := s[0]
-	if is_formula_trigger(b0) || b0 == '\t' || b0 == '\r' || b0 == '\n' {
+	if is_formula_trigger(b0) || b0 < 0x20 {
 		needs_prefix = true
 	} else {
 		for i in 0 ..< len(s) {
 			ch := s[i]
-			if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			if ch <= 0x20 {
 				continue
 			}
 			if is_formula_trigger(ch) {
@@ -366,13 +372,38 @@ parse_pay_max_k :: proc(comp: string) -> int {
 }
 
 @(private="file")
+days_from_civil :: proc(y: int, m: int, d: int) -> int {
+	yr := y - (1 if m <= 2 else 0)
+	era := (yr if yr >= 0 else yr - 399) / 400
+	yoe := yr - era * 400
+	mp := m + (9 if m <= 2 else -3)
+	doy := (153 * mp + 2) / 5 + d - 1
+	doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+	return era * 146097 + doe - 719468
+}
+
+@(private="file")
 parse_age_days :: proc(raw: string) -> int {
 	t := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
 	if len(t) == 0 || strings.contains(t, "today") || strings.contains(t, "just") {
 		return 0
 	}
+	if strings.contains(t, "yesterday") {
+		return 1
+	}
+	if len(t) >= 10 && t[4] == '-' && t[7] == '-' {
+		y, yok := strconv.parse_int(t[0:4])
+		m, mok := strconv.parse_int(t[5:7])
+		d, dok := strconv.parse_int(t[8:10])
+		if yok && mok && dok && y >= 1970 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31 {
+			now_y, now_mon, now_d := time.date(time.now())
+			diff := days_from_civil(now_y, int(now_mon), now_d) - days_from_civil(y, m, d)
+			return clamp(diff, 0, 3650)
+		}
+	}
 	num := 0
 	found := false
+	unit_start := len(t)
 	for i in 0 ..< len(t) {
 		if t[i] >= '0' && t[i] <= '9' {
 			num = num * 10 + int(t[i] - '0')
@@ -381,16 +412,24 @@ parse_age_days :: proc(raw: string) -> int {
 				num = 3650
 			}
 		} else if found {
-			if t[i] == 'w' {
-				return num * 7
-			}
-			if t[i] == 'm' {
-				return num * 30
-			}
+			unit_start = i
 			break
 		}
 	}
-	return num if found else 0
+	if !found {
+		return 0
+	}
+	unit := strings.trim_space(t[unit_start:])
+	if strings.has_prefix(unit, "mo") || strings.has_prefix(unit, "month") {
+		return min(num * 30, 3650)
+	}
+	if strings.has_prefix(unit, "w") {
+		return min(num * 7, 3650)
+	}
+	if strings.has_prefix(unit, "m") || strings.has_prefix(unit, "h") || strings.has_prefix(unit, "s") {
+		return 0
+	}
+	return num
 }
 
 @(private="file")
@@ -533,10 +572,45 @@ is_safe_import_file_path :: proc(path: string) -> bool {
 	if len(path) == 0 {
 		return true
 	}
-	if sys.has_control_bytes(path) || sys.has_dotdot_segment(path) {
+	t := strings.trim_space(path)
+	if len(t) == 0 || len(t) > 4096 || sys.has_control_bytes(t) || sys.has_dotdot_segment(t) {
 		return false
 	}
-	return true
+	if strings.has_prefix(t, `\\`) || strings.has_prefix(t, "//") || t[0] == '-' {
+		return false
+	}
+	for i in 0 ..< len(t) {
+		if t[i] == '"' || t[i] == ',' {
+			return false
+		}
+	}
+	if strings.has_prefix(t, "~/") || strings.has_prefix(t, `~\`) {
+		return true
+	}
+	if t[0] == '/' {
+		return true
+	}
+	return sys.validate_windows_local_path(t)
+}
+
+@(private="file")
+is_safe_import_job_source :: proc(kind: model.Job_Source_Kind, raw: string) -> bool {
+	t := strings.trim_space(raw)
+	if len(t) == 0 || len(t) > 1024 || sys.has_control_bytes(t) {
+		return false
+	}
+	switch kind {
+	case .Careers_URL, .RSS_Blog:
+		return sys.validate_external_url(t)
+	case .Ashby, .Greenhouse, .Lever:
+		if len(t) > 120 || sys.has_dotdot_segment(t) || strings.index_byte(t, '/') >= 0 || strings.index_byte(t, '\\') >= 0 {
+			return false
+		}
+		return true
+	case .HN_Algolia:
+		return len(t) <= 256
+	}
+	return false
 }
 
 encode_workspace_json :: proc(
@@ -801,6 +875,9 @@ parse_role_entry_json :: proc(sc: ^jnet.JSON_Scanner, alloc: mem.Allocator) -> (
 			if !jnet.json_expect_byte(sc, '[') { return {}, strings.clone("Invalid notes array", alloc), false }
 			fa := true
 			for jnet.json_array_next(sc, &fa) {
+				if len(notes) >= MAX_JSON_ITEMS_PER_ROLE {
+					return {}, strings.clone("Role notes exceed maximum allowed count", alloc), false
+				}
 				if !jnet.json_expect_byte(sc, '{') { return {}, strings.clone("Invalid note object", alloc), false }
 				nt: model.Role_Note
 				fn := true
@@ -845,6 +922,9 @@ parse_role_entry_json :: proc(sc: ^jnet.JSON_Scanner, alloc: mem.Allocator) -> (
 			if !jnet.json_expect_byte(sc, '[') { return {}, strings.clone("Invalid vault_items array", alloc), false }
 			fv := true
 			for jnet.json_array_next(sc, &fv) {
+				if len(vault) >= MAX_JSON_ITEMS_PER_ROLE {
+					return {}, strings.clone("Role vault items exceed maximum allowed count", alloc), false
+				}
 				if !jnet.json_expect_byte(sc, '{') { return {}, strings.clone("Invalid vault item object", alloc), false }
 				vt: model.Offer_Vault_Item
 				fvo := true
@@ -873,6 +953,9 @@ parse_role_entry_json :: proc(sc: ^jnet.JSON_Scanner, alloc: mem.Allocator) -> (
 			if !jnet.json_expect_byte(sc, '[') { return {}, strings.clone("Invalid prep_items array", alloc), false }
 			fp := true
 			for jnet.json_array_next(sc, &fp) {
+				if len(preps) >= MAX_JSON_ITEMS_PER_ROLE {
+					return {}, strings.clone("Role prep items exceed maximum allowed count", alloc), false
+				}
 				if !jnet.json_expect_byte(sc, '{') { return {}, strings.clone("Invalid prep item object", alloc), false }
 				pr: model.Prep_Item
 				fpo := true
@@ -981,6 +1064,9 @@ decode_workspace_json :: proc(
 			if !jnet.json_expect_byte(&sc, '[') { return {}, strings.clone("Invalid resumes array", allocator), false }
 			fr := true
 			for jnet.json_array_next(&sc, &fr) {
+				if len(resumes) >= MAX_JSON_IMPORT_RESUMES {
+					return {}, strings.clone("JSON export exceeds maximum resume count", allocator), false
+				}
 				if !jnet.json_expect_byte(&sc, '{') { return {}, strings.clone("Invalid resume object", allocator), false }
 				rec: model.Resume_Record
 				fro := true
@@ -1005,6 +1091,9 @@ decode_workspace_json :: proc(
 			if !jnet.json_expect_byte(&sc, '[') { return {}, strings.clone("Invalid job_sources array", allocator), false }
 			fs := true
 			for jnet.json_array_next(&sc, &fs) {
+				if len(sources) >= MAX_JSON_IMPORT_SOURCES {
+					return {}, strings.clone("JSON export exceeds maximum job sources count", allocator), false
+				}
 				if !jnet.json_expect_byte(&sc, '{') { return {}, strings.clone("Invalid job_source object", allocator), false }
 				js: model.Job_Source
 				fso := true
@@ -1017,6 +1106,10 @@ decode_workspace_json :: proc(
 					case "auto_discovered": if b, bok := jnet.json_read_bool(&sc); bok { js.auto_discovered = b } else { model.destroy_job_source(&js, allocator); return {}, strings.clone("Invalid source auto_discovered", allocator), false }
 					case:                   if !jnet.json_skip_value(&sc) { model.destroy_job_source(&js, allocator); return {}, strings.clone("Malformed source field", allocator), false }
 					}
+				}
+				if !is_safe_import_job_source(js.kind, js.slug_or_url) {
+					model.destroy_job_source(&js, allocator)
+					return {}, strings.clone("Invalid job source slug or URL in JSON export", allocator), false
 				}
 				append(&sources, js)
 			}
@@ -1043,6 +1136,9 @@ decode_workspace_json :: proc(
 			if !jnet.json_expect_byte(&sc, '[') { return {}, strings.clone("Invalid roles array", allocator), false }
 			frl := true
 			for jnet.json_array_next(&sc, &frl) {
+				if len(roles) >= MAX_JSON_IMPORT_ROLES {
+					return {}, strings.clone("JSON export exceeds maximum role count", allocator), false
+				}
 				entry, rerr, rok := parse_role_entry_json(&sc, allocator)
 				if !rok {
 					return {}, rerr, false

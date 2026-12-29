@@ -359,7 +359,7 @@ read_regular_file_bounded :: proc(
 	}
 
 	c_path := strings.clone_to_cstring(expanded, context.temp_allocator)
-	fd := posix.open(c_path, {.NOFOLLOW, .CLOEXEC})
+	fd := posix.open(c_path, {.NOFOLLOW, .CLOEXEC, .NONBLOCK})
 	if fd < 0 {
 		return nil, false
 	}

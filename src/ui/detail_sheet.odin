@@ -1377,35 +1377,48 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 		append(&imp_nodes, ui.text("No skill-gap coaching notes recorded yet.", st = ui.Style{font_size = 13.0, color = p.fg_mute}))
 	}
 
-	action_bar := ui.row(
-		cav.button(cav.Button_Props{
-			key      = "prep-research-btn",
-			label    = "Researching..." if is_researching else "Research & Generate Prep",
-			icon     = .Sparkles,
-			variant  = .Primary,
-			size     = .Compact,
-			disabled = is_researching,
-			on_click = ui.call(on_research_prep_click, st),
-		}),
-		cav.button(cav.Button_Props{
-			key      = "prep-ask-btn",
-			label    = "Practice with Ask Avocado",
-			icon     = .Book_Open,
-			variant  = .Secondary,
-			size     = .Compact,
-			on_click = ui.call(on_practice_with_ask_click, st),
-		}),
-		ui.flex_spacer(),
-		cav.button(cav.Button_Props{
-			key      = "prep-custom-toggle-btn",
-			label    = "Cancel" if st.custom_prep_form_open else "Add custom question",
-			icon     = .Close if st.custom_prep_form_open else .Plus,
-			variant  = .Secondary,
-			size     = .Compact,
-			on_click = ui.call(on_toggle_custom_prep_form, st),
-		}),
-		st = ui.Style{gap = f32(8), align_items = .Center},
-	)
+	btn_research := cav.button(cav.Button_Props{
+		key      = "prep-research-btn",
+		label    = "Researching..." if is_researching else "Research & Generate Prep",
+		icon     = .Sparkles,
+		variant  = .Primary,
+		size     = .Compact,
+		disabled = is_researching,
+		on_click = ui.call(on_research_prep_click, st),
+	})
+	btn_ask := cav.button(cav.Button_Props{
+		key      = "prep-ask-btn",
+		label    = "Practice with Ask Avocado",
+		icon     = .Book_Open,
+		variant  = .Secondary,
+		size     = .Compact,
+		on_click = ui.call(on_practice_with_ask_click, st),
+	})
+	btn_custom := cav.button(cav.Button_Props{
+		key      = "prep-custom-toggle-btn",
+		label    = "Cancel" if st.custom_prep_form_open else "Add custom question",
+		icon     = .Close if st.custom_prep_form_open else .Plus,
+		variant  = .Secondary,
+		size     = .Compact,
+		on_click = ui.call(on_toggle_custom_prep_form, st),
+	})
+
+	action_bar: ui.Node
+	if inner_w < 600 {
+		action_bar = ui.col(
+			ui.row(btn_research, btn_ask, st = ui.Style{gap = f32(8), align_items = .Center}),
+			ui.row(btn_custom, st = ui.Style{gap = f32(8), align_items = .Center}),
+			st = ui.Style{gap = f32(8), align_items = .Stretch},
+		)
+	} else {
+		action_bar = ui.row(
+			btn_research,
+			btn_ask,
+			ui.flex_spacer(),
+			btn_custom,
+			st = ui.Style{gap = f32(8), align_items = .Center},
+		)
+	}
 
 	sections := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
 	append(&sections, action_bar)

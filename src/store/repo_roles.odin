@@ -23,7 +23,7 @@ Profile_Row :: struct {
 	updated_at:   string,
 }
 
-@(private="file")
+@(private="package")
 Role_Row :: struct {
 	id:                       i64,
 	profile_id:               i64,
@@ -62,7 +62,7 @@ Role_Row :: struct {
 	updated_at:               string,
 }
 
-@(private="file")
+@(private="package")
 role_from_row :: proc(r: ^Role_Row, allocator: mem.Allocator) -> model.Role {
 	st, _ := model.stage_from_label(r.stage)
 	wm := model.work_mode_from_label(r.work_mode)
@@ -111,7 +111,7 @@ role_from_row :: proc(r: ^Role_Row, allocator: mem.Allocator) -> model.Role {
 	}
 }
 
-@(private="file")
+@(private="package")
 ROLE_SELECT_COLS :: `
 	r.id, r.profile_id, r.slug, r.company, r.title, r.comp_display, r.pay_max_k,
 	r.location, r.work_mode, r.fit_score, r.fit_tier, r.age_label, r.age_days,

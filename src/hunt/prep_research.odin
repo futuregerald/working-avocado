@@ -35,51 +35,39 @@ destroy_prep_research_outcome :: proc(o: ^Prep_Research_Outcome, alloc := contex
 
 @(private="package")
 Skill_Catalog_Entry :: struct {
-	label:         string,
-	patterns:      [6]string,
-	pattern_count: int,
-	tip:           string,
+	label: string,
+	tip:   string,
 }
 
 @(private="file")
 SKILL_CATALOG := [?]Skill_Catalog_Entry{
-	{label = "Go", patterns = {"golang", " go ", "go,", "go.", "(go", "go/"}, pattern_count = 6, tip = "Highlight concrete Go service throughput, concurrency patterns, or production debugging stories."},
-	{label = "Rust", patterns = {"rust", "", "", "", "", ""}, pattern_count = 1, tip = "Be candid about depth in Rust and bridge via systems-level memory, latency, or runtime trade-offs you have owned."},
-	{label = "TypeScript", patterns = {"typescript", "", "", "", "", ""}, pattern_count = 1, tip = "Bring one example of scaling TypeScript architecture, type safety, or developer ergonomics across squads."},
-	{label = "Python", patterns = {"python", "", "", "", "", ""}, pattern_count = 1, tip = "Reference production Python services, automation, or tooling you have shipped or guided."},
-	{label = "React", patterns = {"react", "", "", "", "", ""}, pattern_count = 1, tip = "Note how you partnered with frontend squads on state architecture, performance budgets, and UI quality."},
-	{label = "GraphQL", patterns = {"graphql", "", "", "", "", ""}, pattern_count = 1, tip = "Prepare a brief narrative on schema governance, query performance, or platform adoption."},
-	{label = "Kubernetes", patterns = {"kubernetes", "k8s", "", "", "", ""}, pattern_count = 2, tip = "Walk through cluster reliability, rollout safety, or multi-tenant isolation decisions you led."},
-	{label = "PostgreSQL", patterns = {"postgres", "postgresql", "", "", "", ""}, pattern_count = 2, tip = "Highlight schema migrations, query plan tuning, or partitioning strategies without downtime."},
-	{label = "Terraform", patterns = {"terraform", "", "", "", "", ""}, pattern_count = 1, tip = "Prepare an example of infrastructure-as-code review standards, drift control, or multi-region provisioning."},
-	{label = "Kafka", patterns = {"kafka", "", "", "", "", ""}, pattern_count = 1, tip = "Frame your event-streaming or async queue reliability experience (backpressure, replay, ordering) to bridge any Kafka gap."},
-	{label = "Observability", patterns = {"observability", "opentelemetry", "datadog", "telemetry", "", ""}, pattern_count = 4, tip = "Anchor on SLOs, tracing blind spots you closed, and measurable drops in mean time to recovery."},
-	{label = "Distributed Systems", patterns = {"distributed systems", "multi-region", "failover", "partitioning", "", ""}, pattern_count = 4, tip = "Bring a clear architecture story covering failover drills, durability guarantees, and capacity economics."},
-	{label = "Cloud Security", patterns = {"soc2", "compliance", "cloud security", "security", "", ""}, pattern_count = 4, tip = "Outline how you embedded security reviews, least-privilege controls, or compliance readiness without stalling delivery."},
-	{label = "AI Workflows", patterns = {"ai enablement", "llm", "machine learning", "ai-assisted", "", ""}, pattern_count = 4, tip = "Explain how you evaluate signal-to-noise, guardrails, and human ownership when introducing AI workflows."},
-	{label = "Analytical SQL", patterns = {"columnar", "analytical query", "sql tuning", "data warehouse", "", ""}, pattern_count = 4, tip = "Bridge relational optimization experience to analytical query bottlenecks, cost predictability, and data modeling."},
-	{label = "Board & Executive Comms", patterns = {"board review", "board update", "board packet", "executive", "", ""}, pattern_count = 4, tip = "Draft two crisp examples of translating technical or operational trade-offs into concise executive updates."},
-	{label = "Offsites & Retreats", patterns = {"offsite", "retreat", "event", "", "", ""}, pattern_count = 3, tip = "Quantify largest attendee headcount, budget discipline, and contingency planning in your opening stories."},
-	{label = "Travel Logistics", patterns = {"international travel", "travel itinerary", "travel logistics", "", "", ""}, pattern_count = 3, tip = "Walk through how you handle multi-timezone itinerary shifts and backup holds calmly under time pressure."},
-	{label = "Executive Calendar Triage", patterns = {"calendar", "multi-timezone", "scheduling", "", "", ""}, pattern_count = 3, tip = "Share your concrete prioritization rubric when urgent requests collide with deep-work blocks."},
-	{label = "Vendor & Budget Ops", patterns = {"vendor", "budget", "", "", "", ""}, pattern_count = 2, tip = "Highlight contract negotiation wins, renewal tracking, and transparent spend reporting."},
-	{label = "Developer Platform & CI/CD", patterns = {"ci/cd", "build cache", "developer platform", "internal developer", "", ""}, pattern_count = 4, tip = "Quantify build-time reductions, flaky-test elimination, and adoption metrics across product squads."},
-	{label = "Incident & On-Call Health", patterns = {"incident", "on-call", "error budget", "error-budget", "postmortem", ""}, pattern_count = 5, tip = "Detail explicit error-budget policies, blameless postmortems, and toil-reduction cadence."},
+	{label = "Go", tip = "Highlight concrete Go service throughput, concurrency patterns, or production debugging stories."},
+	{label = "Rust", tip = "Be candid about depth in Rust and bridge via systems-level memory, latency, or runtime trade-offs you have owned."},
+	{label = "TypeScript", tip = "Bring one example of scaling TypeScript architecture, type safety, or developer ergonomics across squads."},
+	{label = "Python", tip = "Reference production Python services, automation, or tooling you have shipped or guided."},
+	{label = "React", tip = "Note how you partnered with frontend squads on state architecture, performance budgets, and UI quality."},
+	{label = "GraphQL", tip = "Prepare a brief narrative on schema governance, query performance, or platform adoption."},
+	{label = "Kubernetes", tip = "Walk through cluster reliability, rollout safety, or multi-tenant isolation decisions you led."},
+	{label = "PostgreSQL", tip = "Highlight schema migrations, query plan tuning, or partitioning strategies without downtime."},
+	{label = "Terraform", tip = "Prepare an example of infrastructure-as-code review standards, drift control, or multi-region provisioning."},
+	{label = "Kafka", tip = "Frame your event-streaming or async queue reliability experience (backpressure, replay, ordering) to bridge any Kafka gap."},
+	{label = "Observability", tip = "Anchor on SLOs, tracing blind spots you closed, and measurable drops in mean time to recovery."},
+	{label = "Distributed Systems", tip = "Bring a clear architecture story covering failover drills, durability guarantees, and capacity economics."},
+	{label = "Cloud Security", tip = "Outline how you embedded security reviews, least-privilege controls, or compliance readiness without stalling delivery."},
+	{label = "AI Workflows", tip = "Explain how you evaluate signal-to-noise, guardrails, and human ownership when introducing AI workflows."},
+	{label = "Analytical SQL", tip = "Bridge relational optimization experience to analytical query bottlenecks, cost predictability, and data modeling."},
+	{label = "Board & Executive Comms", tip = "Draft two crisp examples of translating technical or operational trade-offs into concise executive updates."},
+	{label = "Offsites & Retreats", tip = "Quantify largest attendee headcount, budget discipline, and contingency planning in your opening stories."},
+	{label = "Travel Logistics", tip = "Walk through how you handle multi-timezone itinerary shifts and backup holds calmly under time pressure."},
+	{label = "Executive Calendar Triage", tip = "Share your concrete prioritization rubric when urgent requests collide with deep-work blocks."},
+	{label = "Vendor & Budget Ops", tip = "Highlight contract negotiation wins, renewal tracking, and transparent spend reporting."},
+	{label = "Developer Platform & CI/CD", tip = "Quantify build-time reductions, flaky-test elimination, and adoption metrics across product squads."},
+	{label = "Incident & On-Call Health", tip = "Detail explicit error-budget policies, blameless postmortems, and toil-reduction cadence."},
 }
 
 @(private="package")
 skill_catalog :: proc() -> []Skill_Catalog_Entry {
 	return SKILL_CATALOG[:]
-}
-
-@(private="package")
-text_matches_skill :: proc(haystack_padded_lower: string, entry: Skill_Catalog_Entry) -> bool {
-	for i in 0 ..< entry.pattern_count {
-		if strings.contains(haystack_padded_lower, entry.patterns[i]) {
-			return true
-		}
-	}
-	return false
 }
 
 @(private="file")
@@ -255,10 +243,7 @@ analyze_skill_gaps :: proc(
 	notes: []model.Role_Note,
 	allocator := context.allocator,
 ) -> []model.Prep_Item {
-	ev_sb: strings.Builder
-	strings.builder_init_len_cap(&ev_sb, 0, len(resume_text) + 256, context.temp_allocator)
-	strings.write_byte(&ev_sb, ' ')
-	strings.write_string(&ev_sb, strings.to_lower(resume_text, context.temp_allocator))
+	ev_mask := skill_mask_for_text(resume_text)
 	for n in notes {
 		if !n.ai_learn {
 			continue
@@ -266,26 +251,14 @@ analyze_skill_gaps :: proc(
 		if len(strings.trim_space(n.body)) == 0 {
 			continue
 		}
-		strings.write_byte(&ev_sb, ' ')
-		strings.write_string(&ev_sb, strings.to_lower(n.body, context.temp_allocator))
+		ev_mask |= skill_mask_for_text(n.body)
 	}
-	strings.write_byte(&ev_sb, ' ')
-	evidence_lower := strings.to_string(ev_sb)
 
-	jd_sb: strings.Builder
-	strings.builder_init_len_cap(&jd_sb, 0, 512, context.temp_allocator)
-	strings.write_byte(&jd_sb, ' ')
-	strings.write_string(&jd_sb, strings.to_lower(role.title, context.temp_allocator))
-	strings.write_byte(&jd_sb, ' ')
-	strings.write_string(&jd_sb, strings.to_lower(role.full_jd_requirements, context.temp_allocator))
-	strings.write_byte(&jd_sb, ' ')
-	strings.write_string(&jd_sb, strings.to_lower(role.full_jd_responsibilities, context.temp_allocator))
-	strings.write_byte(&jd_sb, ' ')
-	strings.write_string(&jd_sb, strings.to_lower(role.full_jd_mandate, context.temp_allocator))
-	strings.write_byte(&jd_sb, ' ')
-	strings.write_string(&jd_sb, strings.to_lower(role.stretch_note, context.temp_allocator))
-	strings.write_byte(&jd_sb, ' ')
-	jd_lower := strings.to_string(jd_sb)
+	jd_mask := skill_mask_for_text(role.title) |
+		skill_mask_for_text(role.full_jd_requirements) |
+		skill_mask_for_text(role.full_jd_responsibilities) |
+		skill_mask_for_text(role.full_jd_mandate) |
+		skill_mask_for_text(role.stretch_note)
 
 	out := make([dynamic]model.Prep_Item, 0, 5, allocator)
 	sort_idx := 100
@@ -304,14 +277,15 @@ analyze_skill_gaps :: proc(
 	}
 
 	catalog := skill_catalog()
-	for entry in catalog {
+	for entry, s_idx in catalog {
 		if len(out) >= 5 {
 			break
 		}
-		if !text_matches_skill(jd_lower, entry) {
+		bit := u32(1) << u32(s_idx)
+		if (jd_mask & bit) == 0 {
 			continue
 		}
-		if text_matches_skill(evidence_lower, entry) {
+		if (ev_mask & bit) != 0 {
 			continue
 		}
 		append(&out, model.Prep_Item{
@@ -374,6 +348,7 @@ generate_study_prep :: proc(
 	items := make([dynamic]model.Prep_Item, 0, 10, allocator)
 	q_ord := 0
 
+	hn_idx := 0
 	for i in 0 ..< len(snips) {
 		if q_ord >= 3 {
 			break
@@ -383,7 +358,15 @@ generate_study_prep :: proc(
 		prompt := ""
 		hint := ""
 		if src_lbl == "HN Discussion" {
-			prompt = fmt.aprintf("How would you handle the core engineering and culture themes candidates note about %s?", company, allocator = allocator)
+			switch hn_idx {
+			case 0:
+				prompt = fmt.aprintf("How would you approach the core priorities and team culture themes candidates highlight about %s?", company, allocator = allocator)
+			case 1:
+				prompt = fmt.aprintf("What past experience best prepares you for %s's operating expectations in a %s role?", company, title, allocator = allocator)
+			case:
+				prompt = fmt.aprintf("How would you navigate recurring trade-offs and stakeholder dynamics noted around %s?", company, allocator = allocator)
+			}
+			hn_idx += 1
 			hint = fmt.aprintf("Public discussion signal: \"%s\" - ground your answer in concrete decisions and measurable outcomes.", excerpt, allocator = allocator)
 		} else {
 			prompt = fmt.aprintf("Walk through how your past work maps directly to %s's stated priorities for %s.", company, title, allocator = allocator)
@@ -401,15 +384,15 @@ generate_study_prep :: proc(
 		q_ord += 1
 	}
 
-	jd_lower := strings.to_lower(
-		fmt.tprintf(" %s %s %s %s ", role.title, role.full_jd_mandate, role.full_jd_responsibilities, role.full_jd_requirements),
-		context.temp_allocator,
-	)
+	jd_mask := skill_mask_for_text(role.title) |
+		skill_mask_for_text(role.full_jd_mandate) |
+		skill_mask_for_text(role.full_jd_responsibilities) |
+		skill_mask_for_text(role.full_jd_requirements)
 
 	catalog := skill_catalog()
 	matched_skills := make([dynamic]Skill_Catalog_Entry, 0, 4, context.temp_allocator)
-	for entry in catalog {
-		if text_matches_skill(jd_lower, entry) {
+	for entry, s_idx in catalog {
+		if (jd_mask & (u32(1) << u32(s_idx))) != 0 {
 			append(&matched_skills, entry)
 			if len(matched_skills) >= 3 {
 				break

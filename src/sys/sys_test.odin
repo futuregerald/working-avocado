@@ -183,6 +183,9 @@ test_backup_folder_validation_and_atomic_private_write :: proc(t: ^testing.T) {
 	resolved, ok := validate_backup_folder(base)
 	testing.expect(t, ok && len(resolved) > 0)
 
+	expanded_tilde := expand_home_path("~", context.temp_allocator)
+	testing.expect(t, len(expanded_tilde) > 0 && expanded_tilde != "~")
+
 	_, ok_empty := validate_backup_folder("")
 	testing.expect(t, !ok_empty)
 	_, ok_rel := validate_backup_folder("relative/backups")

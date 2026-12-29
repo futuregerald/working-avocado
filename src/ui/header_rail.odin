@@ -10,6 +10,7 @@ import "../model"
 @(private="file")
 on_open_palette :: proc(user: rawptr) {
 	st := cast(^App_State)user
+	close_settings_modal(st)
 	st.palette_open = true
 	st.palette_query = {}
 }

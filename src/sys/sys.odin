@@ -308,12 +308,15 @@ expand_home_path :: proc(path: string, allocator := context.temp_allocator) -> s
 	if len(t) == 0 {
 		return ""
 	}
-	if strings.has_prefix(t, "~/") || strings.has_prefix(t, `~\`) {
+	if t == "~" || strings.has_prefix(t, "~/") || strings.has_prefix(t, `~\`) {
 		home := os.get_env("HOME", context.temp_allocator)
 		if len(home) == 0 {
 			home = os.get_env("USERPROFILE", context.temp_allocator)
 		}
 		if len(home) > 0 {
+			if t == "~" {
+				return strings.clone(home, allocator)
+			}
 			joined, err := os.join_path([]string{home, t[2:]}, allocator)
 			if err == nil {
 				return joined

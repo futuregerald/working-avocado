@@ -26,6 +26,9 @@ test_csv_formula_injection_neutralization :: proc(t: ^testing.T) {
 		"\n=1+1",
 		"  =1+1",
 		"\xEF\xBB\xBF=1+1",
+		"\xEF\xBB\xBF\xEF\xBB\xBF=1+1",
+		"\x0B=1+1",
+		"\x0C=1+1",
 	}
 	for p in payloads {
 		san := sanitize_csv_cell(p, context.temp_allocator)
@@ -129,6 +132,26 @@ test_csv_future_job_search_row4_sheet_layout_and_url_guard :: proc(t: ^testing.T
 
 	testing.expect_value(t, entries[2].role.apply_url, "")
 	testing.expect_value(t, entries[3].role.apply_url, "")
+
+	age_csv := `Company,Title,Date Added
+A Co,Role A,yesterday
+B Co,Role B,30m ago
+C Co,Role C,5h ago
+D Co,Role D,2mo ago
+E Co,Role E,2w ago
+F Co,Role F,2026-12-27
+`
+	age_entries, _, age_err, age_ok := parse_csv_roles(age_csv, context.allocator)
+	defer free_csv_imports(age_entries)
+	defer if len(age_err) > 0 { delete(age_err) }
+	testing.expectf(t, age_ok, "age_csv parse failed: %s", age_err)
+	testing.expect_value(t, len(age_entries), 6)
+	testing.expect_value(t, age_entries[0].role.age_days, 1)
+	testing.expect_value(t, age_entries[1].role.age_days, 0)
+	testing.expect_value(t, age_entries[2].role.age_days, 0)
+	testing.expect_value(t, age_entries[3].role.age_days, 60)
+	testing.expect_value(t, age_entries[4].role.age_days, 14)
+	testing.expect(t, age_entries[5].role.age_days < 365)
 }
 
 @(test)
@@ -215,6 +238,29 @@ test_workspace_json_roundtrip_and_security_rejections :: proc(t: ^testing.T) {
 	defer model.destroy_workspace_snapshot(&bad_trav)
 	defer if len(btr_err) > 0 { delete(btr_err) }
 	testing.expect(t, !btr_ok)
+
+	bad_unc, bunc_err, bunc_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":3,"resumes":[{"label":"UNC","mode":"file","file_path":"\\\\attacker\\share\\cv.pdf","body_text":"","is_primary":true}]}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_unc)
+	defer if len(bunc_err) > 0 { delete(bunc_err) }
+	testing.expect(t, !bunc_ok)
+
+	bad_src, bsrc_err, bsrc_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":3,"job_sources":[{"kind":"careers_url","slug_or_url":"javascript:alert(1)","label":"Bad","enabled":true,"auto_discovered":false}]}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_src)
+	defer if len(bsrc_err) > 0 { delete(bsrc_err) }
+	testing.expect(t, !bsrc_ok)
+
+	sb_many: strings.Builder
+	strings.builder_init_len_cap(&sb_many, 0, 2048, context.temp_allocator)
+	strings.write_string(&sb_many, `{"format":"wa_export_v1","schema_version":3,"resumes":[`)
+	for i in 0 ..< MAX_JSON_IMPORT_RESUMES + 1 {
+		if i > 0 { strings.write_byte(&sb_many, ',') }
+		strings.write_string(&sb_many, `{"label":"R","mode":"paste","file_path":"","body_text":"","is_primary":false}`)
+	}
+	strings.write_string(&sb_many, `]}`)
+	bad_cap, bcap_err, bcap_ok := decode_workspace_json(strings.to_string(sb_many), context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_cap)
+	defer if len(bcap_err) > 0 { delete(bcap_err) }
+	testing.expect(t, !bcap_ok)
 
 	bad_json, bjs_err, bjs_ok := decode_workspace_json(`{"format":"wa_export_v1", truncated`, context.allocator)
 	defer model.destroy_workspace_snapshot(&bad_json)

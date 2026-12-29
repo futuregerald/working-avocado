@@ -84,7 +84,7 @@ destroy_stale_audit_outcome :: proc(o: ^Stale_Audit_Outcome, alloc := context.al
 	o^ = {}
 }
 
-@(private="file")
+@(private="package")
 skill_mask_for_text :: proc(s: string) -> u32 {
 	if len(s) == 0 {
 		return 0
@@ -97,7 +97,7 @@ skill_mask_for_text :: proc(s: string) -> u32 {
 	tok_buf: [32]u8
 	for i < n {
 		c := s[i]
-		is_word := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '/'
+		is_word := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'
 		if !is_word {
 			i += 1
 			continue
@@ -105,7 +105,7 @@ skill_mask_for_text :: proc(s: string) -> u32 {
 		tok_len := 0
 		for i < n {
 			ch := s[i]
-			w := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '/'
+			w := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-'
 			if !w {
 				break
 			}
@@ -156,11 +156,12 @@ skill_mask_for_text :: proc(s: string) -> u32 {
 		case "itinerary", "itineraries", "logistics":
 			if prev == "travel" { mask |= (1 << 17) }
 		case "calendar", "calendars", "multi-timezone", "scheduling":    mask |= (1 << 18)
-		case "vendor", "vendors", "budgets":                         mask |= (1 << 19)
+		case "vendor", "vendors", "budgets":                             mask |= (1 << 19)
 		case "budget":
 			mask |= (1 << 19)
 			if prev == "error" { mask |= (1 << 21) }
-		case "ci/cd":                                                    mask |= (1 << 20)
+		case "cd":
+			if prev == "ci" { mask |= (1 << 20) }
 		case "cache", "caches":
 			if prev == "build" { mask |= (1 << 20) }
 		case "platform":
@@ -262,16 +263,17 @@ compute_market_trends :: proc(
 		}
 	}
 
-	res_padded := fmt.tprintf(" %s ", strings.to_lower(resume_text, context.temp_allocator))
+	res_mask := skill_mask_for_text(resume_text)
 	skills_dyn := make([dynamic]Skill_Demand_Stat, 0, len(catalog), context.temp_allocator)
 	for entry, s_idx in catalog {
 		if skill_counts[s_idx] == 0 {
 			continue
 		}
+		covered := s_idx < 32 && (res_mask & (u32(1) << u32(s_idx))) != 0
 		append(&skills_dyn, Skill_Demand_Stat{
 			skill             = entry.label,
 			count             = skill_counts[s_idx],
-			covered_in_resume = text_matches_skill(res_padded, entry),
+			covered_in_resume = covered,
 		})
 	}
 	slice.sort_by(skills_dyn[:], proc(a, b: Skill_Demand_Stat) -> bool {

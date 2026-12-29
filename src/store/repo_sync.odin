@@ -1,6 +1,7 @@
 package wa_store
 
 import "core:fmt"
+import "core:mem"
 import "core:strings"
 import "jatelo:db"
 import "../model"
@@ -20,6 +21,127 @@ Export_Profile_Row :: struct {
 	updated_at:   string,
 }
 
+@(private="file")
+Export_Resume_Row :: struct {
+	id:          i64,
+	profile_id:  i64,
+	label:       string,
+	mode:        string,
+	file_path:   string,
+	body_text:   string,
+	is_primary:  bool,
+	enc_version: int,
+	updated_at:  string,
+}
+
+@(private="file")
+Export_Source_Row :: struct {
+	id:              i64,
+	profile_id:      i64,
+	kind:            string,
+	slug_or_url:     string,
+	label:           string,
+	enabled:         bool,
+	auto_discovered: bool,
+	last_checked_at: string,
+	last_error:      string,
+	created_at:      string,
+}
+
+@(private="file")
+Export_Taste_Row :: struct {
+	profile_id:           i64,
+	target_titles:        string,
+	target_keywords:      string,
+	avoid_keywords:       string,
+	preferred_industries: string,
+	avoided_industries:   string,
+	preferred_work_mode:  string,
+	min_comp_k:           int,
+	learned_boosts:       string,
+	learned_penalties:    string,
+	resume_hash:          string,
+	enc_version:          int,
+	updated_at:           string,
+}
+
+@(private="file")
+Export_Note_Row :: struct {
+	id:          i64,
+	profile_id:  i64,
+	role_id:     i64,
+	body:        string,
+	ai_learn:    bool,
+	enc_version: int,
+	created_at:  string,
+	updated_at:  string,
+}
+
+@(private="file")
+Export_Letter_Row :: struct {
+	id:          i64,
+	profile_id:  i64,
+	role_id:     i64,
+	body:        string,
+	saved:       bool,
+	enc_version: int,
+	updated_at:  string,
+}
+
+@(private="file")
+Export_Offer_Row :: struct {
+	id:           i64,
+	profile_id:   i64,
+	role_id:      i64,
+	base_salary:  i64,
+	annual_bonus: i64,
+	equity:       string,
+	sign_on:      i64,
+	deadline:     string,
+	benefits:     string,
+	notes:        string,
+	enc_version:  int,
+	updated_at:   string,
+}
+
+@(private="file")
+Export_Vault_Row :: struct {
+	id:          i64,
+	profile_id:  i64,
+	role_id:     i64,
+	kind:        string,
+	title:       string,
+	category:    string,
+	meta:        string,
+	file_path:   string,
+	content:     string,
+	ai_learn:    bool,
+	enc_version: int,
+	created_at:  string,
+}
+
+@(private="file")
+Export_Prep_Row :: struct {
+	id:         i64,
+	profile_id: i64,
+	role_id:    i64,
+	kind:       string,
+	prompt:     string,
+	hint:       string,
+	user_notes: string,
+	source:     string,
+	done:       bool,
+	sort_order: int,
+}
+
+@(private="file")
+Export_Snapshot_Ctx :: struct {
+	profile_id: i64,
+	cipher:     ^sec.Cipher,
+	allocator:  mem.Allocator,
+	snap:       model.Workspace_Snapshot,
+}
+
 export_profile_snapshot :: proc(
 	s: ^Store,
 	profile_id: i64,
@@ -29,121 +151,395 @@ export_profile_snapshot :: proc(
 		return {}, db.make_error(.Closed, "store is closed")
 	}
 
-	prow, found, perr := db.query_one(
-		Export_Profile_Row,
-		s.conn,
-		"SELECT id, slug, display_name, first_name, email, monogram, subtitle, quote_idx, created_at, updated_at FROM profiles WHERE id = ?",
-		db.arg(profile_id),
-		allocator = allocator,
-	)
-	if !db.error_ok(perr) {
-		return {}, perr
-	}
-	if !found {
-		return {}, db.make_error(.Not_Found, "profile not found")
+	ctx := Export_Snapshot_Ctx{
+		profile_id = profile_id,
+		cipher     = s.cipher,
+		allocator  = allocator,
 	}
 
-	ts, _, terr := db.query_one(string, s.conn, "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", allocator = allocator)
-	if !db.error_ok(terr) {
-		db.free_row(Export_Profile_Row, &prow, allocator)
-		return {}, terr
-	}
+	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Export_Snapshot_Ctx)u
+		alloc := p.allocator
 
-	snap := model.Workspace_Snapshot{
-		schema_version = CURRENT_SCHEMA_VERSION,
-		exported_at    = ts,
-		profile = model.Profile{
-			id           = prow.id,
-			slug         = prow.slug,
-			display_name = prow.display_name,
-			first_name   = prow.first_name,
-			email        = prow.email,
-			monogram     = prow.monogram,
-			subtitle     = prow.subtitle,
-			quote_idx    = prow.quote_idx,
-			created_at   = prow.created_at,
-			updated_at   = prow.updated_at,
-		},
-	}
-
-	resumes, rerr := list_resumes(s, profile_id, allocator)
-	if !db.error_ok(rerr) {
-		model.destroy_workspace_snapshot(&snap, allocator)
-		return {}, rerr
-	}
-	snap.resumes = resumes
-
-	sources, serr := list_job_sources(s, profile_id, false, allocator)
-	if !db.error_ok(serr) {
-		model.destroy_workspace_snapshot(&snap, allocator)
-		return {}, serr
-	}
-	snap.job_sources = sources
-
-	taste, has_taste, tterr := get_profile_taste(s, profile_id, allocator)
-	if !db.error_ok(tterr) {
-		model.destroy_workspace_snapshot(&snap, allocator)
-		return {}, tterr
-	}
-	snap.taste = taste
-	snap.has_taste = has_taste
-
-	roles, lerr := list_roles(s, profile_id, allocator, true)
-	if !db.error_ok(lerr) {
-		model.destroy_workspace_snapshot(&snap, allocator)
-		return {}, lerr
-	}
-
-	if len(roles) > 0 {
-		entries := make([]model.Role_Snapshot_Entry, len(roles), allocator)
-		for i in 0 ..< len(roles) {
-			entries[i].role = roles[i]
+		prow, found, perr := db.query_one(
+			Export_Profile_Row,
+			c,
+			"SELECT id, slug, display_name, first_name, email, monogram, subtitle, quote_idx, created_at, updated_at FROM profiles WHERE id = ?",
+			db.arg(p.profile_id),
+			allocator = alloc,
+		)
+		if !db.error_ok(perr) {
+			return perr
 		}
-		delete(roles, allocator)
-		snap.roles = entries
-
-		for i in 0 ..< len(snap.roles) {
-			rid := snap.roles[i].role.id
-			notes, nerr := list_notes(s, profile_id, rid, allocator)
-			if !db.error_ok(nerr) {
-				model.destroy_workspace_snapshot(&snap, allocator)
-				return {}, nerr
-			}
-			snap.roles[i].notes = notes
-
-			cl, has_cl, clerr := get_cover_letter(s, profile_id, rid, allocator)
-			if !db.error_ok(clerr) {
-				model.destroy_workspace_snapshot(&snap, allocator)
-				return {}, clerr
-			}
-			snap.roles[i].cover_letter = cl
-			snap.roles[i].has_cover_letter = has_cl
-
-			off, has_off, oerr := get_offer(s, profile_id, rid, allocator)
-			if !db.error_ok(oerr) {
-				model.destroy_workspace_snapshot(&snap, allocator)
-				return {}, oerr
-			}
-			snap.roles[i].offer = off
-			snap.roles[i].has_offer = has_off
-
-			vault, verr := list_vault_items(s, profile_id, rid, allocator)
-			if !db.error_ok(verr) {
-				model.destroy_workspace_snapshot(&snap, allocator)
-				return {}, verr
-			}
-			snap.roles[i].vault_items = vault
-
-			preps, prerr := list_prep_items(s, profile_id, rid, allocator)
-			if !db.error_ok(prerr) {
-				model.destroy_workspace_snapshot(&snap, allocator)
-				return {}, prerr
-			}
-			snap.roles[i].prep_items = preps
+		if !found {
+			return db.make_error(.Not_Found, "profile not found")
 		}
-	}
 
-	return snap, {}
+		ts, _, terr := db.query_one(string, c, "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", allocator = alloc)
+		if !db.error_ok(terr) {
+			db.free_row(Export_Profile_Row, &prow, alloc)
+			return terr
+		}
+
+		p.snap = model.Workspace_Snapshot{
+			schema_version = CURRENT_SCHEMA_VERSION,
+			exported_at    = ts,
+			profile = model.Profile{
+				id           = prow.id,
+				slug         = prow.slug,
+				display_name = prow.display_name,
+				first_name   = prow.first_name,
+				email        = prow.email,
+				monogram     = prow.monogram,
+				subtitle     = prow.subtitle,
+				quote_idx    = prow.quote_idx,
+				created_at   = prow.created_at,
+				updated_at   = prow.updated_at,
+			},
+		}
+
+		res_rows, rerr := db.query(
+			Export_Resume_Row,
+			c,
+			"SELECT id, profile_id, label, mode, file_path, body_text, is_primary, enc_version, updated_at FROM resumes WHERE profile_id = ? ORDER BY is_primary DESC, id ASC",
+			db.arg(p.profile_id),
+			allocator = context.temp_allocator,
+		)
+		if !db.error_ok(rerr) {
+			return rerr
+		}
+		defer db.free_rows(Export_Resume_Row, res_rows, context.temp_allocator)
+		if len(res_rows) > 0 {
+			res_out := make([]model.Resume_Record, len(res_rows), alloc)
+			p.snap.resumes = res_out
+			for row, i in res_rows {
+				dec_fp, e1 := decrypt_col(p.cipher, row.file_path, row.enc_version, row.profile_id, "resumes", "file_path", alloc)
+				if !db.error_ok(e1) { return e1 }
+				dec_bt, e2 := decrypt_col(p.cipher, row.body_text, row.enc_version, row.profile_id, "resumes", "body_text", alloc)
+				if !db.error_ok(e2) {
+					if len(dec_fp) > 0 { delete(dec_fp, alloc) }
+					return e2
+				}
+				res_out[i] = model.Resume_Record{
+					id         = row.id,
+					profile_id = row.profile_id,
+					label      = strings.clone(row.label, alloc) if len(row.label) > 0 else "",
+					mode       = model.resume_mode_from_label(row.mode),
+					file_path  = dec_fp,
+					body_text  = dec_bt,
+					is_primary = row.is_primary,
+					updated_at = strings.clone(row.updated_at, alloc) if len(row.updated_at) > 0 else "",
+				}
+			}
+		}
+
+		src_rows, serr := db.query(
+			Export_Source_Row,
+			c,
+			"SELECT id, profile_id, kind, slug_or_url, label, enabled, auto_discovered, last_checked_at, last_error, created_at FROM job_sources WHERE profile_id = ? ORDER BY enabled DESC, id ASC",
+			db.arg(p.profile_id),
+			allocator = context.temp_allocator,
+		)
+		if !db.error_ok(serr) {
+			return serr
+		}
+		defer db.free_rows(Export_Source_Row, src_rows, context.temp_allocator)
+		if len(src_rows) > 0 {
+			src_out := make([]model.Job_Source, len(src_rows), alloc)
+			p.snap.job_sources = src_out
+			for row, i in src_rows {
+				src_out[i] = model.Job_Source{
+					id              = row.id,
+					profile_id      = row.profile_id,
+					kind            = model.job_source_kind_from_label(row.kind),
+					slug_or_url     = strings.clone(row.slug_or_url, alloc) if len(row.slug_or_url) > 0 else "",
+					label           = strings.clone(row.label, alloc) if len(row.label) > 0 else "",
+					enabled         = row.enabled,
+					auto_discovered = row.auto_discovered,
+					last_checked_at = strings.clone(row.last_checked_at, alloc) if len(row.last_checked_at) > 0 else "",
+					last_error      = strings.clone(row.last_error, alloc) if len(row.last_error) > 0 else "",
+					created_at      = strings.clone(row.created_at, alloc) if len(row.created_at) > 0 else "",
+				}
+			}
+		}
+
+		trow, has_taste, tterr := db.query_one(
+			Export_Taste_Row,
+			c,
+			`SELECT profile_id, target_titles, target_keywords, avoid_keywords,
+			        preferred_industries, avoided_industries, preferred_work_mode,
+			        min_comp_k, learned_boosts, learned_penalties, resume_hash,
+			        enc_version, updated_at
+			 FROM profile_taste WHERE profile_id = ?`,
+			db.arg(p.profile_id),
+			allocator = context.temp_allocator,
+		)
+		if !db.error_ok(tterr) {
+			return tterr
+		}
+		if has_taste {
+			defer db.free_row(Export_Taste_Row, &trow, context.temp_allocator)
+			dec_b, e1 := decrypt_col(p.cipher, trow.learned_boosts, trow.enc_version, trow.profile_id, "profile_taste", "learned_boosts", alloc)
+			if !db.error_ok(e1) { return e1 }
+			dec_p, e2 := decrypt_col(p.cipher, trow.learned_penalties, trow.enc_version, trow.profile_id, "profile_taste", "learned_penalties", alloc)
+			if !db.error_ok(e2) {
+				if len(dec_b) > 0 { delete(dec_b, alloc) }
+				return e2
+			}
+			p.snap.has_taste = true
+			p.snap.taste = model.Profile_Taste{
+				profile_id           = trow.profile_id,
+				target_titles        = strings.clone(trow.target_titles, alloc) if len(trow.target_titles) > 0 else "",
+				target_keywords      = strings.clone(trow.target_keywords, alloc) if len(trow.target_keywords) > 0 else "",
+				avoid_keywords       = strings.clone(trow.avoid_keywords, alloc) if len(trow.avoid_keywords) > 0 else "",
+				preferred_industries = strings.clone(trow.preferred_industries, alloc) if len(trow.preferred_industries) > 0 else "",
+				avoided_industries   = strings.clone(trow.avoided_industries, alloc) if len(trow.avoided_industries) > 0 else "",
+				preferred_work_mode  = model.work_mode_from_label(trow.preferred_work_mode),
+				min_comp_k           = trow.min_comp_k,
+				learned_boosts       = dec_b,
+				learned_penalties    = dec_p,
+				resume_hash          = strings.clone(trow.resume_hash, alloc) if len(trow.resume_hash) > 0 else "",
+				updated_at           = strings.clone(trow.updated_at, alloc) if len(trow.updated_at) > 0 else "",
+			}
+		}
+
+		role_rows, lerr := db.query(
+			Role_Row,
+			c,
+			"SELECT " + ROLE_SELECT_COLS + " FROM roles r WHERE r.profile_id = ? ORDER BY r.fit_score DESC, r.id ASC",
+			db.arg(p.profile_id),
+			allocator = alloc,
+		)
+		if !db.error_ok(lerr) {
+			return lerr
+		}
+		if len(role_rows) == 0 {
+			return {}
+		}
+
+		entries := make([]model.Role_Snapshot_Entry, len(role_rows), alloc)
+		role_idx := make(map[i64]int, len(role_rows) + 4, context.temp_allocator)
+		for &rr, i in role_rows {
+			entries[i].role = role_from_row(&rr, alloc)
+			role_idx[entries[i].role.id] = i
+		}
+		delete(role_rows, alloc)
+		p.snap.roles = entries
+
+		note_rows, nerr := db.query(
+			Export_Note_Row,
+			c,
+			"SELECT id, profile_id, role_id, body, ai_learn, enc_version, created_at, updated_at FROM role_notes WHERE profile_id = ? ORDER BY id ASC",
+			db.arg(p.profile_id),
+			allocator = context.temp_allocator,
+		)
+		if !db.error_ok(nerr) {
+			return nerr
+		}
+		defer db.free_rows(Export_Note_Row, note_rows, context.temp_allocator)
+		if len(note_rows) > 0 {
+			note_counts := make([]int, len(entries), context.temp_allocator)
+			for row in note_rows {
+				if idx, ok := role_idx[row.role_id]; ok {
+					note_counts[idx] += 1
+				}
+			}
+			note_pos := make([]int, len(entries), context.temp_allocator)
+			for cnt, i in note_counts {
+				if cnt > 0 {
+					entries[i].notes = make([]model.Role_Note, cnt, alloc)
+				}
+			}
+			for row in note_rows {
+				idx, ok := role_idx[row.role_id]
+				if !ok { continue }
+				dec_body, derr := decrypt_col(p.cipher, row.body, row.enc_version, row.profile_id, "role_notes", "body", alloc)
+				if !db.error_ok(derr) { return derr }
+				pos := note_pos[idx]
+				entries[idx].notes[pos] = model.Role_Note{
+					id         = row.id,
+					profile_id = row.profile_id,
+					role_id    = row.role_id,
+					body       = dec_body,
+					ai_learn   = row.ai_learn,
+					created_at = strings.clone(row.created_at, alloc) if len(row.created_at) > 0 else "",
+					updated_at = strings.clone(row.updated_at, alloc) if len(row.updated_at) > 0 else "",
+				}
+				note_pos[idx] = pos + 1
+			}
+		}
+
+		cl_rows, clerr := db.query(
+			Export_Letter_Row,
+			c,
+			"SELECT id, profile_id, role_id, body, saved, enc_version, updated_at FROM cover_letters WHERE profile_id = ?",
+			db.arg(p.profile_id),
+			allocator = context.temp_allocator,
+		)
+		if !db.error_ok(clerr) {
+			return clerr
+		}
+		defer db.free_rows(Export_Letter_Row, cl_rows, context.temp_allocator)
+		for row in cl_rows {
+			idx, ok := role_idx[row.role_id]
+			if !ok { continue }
+			dec_body, derr := decrypt_col(p.cipher, row.body, row.enc_version, row.profile_id, "cover_letters", "body", alloc)
+			if !db.error_ok(derr) { return derr }
+			entries[idx].has_cover_letter = true
+			entries[idx].cover_letter = model.Cover_Letter{
+				id         = row.id,
+				profile_id = row.profile_id,
+				role_id    = row.role_id,
+				body       = dec_body,
+				saved      = row.saved,
+				updated_at = strings.clone(row.updated_at, alloc) if len(row.updated_at) > 0 else "",
+			}
+		}
+
+		off_rows, oerr := db.query(
+			Export_Offer_Row,
+			c,
+			"SELECT id, profile_id, role_id, base_salary, annual_bonus, equity, sign_on, deadline, benefits, notes, enc_version, updated_at FROM offer_details WHERE profile_id = ?",
+			db.arg(p.profile_id),
+			allocator = context.temp_allocator,
+		)
+		if !db.error_ok(oerr) {
+			return oerr
+		}
+		defer db.free_rows(Export_Offer_Row, off_rows, context.temp_allocator)
+		for row in off_rows {
+			idx, ok := role_idx[row.role_id]
+			if !ok { continue }
+			dec_notes, derr := decrypt_col(p.cipher, row.notes, row.enc_version, row.profile_id, "offer_details", "notes", alloc)
+			if !db.error_ok(derr) { return derr }
+			entries[idx].has_offer = true
+			entries[idx].offer = model.Offer_Details{
+				id           = row.id,
+				profile_id   = row.profile_id,
+				role_id      = row.role_id,
+				base_salary  = row.base_salary,
+				annual_bonus = row.annual_bonus,
+				equity       = strings.clone(row.equity, alloc) if len(row.equity) > 0 else "",
+				sign_on      = row.sign_on,
+				deadline     = strings.clone(row.deadline, alloc) if len(row.deadline) > 0 else "",
+				benefits     = strings.clone(row.benefits, alloc) if len(row.benefits) > 0 else "",
+				notes        = dec_notes,
+				updated_at   = strings.clone(row.updated_at, alloc) if len(row.updated_at) > 0 else "",
+			}
+		}
+
+		vault_rows, verr := db.query(
+			Export_Vault_Row,
+			c,
+			"SELECT id, profile_id, role_id, kind, title, category, meta, file_path, content, ai_learn, enc_version, created_at FROM offer_vault_items WHERE profile_id = ? ORDER BY id ASC",
+			db.arg(p.profile_id),
+			allocator = context.temp_allocator,
+		)
+		if !db.error_ok(verr) {
+			return verr
+		}
+		defer db.free_rows(Export_Vault_Row, vault_rows, context.temp_allocator)
+		if len(vault_rows) > 0 {
+			v_counts := make([]int, len(entries), context.temp_allocator)
+			for row in vault_rows {
+				if idx, ok := role_idx[row.role_id]; ok {
+					v_counts[idx] += 1
+				}
+			}
+			v_pos := make([]int, len(entries), context.temp_allocator)
+			for cnt, i in v_counts {
+				if cnt > 0 {
+					entries[i].vault_items = make([]model.Offer_Vault_Item, cnt, alloc)
+				}
+			}
+			for row in vault_rows {
+				idx, ok := role_idx[row.role_id]
+				if !ok { continue }
+				dec_fp, e1 := decrypt_col(p.cipher, row.file_path, row.enc_version, row.profile_id, "offer_vault_items", "file_path", alloc)
+				if !db.error_ok(e1) { return e1 }
+				dec_ct, e2 := decrypt_col(p.cipher, row.content, row.enc_version, row.profile_id, "offer_vault_items", "content", alloc)
+				if !db.error_ok(e2) {
+					if len(dec_fp) > 0 { delete(dec_fp, alloc) }
+					return e2
+				}
+				pos := v_pos[idx]
+				entries[idx].vault_items[pos] = model.Offer_Vault_Item{
+					id         = row.id,
+					profile_id = row.profile_id,
+					role_id    = row.role_id,
+					kind       = model.vault_kind_from_label(row.kind),
+					title      = strings.clone(row.title, alloc) if len(row.title) > 0 else "",
+					category   = strings.clone(row.category, alloc) if len(row.category) > 0 else "",
+					meta       = strings.clone(row.meta, alloc) if len(row.meta) > 0 else "",
+					file_path  = dec_fp,
+					content    = dec_ct,
+					ai_learn   = row.ai_learn,
+					created_at = strings.clone(row.created_at, alloc) if len(row.created_at) > 0 else "",
+				}
+				v_pos[idx] = pos + 1
+			}
+		}
+
+		prep_rows, prerr := db.query(
+			Export_Prep_Row,
+			c,
+			"SELECT id, profile_id, role_id, kind, prompt, hint, user_notes, source, done, sort_order FROM prep_items WHERE profile_id = ? ORDER BY sort_order ASC, id ASC",
+			db.arg(p.profile_id),
+			allocator = context.temp_allocator,
+		)
+		if !db.error_ok(prerr) {
+			return prerr
+		}
+		defer db.free_rows(Export_Prep_Row, prep_rows, context.temp_allocator)
+		if len(prep_rows) > 0 {
+			pr_counts := make([]int, len(entries), context.temp_allocator)
+			for row in prep_rows {
+				if idx, ok := role_idx[row.role_id]; ok {
+					pr_counts[idx] += 1
+				}
+			}
+			pr_pos := make([]int, len(entries), context.temp_allocator)
+			for cnt, i in pr_counts {
+				if cnt > 0 {
+					entries[i].prep_items = make([]model.Prep_Item, cnt, alloc)
+				}
+			}
+			for row in prep_rows {
+				idx, ok := role_idx[row.role_id]
+				if !ok { continue }
+				pos := pr_pos[idx]
+				entries[idx].prep_items[pos] = model.Prep_Item{
+					id         = row.id,
+					profile_id = row.profile_id,
+					role_id    = row.role_id,
+					kind       = model.prep_kind_from_label(row.kind),
+					prompt     = strings.clone(row.prompt, alloc) if len(row.prompt) > 0 else "",
+					hint       = strings.clone(row.hint, alloc) if len(row.hint) > 0 else "",
+					user_notes = strings.clone(row.user_notes, alloc) if len(row.user_notes) > 0 else "",
+					source     = strings.clone(row.source, alloc) if len(row.source) > 0 else "",
+					done       = row.done,
+					sort_order = row.sort_order,
+				}
+				pr_pos[idx] = pos + 1
+			}
+		}
+
+		return {}
+	})
+
+	if !db.error_ok(err) {
+		model.destroy_workspace_snapshot(&ctx.snap, allocator)
+		return {}, err
+	}
+	return ctx.snap, {}
+}
+
+@(private="file")
+Existing_Secondary_Resume :: struct {
+	label_lower: string,
+	mode:        model.Resume_Mode,
+	file_path:   string,
+	body_text:   string,
 }
 
 @(private="file")
@@ -211,12 +607,57 @@ import_profile_snapshot :: proc(
 			return db.make_error(.Not_Found, "profile not found")
 		}
 
+		existing_sec := make([dynamic]Existing_Secondary_Resume, 0, 4, context.temp_allocator)
+		sec_rows, sec_err := db.query(
+			Export_Resume_Row,
+			c,
+			"SELECT id, profile_id, label, mode, file_path, body_text, is_primary, enc_version, updated_at FROM resumes WHERE profile_id = ? AND is_primary = 0 ORDER BY id ASC",
+			db.arg(p.profile_id),
+			allocator = context.temp_allocator,
+		)
+		if !db.error_ok(sec_err) {
+			return sec_err
+		}
+		defer db.free_rows(Export_Resume_Row, sec_rows, context.temp_allocator)
+		for sr in sec_rows {
+			dfp, e1 := decrypt_col(p.cipher, sr.file_path, sr.enc_version, sr.profile_id, "resumes", "file_path", context.temp_allocator)
+			if !db.error_ok(e1) { return e1 }
+			dbt, e2 := decrypt_col(p.cipher, sr.body_text, sr.enc_version, sr.profile_id, "resumes", "body_text", context.temp_allocator)
+			if !db.error_ok(e2) { return e2 }
+			append(&existing_sec, Existing_Secondary_Resume{
+				label_lower = strings.to_lower(strings.trim_space(sr.label), context.temp_allocator),
+				mode        = model.resume_mode_from_label(sr.mode),
+				file_path   = dfp,
+				body_text   = dbt,
+			})
+		}
+
 		for res in p.snap.resumes {
+			lbl := res.label if len(strings.trim_space(res.label)) > 0 else "Primary Resume"
+			if !res.is_primary {
+				lbl_low := strings.to_lower(strings.trim_space(lbl), context.temp_allocator)
+				dup := false
+				for ex in existing_sec {
+					if ex.label_lower == lbl_low && ex.mode == res.mode && ex.file_path == res.file_path && ex.body_text == res.body_text {
+						dup = true
+						break
+					}
+				}
+				if dup {
+					continue
+				}
+				append(&existing_sec, Existing_Secondary_Resume{
+					label_lower = lbl_low,
+					mode        = res.mode,
+					file_path   = res.file_path,
+					body_text   = res.body_text,
+				})
+			}
+
 			enc_fp, enc_ver, e1 := encrypt_col(p.cipher, res.file_path, p.profile_id, "resumes", "file_path", context.temp_allocator)
 			if !db.error_ok(e1) { return e1 }
 			enc_bt, _, e2 := encrypt_col(p.cipher, res.body_text, p.profile_id, "resumes", "body_text", context.temp_allocator)
 			if !db.error_ok(e2) { return e2 }
-			lbl := res.label if len(strings.trim_space(res.label)) > 0 else "Primary Resume"
 			if res.is_primary {
 				_, rerr := db.exec(
 					c,
@@ -507,7 +948,10 @@ import_profile_snapshot :: proc(
 
 		return {}
 	})
-	return ctx.imported_roles, ctx.skipped_roles, err
+	if !db.error_ok(err) {
+		return 0, 0, err
+	}
+	return ctx.imported_roles, ctx.skipped_roles, {}
 }
 
 @(private="file")
@@ -528,9 +972,6 @@ import_csv_roles_batch :: proc(
 	if s == nil || s.conn == nil {
 		return 0, 0, db.make_error(.Closed, "store is closed")
 	}
-	if len(entries) == 0 {
-		return 0, 0, {}
-	}
 	ctx := Import_CSV_Ctx{
 		profile_id = profile_id,
 		entries    = entries,
@@ -539,6 +980,16 @@ import_csv_roles_batch :: proc(
 	}
 	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Import_CSV_Ctx)u
+		_, pfound, pcheck := db.query_one(i64, c, "SELECT id FROM profiles WHERE id = ?", db.arg(p.profile_id))
+		if !db.error_ok(pcheck) {
+			return pcheck
+		}
+		if !pfound {
+			return db.make_error(.Not_Found, "profile not found")
+		}
+		if len(p.entries) == 0 {
+			return {}
+		}
 		for entry in p.entries {
 			r := entry.role
 			company := strings.trim_space(r.company)
@@ -638,5 +1089,8 @@ import_csv_roles_batch :: proc(
 		}
 		return {}
 	})
-	return ctx.imported, ctx.skipped, err
+	if !db.error_ok(err) {
+		return 0, 0, err
+	}
+	return ctx.imported, ctx.skipped, {}
 }

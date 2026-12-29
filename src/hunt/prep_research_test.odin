@@ -182,3 +182,57 @@ test_analyze_skill_gaps_strict_ai_learn_privacy_canary :: proc(t: ^testing.T) {
 	testing.expect(t, !saw_terraform_gap)
 	testing.expect(t, saw_kafka_or_rust_gap)
 }
+
+@(test)
+test_skill_word_boundary_and_multi_hn_distinct_prompts :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	m_trust := skill_mask_for_text("Building customer trust and preventing regressions eventually")
+	testing.expect_value(t, m_trust & (u32(1) << 1), u32(0))
+	testing.expect_value(t, m_trust & (u32(1) << 16), u32(0))
+
+	m_go_rust := skill_mask_for_text("Strong Go/Rust systems\nGo; CI/CD")
+	testing.expect(t, (m_go_rust & (u32(1) << 0)) != 0)
+	testing.expect(t, (m_go_rust & (u32(1) << 1)) != 0)
+	testing.expect(t, (m_go_rust & (u32(1) << 20)) != 0)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://hn.algolia.com/api/v1/search_by_date?query=Linden%20Studio%20interview%20Executive%20Assistant&tags=(comment,story)&hitsPerPage=12",
+		200,
+		`{"hits":[
+			{"objectID":"1","comment_text":"Linden Studio interview focuses on calm founder calendar triage and board packet quality."},
+			{"objectID":"2","comment_text":"Linden Studio values thoughtful written briefs and steady retreat planning."},
+			{"objectID":"3","comment_text":"Linden Studio panel asks about navigating conflicting partner priorities without drama."}
+		]}`,
+	)
+
+	role := model.Role{
+		id      = 21,
+		company = "Linden Studio",
+		title   = "Executive Assistant",
+	}
+	opts := Fetch_Options{
+		transport    = jnet.mock_transport_as_transport(&mt),
+		dns_resolver = prep_test_dns,
+	}
+	out := generate_study_prep(1, role, "Calendar triage and board prep", nil, opts, context.allocator)
+	defer destroy_prep_research_outcome(&out)
+
+	hn_prompts := make(map[string]bool, 4, context.temp_allocator)
+	hn_count := 0
+	for it in out.items {
+		if it.source == "HN Discussion" {
+			hn_count += 1
+			testing.expect(t, !strings.contains(strings.to_lower(it.prompt, context.temp_allocator), "engineering"))
+			testing.expect(t, !hn_prompts[it.prompt])
+			hn_prompts[it.prompt] = true
+		}
+	}
+	testing.expect_value(t, hn_count, 3)
+}

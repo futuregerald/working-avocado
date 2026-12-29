@@ -272,8 +272,19 @@ test_workspace_snapshot_export_import_encrypted_roundtrip :: proc(t: ^testing.T)
 		stale_reason = "HTTP 410 Gone",
 		is_archived  = true,
 	})
-	_, _ = create_note(s1, pid1, rid, "Opted-in note", true)
-	_, _ = create_note(s1, pid1, rid, "Private note", false)
+	_, _ = create_note(s1, pid1, rid, "First older note", true)
+	_, _ = create_note(s1, pid1, rid, "Second newer note", false)
+	enc_sec_fp, sec_ver, _ := encrypt_col(&c1, "/docs/alt.pdf", pid1, "resumes", "file_path", context.temp_allocator)
+	enc_sec_bt, _, _ := encrypt_col(&c1, "Secondary resume text", pid1, "resumes", "body_text", context.temp_allocator)
+	_, _ = db.exec(
+		s1.conn,
+		`INSERT INTO resumes(profile_id, label, mode, file_path, body_text, is_primary, enc_version, updated_at)
+		 VALUES(?, 'Secondary Resume', 'paste', ?, ?, 0, ?, datetime('now'))`,
+		db.arg(pid1),
+		db.arg(enc_sec_fp),
+		db.arg(enc_sec_bt),
+		db.arg(sec_ver),
+	)
 	testing.expect(t, db.error_ok(upsert_cover_letter(s1, pid1, rid, "Dear Northstar team", true)))
 	testing.expect(t, db.error_ok(upsert_offer(s1, pid1, rid, model.Offer_Details{base_salary = 310000, notes = "Strong equity"})))
 	vid, _ := create_vault_item(s1, pid1, rid, model.Offer_Vault_Item{kind = .Text, title = "Offer Email", content = "Details 310k"})
@@ -326,9 +337,19 @@ test_workspace_snapshot_export_import_encrypted_roundtrip :: proc(t: ^testing.T)
 		delete(n2)
 	}
 	testing.expect_value(t, len(n2), 2)
+	testing.expect_value(t, n2[0].body, "Second newer note")
+	testing.expect_value(t, n2[1].body, "First older note")
 	for note in n2 {
 		testing.expect_value(t, note.ai_learn, false)
 	}
+
+	res2, res2_err := list_resumes(s2, pid2)
+	testing.expect(t, db.error_ok(res2_err))
+	defer {
+		for i in 0 ..< len(res2) { model.destroy_resume_record(&res2[i]) }
+		delete(res2)
+	}
+	testing.expect_value(t, len(res2), 2)
 
 	v2, v2err := list_vault_items(s2, pid2, r2[0].id)
 	testing.expect(t, db.error_ok(v2err))
@@ -400,6 +421,11 @@ test_import_csv_roles_batch_dedup_and_ai_learn_false :: proc(t: ^testing.T) {
 	testing.expect(t, db.error_ok(berr))
 	testing.expect_value(t, imported, 1)
 	testing.expect_value(t, skipped, 2)
+
+	bad_imp, bad_skip, bad_err := import_csv_roles_batch(s, 999999, nil)
+	testing.expect_value(t, bad_err.kind, db.Error_Kind.Not_Found)
+	testing.expect_value(t, bad_imp, 0)
+	testing.expect_value(t, bad_skip, 0)
 
 	roles, _ := list_roles(s, pid)
 	defer {

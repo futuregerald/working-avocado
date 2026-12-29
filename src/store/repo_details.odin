@@ -68,6 +68,68 @@ list_notes :: proc(
 	return out, {}
 }
 
+list_notes_by_profile :: proc(
+	s: ^Store,
+	profile_id: i64,
+	allocator := context.allocator,
+) -> (map[i64][]model.Role_Note, db.Error) {
+	if s == nil || s.conn == nil {
+		return nil, db.make_error(.Closed, "store is closed")
+	}
+	rows, err := db.query(
+		Note_Row,
+		s.conn,
+		`SELECT id, profile_id, role_id, body, ai_learn, enc_version, created_at, updated_at
+		 FROM role_notes WHERE profile_id = ? ORDER BY id DESC`,
+		db.arg(profile_id),
+		allocator = context.temp_allocator,
+	)
+	if !db.error_ok(err) {
+		return nil, err
+	}
+	defer db.free_rows(Note_Row, rows, context.temp_allocator)
+	if len(rows) == 0 {
+		return nil, {}
+	}
+
+	counts := make(map[i64]int, 16, context.temp_allocator)
+	for r in rows {
+		counts[r.role_id] = counts[r.role_id] + 1
+	}
+
+	out := make(map[i64][]model.Role_Note, len(counts) + 2, allocator)
+	pos := make(map[i64]int, len(counts) + 2, context.temp_allocator)
+	for rid, cnt in counts {
+		out[rid] = make([]model.Role_Note, cnt, allocator)
+	}
+
+	for r in rows {
+		dec_body, derr := decrypt_col(s.cipher, r.body, r.enc_version, r.profile_id, "role_notes", "body", allocator)
+		if !db.error_ok(derr) {
+			for _, slice_notes in out {
+				for i in 0 ..< len(slice_notes) {
+					model.destroy_role_note(&slice_notes[i], allocator)
+				}
+				delete(slice_notes, allocator)
+			}
+			delete(out)
+			return nil, derr
+		}
+		idx := pos[r.role_id]
+		out[r.role_id][idx] = model.Role_Note{
+			id         = r.id,
+			profile_id = r.profile_id,
+			role_id    = r.role_id,
+			body       = dec_body,
+			ai_learn   = r.ai_learn,
+			created_at = strings.clone(r.created_at, allocator) if len(r.created_at) > 0 else "",
+			updated_at = strings.clone(r.updated_at, allocator) if len(r.updated_at) > 0 else "",
+		}
+		pos[r.role_id] = idx + 1
+	}
+	return out, {}
+}
+
 @(private="file")
 Create_Note_Ctx :: struct {
 	profile_id:  i64,

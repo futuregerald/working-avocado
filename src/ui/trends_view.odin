@@ -86,7 +86,7 @@ trends_bar_row :: proc(
 	)
 
 	return ui.row(
-		ui.box(ui.text(label, st = ui.Style{font_size = 12.5, font_id = fnt_semi, color = p.fg}), st = ui.Style{width = f32(138)}),
+		ui.box(ui.text(label, max_width = 138, overflow = .Ellipsis, st = ui.Style{font_size = 12.5, font_id = fnt_semi, color = p.fg}), st = ui.Style{width = f32(138)}),
 		track,
 		ui.flex_spacer(),
 		ui.text(fmt.tprintf("%d", count), st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg}),

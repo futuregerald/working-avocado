@@ -1144,6 +1144,7 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 			set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
 			app_state_refresh_saved_key_status(st)
 		case 8:
+			close_settings_modal(st)
 			st.shortcuts_modal_open = true
 		case 9:
 			st.view = .Workbench
@@ -1168,7 +1169,10 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 		case 15:
 			if len(strings.trim_space(st.settings.backup_dir)) == 0 {
 				st.settings_modal_open = true
+				st.ask_drawer_open = false
+				st.shortcuts_modal_open = false
 				set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
+				app_state_refresh_saved_key_status(st)
 				show_toast(st, "Choose a backup folder first", "Set your local backup folder in Private & Local.", .Info)
 			} else {
 				_ = app_state_backup_now(st)
