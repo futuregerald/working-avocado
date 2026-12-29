@@ -93,26 +93,28 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 	fnt_semi := cav.resolve_font_semibold(r, th.fonts)
 	fnt_bold := cav.resolve_font_bold(r, th.fonts)
 
-	search_bg := p.bg_subtle if p.is_dark else render.rgb(0xFFFFFF)
+	search_bg := p.bg if p.is_dark else render.rgb(0xFFFFFF)
 	search_bdr := p.border if p.is_dark else p.ink
-	search_trigger := ui.pressable(
+	chip_bg := p.bg_muted if p.is_dark else p.bg_subtle
+	chip_bdr := p.border if p.is_dark else p.line
+	search_face := ui.pressable(
 		ui.icon_view(&fc.sctx, .Search, size = 14, color = p.fg_mute),
 		ui.text("Jump to role, action, or shortcut...", st = ui.Style{font_size = ty.compact_button_label, color = p.fg_mute, font_id = fnt_semi}),
 		ui.flex_spacer(),
 		scene.row(
 			scene.text("Ctrl+K", size = 10.5, color = p.fg2, font = fnt_bold),
 			padding      = scene.pad_xy(6, 2),
-			bg           = p.bg_subtle,
+			bg           = chip_bg,
 			radius       = 5,
 			border_width = 1,
-			border_color = p.line,
+			border_color = chip_bdr,
 			cross_align  = .Center,
 		),
 		on_click       = ui.call(on_open_palette, st),
 		direction      = .Row,
 		st             = ui.Style{
 			width         = f32(280),
-			height        = f32(34),
+			height        = f32(32),
 			padding_x     = f32(10),
 			gap           = f32(8),
 			align_items   = .Center,
@@ -121,10 +123,21 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 			border_width  = f32(1.5),
 			border_color  = search_bdr,
 		},
+		hover_style    = ui.Style{background = p.bg_subtle},
 		a11y_role      = .Button,
 		a11y_label     = "Quick Jump Command Palette",
 		key            = "hdr-cmd-trigger",
 		burst_on_click = true,
+	)
+	search_trigger := scene.col(
+		search_face,
+		scene.spacer(3),
+		width        = 280,
+		bg           = p.lip,
+		radius       = 9,
+		border_width = 1 if p.is_dark else 0,
+		border_color = p.border if p.is_dark else render.Color{},
+		cross_align  = .Stretch,
 	)
 
 	view_opts := [2]cav.Segmented_Tab_Option{
@@ -199,21 +212,25 @@ rail_row_item :: proc(
 	}
 	append(&left_items, ui.text(label, st = ui.Style{font_size = ty.compact_button_label, font_id = fnt_lbl, color = p.fg if active else p.fg2}))
 
-	cnt_txt := fmt.tprintf("%d", count)
-	badge := scene.row(
-		scene.text(cnt_txt, size = 11.0, color = p.fg if active else p.fg_mute, font = fnt_cnt),
-		padding      = scene.pad_xy(6, 1),
-		bg           = p.surface if active else p.bg_muted,
-		radius       = 999,
-		border_width = 1,
-		border_color = p.line,
-		cross_align  = .Center,
-	)
+	row_children := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+	append(&row_children, scene.row(..left_items[:], spacing = 8, cross_align = .Center))
+	append(&row_children, ui.flex_spacer())
+	if count >= 0 {
+		cnt_txt := fmt.tprintf("%d", count)
+		badge := scene.row(
+			scene.text(cnt_txt, size = 11.0, color = p.fg if active else p.fg_mute, font = fnt_cnt),
+			padding      = scene.pad_xy(6, 1),
+			bg           = p.surface if active else p.bg_muted,
+			radius       = 999,
+			border_width = 1,
+			border_color = p.line,
+			cross_align  = .Center,
+		)
+		append(&row_children, badge)
+	}
 
 	return ui.pressable(
-		scene.row(..left_items[:], spacing = 8, cross_align = .Center),
-		ui.flex_spacer(),
-		badge,
+		..row_children[:],
 		on_click       = on_click,
 		direction      = .Row,
 		st             = ui.Style{
@@ -260,6 +277,8 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 			radius       = 8,
 			cross_align  = .Center,
 		)
+		prof_seg_w := max(f32(120), rail_w - 44)
+		prof_min_tab_w := max(f32(48), (prof_seg_w - 6 - f32(max(0, len(st.profiles) - 1)) * 3) / f32(len(st.profiles)))
 		prof_card := cav.card(
 			cav.Card_Props{key = "rail-profile-card", tier = .Hairline, padding = 10, gap = 8},
 			ui.row(
@@ -277,8 +296,8 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 				active    = st.active_profile_idx,
 				on_change = ui.Int_Binding{on_change = on_profile_seg_change, user = st},
 				height    = 28,
-				min_tab_w = 48,
-				max_width = rail_w - 44,
+				min_tab_w = prof_min_tab_w,
+				max_width = prof_seg_w,
 			}),
 		)
 		append(&parts, prof_card)
@@ -302,10 +321,11 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 
 	nav_resumes := new(Nav_Click_Ctx, context.temp_allocator)
 	nav_resumes^ = Nav_Click_Ctx{st = st, view = .Resumes}
+	resumes_count := len(st.cover_letter_role_ids) if len(st.cover_letter_role_ids) > 0 else -1
 	append(&parts, rail_row_item(
 		"rail-nav-resumes",
 		"Resumes & Letters",
-		len(st.roles),
+		resumes_count,
 		st.view == .Resumes,
 		{},
 		false,
@@ -335,10 +355,10 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 		count: int,
 		col:   render.Color,
 	}{
-		{"rail-stage-upnext", .Up_Next, counts.up_next, p.yellow},
-		{"rail-stage-applied", .Applied, counts.applied, p.fg_mute},
-		{"rail-stage-interviewing", .Interviewing, counts.interviewing, p.coral},
-		{"rail-stage-offer", .Offer, counts.offer, p.green},
+		{"rail-stage-upnext", .Up_Next, counts.up_next, stage_dot_color(p, .Up_Next)},
+		{"rail-stage-applied", .Applied, counts.applied, stage_dot_color(p, .Applied)},
+		{"rail-stage-interviewing", .Interviewing, counts.interviewing, stage_dot_color(p, .Interviewing)},
+		{"rail-stage-offer", .Offer, counts.offer, stage_dot_color(p, .Offer)},
 	}
 
 	for sd in stage_defs {

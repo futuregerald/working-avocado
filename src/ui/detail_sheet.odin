@@ -662,21 +662,23 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		pass_ctx^ = Feedback_Click_Ctx{st = st, kind = .Pass}
 
 		body = ui.col(
-			cav.card(
-				cav.Card_Props{key = "ov-why-card", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("WHY IT FITS", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+			ui.col(
+				ui.text("WHY IT FITS", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
 				ui.text(role.why_fits if len(role.why_fits) > 0 else "Strong alignment with your target criteria.", wrap = true, st = ui.Style{font_size = ty.reader_body, color = p.fg}),
+				st = ui.Style{gap = f32(6), padding_y = f32(4), align_items = .Stretch},
 			),
-			cav.card(
-				cav.Card_Props{key = "ov-vibe-card", tier = .Hairline, padding = 14, gap = 6},
+			scene.rect({0, 1}, p.line),
+			ui.col(
 				ui.row(
-					ui.text("COMPANY FEEL", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+					ui.text("COMPANY FEEL", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
 					ui.flex_spacer(),
 					ui.text(role.vibe_source, st = ui.Style{font_size = 11.5, color = p.fg_mute}),
 					st = ui.Style{align_items = .Center},
 				),
 				ui.text(role.vibe_text if len(role.vibe_text) > 0 else "No company notes captured yet.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
+				st = ui.Style{gap = f32(6), padding_y = f32(4), align_items = .Stretch},
 			),
+			scene.rect({0, 1}, p.line),
 			scene.col(
 				ui.text(fit_title, st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = fit_fg}),
 				ui.text(fit_copy, wrap = true, st = ui.Style{font_size = 13.0, color = fit_fg}),
@@ -702,7 +704,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 				cav.button(cav.Button_Props{
 					key      = "fb-pass-btn",
 					label    = "Less like this",
-					variant  = .Danger if role.feedback == .Pass else .Ghost,
+					variant  = .Danger if role.feedback == .Pass else .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_feedback_click, pass_ctx),
 				}),
@@ -1226,7 +1228,7 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 			ui.col(
 				ui.row(
 					ui.text(fmt.tprintf("Offer from %s", role.company), st = ui.Style{font_size = 16.0, font_id = fnt_bold, color = p.fg}),
-					cav.sticker(cav.Sticker_Props{label = "RIPE OFFER", tone = .Coral}),
+					cav.sticker(cav.Sticker_Props{label = "RIPE OFFER", tone = .Yellow}),
 					st = ui.Style{gap = f32(8), align_items = .Center},
 				),
 				ui.text(fmt.tprintf("Decision deadline: %s", st.offer_deadline_draft if len(st.offer_deadline_draft) > 0 else "Flexible"), st = ui.Style{font_size = 12.5, color = p.fg2}),
@@ -1445,8 +1447,11 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 }
 
 build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> ui.Node {
+	fc := ui.current_ctx()
 	th := cav.use_theme()
 	p := th.palette
+	ty := th.typography
+	fnt_semi := cav.resolve_font_semibold(fc.sctx.renderer, th.fonts)
 	compact := detail_w < 680
 
 	left_items := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
@@ -1521,14 +1526,30 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 	}
 
 	stage_lbl := model.stage_label(role.stage) if compact else fmt.tprintf("Stage: %s", model.stage_label(role.stage))
-	stage_btn := cav.button(cav.Button_Props{
-		key      = "dock-stage-btn",
-		label    = stage_lbl,
-		icon     = .Chevron_Down,
-		variant  = .Secondary,
-		size     = .Compact,
-		on_click = ui.call(on_toggle_dock_stage_pop, st),
-	})
+	stage_bg := p.bg_muted if p.is_dark else p.surface
+	stage_hover := render.color_tint(p.bg_muted, 0.06) if p.is_dark else p.bg_subtle
+	stage_bdr := render.rgb(0x4A4A4A) if p.is_dark else render.rgb(0xB8B8B8)
+	stage_btn := ui.pressable(
+		ui.text(stage_lbl, st = ui.Style{font_size = ty.compact_button_label, font_id = fnt_semi, color = p.fg}),
+		ui.icon_view(&fc.sctx, .Chevron_Down, size = 13, color = p.fg2),
+		on_click       = ui.call(on_toggle_dock_stage_pop, st),
+		direction      = .Row,
+		st             = ui.Style{
+			height        = f32(30),
+			padding_x     = f32(11),
+			gap           = f32(6),
+			align_items   = .Center,
+			background    = stage_bg,
+			border_radius = f32(9),
+			border_width  = f32(1.5),
+			border_color  = stage_bdr,
+		},
+		hover_style    = ui.Style{background = stage_hover},
+		a11y_role      = .Button,
+		a11y_label     = stage_lbl,
+		key            = "dock-stage-btn",
+		burst_on_click = true,
+	)
 
 	pad_x: f32 = 12 if compact else 18
 	gap_v: f32 = 6 if compact else 10
@@ -1638,7 +1659,7 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 				ui.text(fmt.tprintf("%s · %s", role.comp_display, role.location), st = ui.Style{font_size = 13.0, color = p.fg2}),
 				cav.pill(cav.Pill_Props{
 					label   = model.stage_label(role.stage),
-					tone    = .Yellow if role.stage == .Offer else (.Green if role.stage == .Interviewing else .Neutral),
+					tone    = stage_pill_tone(role.stage),
 					compact = true,
 				}),
 				st = ui.Style{gap = f32(8), align_items = .Center},

@@ -11,12 +11,13 @@ import "jatelo:ui"
 @(private="file")
 Brand_Payload :: struct {
 	kind:       u8,
-	ink:        render.Color,
+	outer_ink:  render.Color,
+	inner_ink:  render.Color,
 	green:      render.Color,
 	yellow:     render.Color,
 	yellow_bg:  render.Color,
 	coral:      render.Color,
-	fg_mute:    render.Color,
+	shadow:     render.Color,
 }
 
 @(private="file")
@@ -45,7 +46,7 @@ draw_oval_outline :: proc(r: ^render.Renderer, cx, cy, rx, ry, sw: f32, col: ren
 }
 
 @(private="file")
-draw_avocado_pear :: proc(r: ^render.Renderer, b: render.Rect, skin, flesh, pit, leaf, ink: render.Color, sw_base: f32) {
+draw_avocado_pear :: proc(r: ^render.Renderer, b: render.Rect, skin, flesh, pit, leaf, outer_ink, inner_ink: render.Color, sw_base: f32) {
 	cx := b.x + b.w * 0.5
 	s := min(b.w, b.h) / 48.0
 	sw := max(f32(1.2), sw_base * s)
@@ -58,7 +59,7 @@ draw_avocado_pear :: proc(r: ^render.Renderer, b: render.Rect, skin, flesh, pit,
 	}
 	render.draw_polygon(r, leaf_pts[:], leaf, aa = true)
 	leaf_ring := [5][2]f32{leaf_pts[0], leaf_pts[1], leaf_pts[2], leaf_pts[3], leaf_pts[0]}
-	render.draw_polyline(r, leaf_ring[:], sw * 0.85, ink, aa = true)
+	render.draw_polyline(r, leaf_ring[:], sw * 0.85, outer_ink, aa = true)
 
 	outer_pts: [28][2]f32
 	for i in 0 ..< 28 {
@@ -91,11 +92,11 @@ draw_avocado_pear :: proc(r: ^render.Renderer, b: render.Rect, skin, flesh, pit,
 	outer_line: [29][2]f32
 	copy(outer_line[:28], outer_pts[:])
 	outer_line[28] = outer_pts[0]
-	render.draw_polyline(r, outer_line[:], sw, ink, aa = true)
+	render.draw_polyline(r, outer_line[:], sw, outer_ink, aa = true)
 
 	pit_cy := b.y + 30.5 * s
 	draw_oval(r, cx, pit_cy, 5.4 * s, 6.0 * s, pit, 22)
-	draw_oval_outline(r, cx, pit_cy, 5.4 * s, 6.0 * s, sw * 0.9, ink, 22)
+	draw_oval_outline(r, cx, pit_cy, 5.4 * s, 6.0 * s, sw * 0.9, inner_ink, 22)
 }
 
 @(private="file")
@@ -108,21 +109,19 @@ draw_brand_mark :: proc(p: ^Brand_Payload, painter: scene.Canvas_Painter) {
 
 	switch p.kind {
 	case 0:
-		draw_avocado_pear(r, b, p.green, p.yellow_bg, p.coral, p.green, p.ink, 2.2)
+		draw_avocado_pear(r, b, p.green, p.yellow_bg, p.coral, p.green, p.outer_ink, p.inner_ink, 2.2)
 	case 1:
-		draw_avocado_pear(r, b, p.green, p.yellow, p.coral, p.yellow, p.ink, 2.0)
+		draw_avocado_pear(r, b, p.green, p.yellow, p.coral, p.yellow, p.outer_ink, p.inner_ink, 2.0)
 	case 2:
-		draw_avocado_pear(r, b, p.green, p.yellow, p.coral, p.yellow, p.ink, 2.2)
+		draw_avocado_pear(r, b, p.green, p.yellow, p.coral, p.yellow, p.outer_ink, p.inner_ink, 2.2)
 	case 3:
 		s := min(b.w, b.h) / 48.0
 		sw := max(f32(1.4), 2.0 * s)
-		shadow_col := p.fg_mute
-		shadow_col[3] = 0.16
-		draw_oval(r, b.x + 24.0 * s, b.y + 40.0 * s, 14.0 * s, 2.6 * s, shadow_col, 20)
+		draw_oval(r, b.x + 24.0 * s, b.y + 40.0 * s, 14.0 * s, 2.6 * s, p.shadow, 20)
 		draw_oval(r, b.x + 24.8 * s, b.y + 27.5 * s, 12.8 * s, 9.0 * s, p.yellow_bg, 24)
-		draw_oval_outline(r, b.x + 24.8 * s, b.y + 27.5 * s, 12.8 * s, 9.0 * s, sw, p.ink, 24)
+		draw_oval_outline(r, b.x + 24.8 * s, b.y + 27.5 * s, 12.8 * s, 9.0 * s, sw, p.outer_ink, 24)
 		draw_oval(r, b.x + 27.0 * s, b.y + 28.0 * s, 4.8 * s, 4.0 * s, p.coral, 20)
-		draw_oval_outline(r, b.x + 27.0 * s, b.y + 28.0 * s, 4.8 * s, 4.0 * s, sw * 0.85, p.ink, 20)
+		draw_oval_outline(r, b.x + 27.0 * s, b.y + 28.0 * s, 4.8 * s, 4.0 * s, sw * 0.85, p.inner_ink, 20)
 		leaf := [4][2]f32{
 			scale_pt(b, 15.5, 19.8, 48, 48),
 			scale_pt(b, 14.0, 15.0, 48, 48),
@@ -131,14 +130,14 @@ draw_brand_mark :: proc(p: ^Brand_Payload, painter: scene.Canvas_Painter) {
 		}
 		render.draw_polygon(r, leaf[:], p.green, aa = true)
 		leaf_ol := [5][2]f32{leaf[0], leaf[1], leaf[2], leaf[3], leaf[0]}
-		render.draw_polyline(r, leaf_ol[:], sw * 0.8, p.ink, aa = true)
+		render.draw_polyline(r, leaf_ol[:], sw * 0.8, p.outer_ink, aa = true)
 		render.draw_bezier_quad(
 			r,
 			scale_pt(b, 18.6, 25.6, 48, 48),
 			scale_pt(b, 20.2, 26.8, 48, 48),
 			scale_pt(b, 21.8, 25.6, 48, 48),
 			sw * 0.85,
-			p.ink,
+			p.inner_ink,
 			aa = true,
 		)
 	case 4:
@@ -168,15 +167,17 @@ make_brand_canvas :: proc(kind: u8, size: f32) -> ui.Node {
 	assert(fc != nil, "brand mark requires an active Frame_Ctx")
 	th := cav.use_theme()
 	p := th.palette
+	shadow_col := render.Color{0, 0, 0, 0.42} if p.is_dark else render.Color{p.fg_mute[0], p.fg_mute[1], p.fg_mute[2], 0.16}
 	payload := new(Brand_Payload, context.temp_allocator)
 	payload^ = Brand_Payload{
 		kind      = kind,
-		ink       = render.rgb(0x141414),
-		green     = render.rgb(0x147A38),
+		outer_ink = p.fg if p.is_dark else p.ink,
+		inner_ink = p.ink,
+		green     = p.green,
 		yellow    = p.yellow,
 		yellow_bg = render.rgb(0xFFF8D6),
 		coral     = p.coral,
-		fg_mute   = p.fg_mute,
+		shadow    = shadow_col,
 	}
 	return scene.canvas(
 		&fc.sctx,

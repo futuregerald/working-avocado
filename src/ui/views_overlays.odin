@@ -119,7 +119,7 @@ build_onboarding_view :: proc(st: ^App_State) -> ui.Node {
 			}),
 			st = ui.Style{gap = f32(10), align_items = .Center},
 		),
-		ui.text("Everything stays private in a local database on this device. AI learning toggles start OFF by default.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+		ui.text("Everything stays in a private local vault on this device. AI learning toggles start OFF by default.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg_mute}),
 	)
 
 	return ui.col(
@@ -231,7 +231,7 @@ build_offers_view :: proc(st: ^App_State) -> ui.Node {
 				ui.col(
 					ui.row(
 						ui.text(sum.company, st = ui.Style{font_size = 16.0, font_id = fnt_bold, color = p.fg}),
-						cav.sticker(cav.Sticker_Props{label = "OFFER", tone = .Coral}),
+						cav.sticker(cav.Sticker_Props{label = "OFFER", tone = .Yellow}),
 						st = ui.Style{gap = f32(8), align_items = .Center},
 					),
 					ui.text(sum.title, st = ui.Style{font_size = 13.0, color = p.fg2}),
@@ -429,7 +429,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			cav.Settings_Group_Props{
 				eyebrow  = "Privacy & AI Connection",
 				title    = "Private on This Device",
-				subtitle = "Local 0600 SQLite vault with biometric unlock via System Keychain or 1Password (op://). Notes and Offer Vault items stay OFF by default.",
+				subtitle = "Encrypted local vault on this device, unlocked via System Keychain or 1Password (op://). Notes and Offer Vault items stay OFF by default.",
 			},
 			cav.settings_row(cav.Settings_Row_Props{
 				title    = "Credential Vault",
@@ -464,7 +464,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		"Ask Avocado · Private & Local",
 		body,
 		footer = ui.row(
-			ui.text("Local database protected on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+			ui.text("Private local vault protected on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
 			ui.flex_spacer(),
 			cav.button(cav.Button_Props{
 				key      = "settings-close-btn",

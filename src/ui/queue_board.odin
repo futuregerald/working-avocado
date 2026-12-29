@@ -207,7 +207,7 @@ on_kanban_drop :: proc(item: cav.Drag_Item, target: cav.Drop_Target, pos: cav.Dr
 	move_role_to_stage(st, role_id, new_stage)
 }
 
-@(private="file")
+@(private="package")
 stage_pill_tone :: proc(stage: model.Stage) -> cav.Pill_Tone {
 	switch stage {
 	case .Offer:        return .Yellow
@@ -216,6 +216,17 @@ stage_pill_tone :: proc(stage: model.Stage) -> cav.Pill_Tone {
 	case .Up_Next:      return .Neutral
 	}
 	return .Neutral
+}
+
+@(private="package")
+stage_dot_color :: proc(p: cav.Palette, stage: model.Stage) -> render.Color {
+	switch stage {
+	case .Up_Next:      return p.fg
+	case .Applied:      return p.fg_mute
+	case .Interviewing: return p.green
+	case .Offer:        return p.yellow if p.is_dark else p.ochre
+	}
+	return p.fg_mute
 }
 
 build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
@@ -235,6 +246,7 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 	q_idx := clamp(prof.quote_idx if has_prof else 0, 0, max(0, len(quotes) - 1))
 	quote_line := quotes[q_idx] if len(quotes) > 0 else "One unhurried conversation beats fifty open tabs."
 
+	quote_unfurl_h: f32 = 64 if queue_w < 340 else 42
 	greeting_txt := fmt.tprintf("Good morning, %s", first_name)
 	quote_card := scene.col(
 		ui.row(
@@ -263,7 +275,7 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 		),
 		cav.unfurl(
 			!st.settings.quote_collapsed,
-			42,
+			quote_unfurl_h,
 			ui.text(quote_line, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2, padding_top = f32(4)}),
 			key = "morning-quote-unfurl",
 		),
@@ -271,7 +283,7 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 		bg           = p.yellow_callout,
 		radius       = 12,
 		border_width = 1,
-		border_color = p.ochre if p.is_dark else p.line,
+		border_color = p.line,
 		cross_align  = .Stretch,
 	)
 
@@ -306,6 +318,8 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 
 	has_extra_filter := st.filter.work_mode != .Any || st.filter.recency != .Any
 	filter_lbl := "Filter *" if has_extra_filter else "Filter"
+	fit_seg_w := max(f32(170), inner_w - (94 if has_extra_filter else 86))
+	fit_min_tab_w := max(f32(54), (fit_seg_w - 12) / 3.0)
 
 	controls_row := ui.row(
 		cav.segmented_tabs(cav.Segmented_Tabs_Props{
@@ -314,8 +328,8 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 			active    = fit_idx,
 			on_change = ui.Int_Binding{on_change = on_fit_seg_change, user = st},
 			height    = 30,
-			min_tab_w = 54,
-			max_width = max(f32(170), inner_w - 86),
+			min_tab_w = fit_min_tab_w,
+			max_width = fit_seg_w,
 		}),
 		ui.flex_spacer(),
 		cav.button(cav.Button_Props{
@@ -601,35 +615,67 @@ build_kanban_board :: proc(st: ^App_State) -> ui.Node {
 	rec_val := "Last 3 days" if st.filter.recency == .Days_3 else ("Last 7 days" if st.filter.recency == .Days_7 else "Any")
 	sort_opts := [4]string{"Best match", "Newest first", "Highest pay", "Company A-Z"}
 
-	toolbar := ui.row(
-		ui.input(
-			st.search_query,
-			on_change   = ui.String_Binding{on_change = on_search_change, user = st},
-			placeholder = "Search board...",
-			width       = 210,
-			height      = 32,
-			key         = "board-search-input",
-			a11y_label  = "Search board",
-		),
-		cav.segmented_tabs(cav.Segmented_Tabs_Props{
-			key       = "board-fit-seg",
-			options   = fit_opts[:],
-			active    = fit_idx,
-			on_change = ui.Int_Binding{on_change = on_fit_seg_change, user = st},
-			height    = 32,
-			min_tab_w = 56,
-		}),
-		ui.flex_spacer(),
-		ui.select(wm_val, wm_opts[:], on_change = ui.String_Binding{on_change = on_work_mode_select, user = st}, width = 104, key = "board-wm-select"),
-		ui.select(rec_val, rec_opts[:], on_change = ui.String_Binding{on_change = on_recency_select, user = st}, width = 122, key = "board-rec-select"),
-		ui.select(model.sort_by_label(st.filter.sort), sort_opts[:], on_change = ui.String_Binding{on_change = on_sort_change, user = st}, width = 126, key = "board-sort-select"),
-		st = ui.Style{gap = f32(8), align_items = .Center},
-	)
-
-	stages := [4]model.Stage{.Up_Next, .Applied, .Interviewing, .Offer}
-	stage_dots := [4]render.Color{p.yellow, p.fg_mute, p.coral, p.green}
 	win_w := fc.window_size.x if fc != nil else f32(1440)
 	is_narrow := win_w < 1160
+
+	board_search := ui.input(
+		st.search_query,
+		on_change   = ui.String_Binding{on_change = on_search_change, user = st},
+		placeholder = "Search board...",
+		width       = 210,
+		height      = 32,
+		key         = "board-search-input",
+		a11y_label  = "Search board",
+	)
+	board_fit_seg := cav.segmented_tabs(cav.Segmented_Tabs_Props{
+		key       = "board-fit-seg",
+		options   = fit_opts[:],
+		active    = fit_idx,
+		on_change = ui.Int_Binding{on_change = on_fit_seg_change, user = st},
+		height    = 32,
+		min_tab_w = 56,
+	})
+	board_wm_sel := ui.select(wm_val, wm_opts[:], on_change = ui.String_Binding{on_change = on_work_mode_select, user = st}, width = 104, key = "board-wm-select")
+	board_rec_sel := ui.select(rec_val, rec_opts[:], on_change = ui.String_Binding{on_change = on_recency_select, user = st}, width = 122, key = "board-rec-select")
+	board_sort_sel := ui.select(model.sort_by_label(st.filter.sort), sort_opts[:], on_change = ui.String_Binding{on_change = on_sort_change, user = st}, width = 126, key = "board-sort-select")
+
+	toolbar: ui.Node
+	if is_narrow {
+		toolbar = ui.col(
+			ui.row(
+				board_search,
+				ui.flex_spacer(),
+				board_fit_seg,
+				st = ui.Style{gap = f32(8), align_items = .Center},
+			),
+			ui.row(
+				board_wm_sel,
+				board_rec_sel,
+				ui.flex_spacer(),
+				board_sort_sel,
+				st = ui.Style{gap = f32(8), align_items = .Center},
+			),
+			st = ui.Style{gap = f32(8), align_items = .Stretch},
+		)
+	} else {
+		toolbar = ui.row(
+			board_search,
+			board_fit_seg,
+			ui.flex_spacer(),
+			board_wm_sel,
+			board_rec_sel,
+			board_sort_sel,
+			st = ui.Style{gap = f32(8), align_items = .Center},
+		)
+	}
+
+	stages := [4]model.Stage{.Up_Next, .Applied, .Interviewing, .Offer}
+	stage_dots := [4]render.Color{
+		stage_dot_color(p, .Up_Next),
+		stage_dot_color(p, .Applied),
+		stage_dot_color(p, .Interviewing),
+		stage_dot_color(p, .Offer),
+	}
 
 	cols := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
 	for stg, s_idx in stages {
