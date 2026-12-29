@@ -1,6 +1,9 @@
 #+build windows
 package sys
 
+import "core:crypto"
+import "core:encoding/hex"
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import win32 "core:sys/windows"
@@ -125,4 +128,154 @@ reveal_in_file_manager_os :: proc(path: string) -> bool {
 		win32.CloseHandle(win32.HANDLE(p.handle))
 	}
 	return true
+}
+
+validate_backup_folder :: proc(raw_dir: string, allocator := context.temp_allocator) -> (string, bool) {
+	t := strings.trim_space(raw_dir)
+	if len(t) == 0 || has_control_bytes(t) || has_dotdot_segment(t) {
+		return "", false
+	}
+	expanded := expand_home_path(t, context.temp_allocator)
+	if !validate_windows_local_path(expanded) {
+		return "", false
+	}
+	fi, lerr := os.lstat(expanded, context.temp_allocator)
+	if lerr != nil {
+		return "", false
+	}
+	defer os.file_info_delete(fi, context.temp_allocator)
+	if fi.type != .Directory {
+		return "", false
+	}
+	return strings.clone(expanded, allocator), true
+}
+
+write_private_file_atomic :: proc(
+	dir: string,
+	filename: string,
+	data: []u8,
+	allocator := context.allocator,
+) -> (string, bool) {
+	if !is_safe_single_filename(filename) {
+		return "", false
+	}
+	resolved_dir, dok := validate_backup_folder(dir, context.temp_allocator)
+	if !dok {
+		return "", false
+	}
+
+	rnd: [8]u8
+	crypto.rand_bytes(rnd[:])
+	hex_rnd := string(hex.encode(rnd[:], context.temp_allocator))
+	tmp_name := fmt.tprintf(".wabak-%s.tmp", hex_rnd)
+	tmp_path, terr := os.join_path([]string{resolved_dir, tmp_name}, context.temp_allocator)
+	if terr != nil {
+		return "", false
+	}
+	final_path, ferr := os.join_path([]string{resolved_dir, filename}, allocator)
+	if ferr != nil {
+		return "", false
+	}
+
+	if dfi, dlerr := os.lstat(final_path, context.temp_allocator); dlerr == nil {
+		dtype := dfi.type
+		os.file_info_delete(dfi, context.temp_allocator)
+		if dtype != .Regular {
+			delete(final_path, allocator)
+			return "", false
+		}
+	} else if dlerr != .Not_Exist {
+		delete(final_path, allocator)
+		return "", false
+	}
+
+	f, oerr := os.open(tmp_path, {.Write, .Create, .Excl})
+	if oerr != nil {
+		delete(final_path, allocator)
+		return "", false
+	}
+	cleanup_tmp := true
+	defer {
+		if cleanup_tmp {
+			_ = os.remove(tmp_path)
+		}
+	}
+
+	written := 0
+	for written < len(data) {
+		n, werr := os.write(f, data[written:])
+		if werr != nil || n <= 0 {
+			_ = os.close(f)
+			delete(final_path, allocator)
+			return "", false
+		}
+		written += n
+	}
+	_ = os.sync(f)
+	if cerr := os.close(f); cerr != nil {
+		delete(final_path, allocator)
+		return "", false
+	}
+	if rerr := os.rename(tmp_path, final_path); rerr != nil {
+		delete(final_path, allocator)
+		return "", false
+	}
+	cleanup_tmp = false
+	return final_path, true
+}
+
+read_regular_file_bounded :: proc(
+	path: string,
+	max_bytes: int,
+	allocator := context.allocator,
+) -> ([]u8, bool) {
+	if max_bytes <= 0 {
+		return nil, false
+	}
+	t := strings.trim_space(path)
+	if len(t) == 0 || has_control_bytes(t) || has_dotdot_segment(t) {
+		return nil, false
+	}
+	expanded := expand_home_path(t, context.temp_allocator)
+	if !validate_windows_local_path(expanded) {
+		return nil, false
+	}
+	fi, lerr := os.lstat(expanded, context.temp_allocator)
+	if lerr != nil {
+		return nil, false
+	}
+	ftype := fi.type
+	fsize := fi.size
+	os.file_info_delete(fi, context.temp_allocator)
+	if ftype != .Regular || fsize > i64(max_bytes) {
+		return nil, false
+	}
+	f, oerr := os.open(expanded, {.Read})
+	if oerr != nil {
+		return nil, false
+	}
+	defer os.close(f)
+
+	init_cap := int(fsize) if fsize > 0 && fsize <= i64(max_bytes) else 256
+	buf := make([dynamic]u8, 0, init_cap, allocator)
+	chunk: [4096]u8
+	for {
+		n, rerr := os.read(f, chunk[:])
+		if rerr != nil {
+			if rerr == .EOF {
+				break
+			}
+			delete(buf)
+			return nil, false
+		}
+		if n == 0 {
+			break
+		}
+		if len(buf) + n > max_bytes {
+			delete(buf)
+			return nil, false
+		}
+		append(&buf, ..chunk[:n])
+	}
+	return buf[:], true
 }

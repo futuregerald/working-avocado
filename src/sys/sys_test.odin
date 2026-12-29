@@ -142,4 +142,97 @@ test_mock_platform_ops_and_file_pick_slot_generation :: proc(t: ^testing.T) {
 	file_pick_deliver_gen(&slot, gen2, oversized, true)
 	res_over, has_over := file_pick_poll(&slot)
 	testing.expect(t, has_over && !res_over.ok)
+
+	mock_platform_set_next_pick(&mock, "/tmp/avocado-backups")
+	testing.expect(t, pick_folder_for_slot(ops, &slot, .Backup_Folder, 9, "Choose Backup Folder", "~"))
+	res_dir, has_dir := file_pick_poll(&slot)
+	testing.expect(t, has_dir && res_dir.ok)
+	testing.expect_value(t, res_dir.target_kind, File_Pick_Target_Kind.Backup_Folder)
+	testing.expect_value(t, res_dir.path, "/tmp/avocado-backups")
+
+	mock_platform_set_next_pick(&mock, "/tmp/roles.csv")
+	testing.expect(t, save_file_for_slot(ops, &slot, .Export_CSV, 9, "Export Roles CSV", "~/roles.csv"))
+	res_save, has_save := file_pick_poll(&slot)
+	testing.expect(t, has_save && res_save.ok)
+	testing.expect_value(t, res_save.target_kind, File_Pick_Target_Kind.Export_CSV)
+	testing.expect_value(t, res_save.path, "/tmp/roles.csv")
+}
+
+@(test)
+test_backup_folder_validation_and_atomic_private_write :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	base := fmt.tprintf("/tmp/wa-backup-sys-%d", time.now()._nsec)
+	other := fmt.tprintf("/tmp/wa-backup-other-%d", time.now()._nsec)
+	link_dir := fmt.tprintf("%s/symdir", base)
+	reg_file := fmt.tprintf("%s/plain.txt", base)
+	sym_file := fmt.tprintf("%s/symfile.txt", base)
+	defer {
+		_ = os.remove(sym_file)
+		_ = os.remove(link_dir)
+		_ = os.remove(reg_file)
+		_ = os.remove(fmt.tprintf("%s/bundle.wabak", base))
+		_ = os.remove(base)
+		_ = os.remove(other)
+	}
+
+	testing.expect(t, ensure_private_dir(base))
+	testing.expect(t, ensure_private_dir(other))
+	testing.expect(t, os.write_entire_file(reg_file, transmute([]u8)string("hello world")) == nil)
+
+	resolved, ok := validate_backup_folder(base)
+	testing.expect(t, ok && len(resolved) > 0)
+
+	_, ok_empty := validate_backup_folder("")
+	testing.expect(t, !ok_empty)
+	_, ok_rel := validate_backup_folder("relative/backups")
+	testing.expect(t, !ok_rel)
+	_, ok_dotdot := validate_backup_folder("/tmp/../etc")
+	testing.expect(t, !ok_dotdot)
+	_, ok_nul := validate_backup_folder("/tmp/dir\x00bad")
+	testing.expect(t, !ok_nul)
+	_, ok_missing := validate_backup_folder(fmt.tprintf("%s/does-not-exist", base))
+	testing.expect(t, !ok_missing)
+	_, ok_file := validate_backup_folder(reg_file)
+	testing.expect(t, !ok_file)
+
+	when ODIN_OS != .Windows {
+		testing.expect(t, os.symlink(other, link_dir) == nil)
+		_, ok_symdir := validate_backup_folder(link_dir)
+		testing.expect(t, !ok_symdir)
+
+		testing.expect(t, os.symlink(reg_file, sym_file) == nil)
+		_, ok_symread := read_regular_file_bounded(sym_file, 1024)
+		testing.expect(t, !ok_symread)
+	}
+
+	payload := transmute([]u8)string("WABAK1-encrypted-test-payload")
+	final_path, wok := write_private_file_atomic(base, "bundle.wabak", payload)
+	testing.expect(t, wok && len(final_path) > 0)
+	defer delete(final_path)
+
+	when ODIN_OS != .Windows {
+		testing.expect(t, path_has_private_perms(final_path, false))
+	}
+
+	read_back, rok := read_regular_file_bounded(final_path, 1024)
+	testing.expect(t, rok)
+	defer delete(read_back)
+	testing.expect_value(t, string(read_back), "WABAK1-encrypted-test-payload")
+
+	_, rok_small := read_regular_file_bounded(final_path, 4)
+	testing.expect(t, !rok_small)
+
+	_, bad1 := write_private_file_atomic(base, "../escape.wabak", payload)
+	testing.expect(t, !bad1)
+	_, bad2 := write_private_file_atomic(base, "sub/file.wabak", payload)
+	testing.expect(t, !bad2)
+	_, bad3 := write_private_file_atomic(base, "bad\x00.wabak", payload)
+	testing.expect(t, !bad3)
+
+	entries, derr := os.read_all_directory_by_path(base, context.temp_allocator)
+	testing.expect(t, derr == nil)
+	for ent in entries {
+		testing.expect(t, !strings.has_suffix(ent.name, ".tmp"))
+	}
 }

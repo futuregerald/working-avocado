@@ -12,6 +12,12 @@ File_Pick_Target_Kind :: enum u8 {
 	None,
 	Resume,
 	Offer_Vault,
+	Import_CSV,
+	Import_JSON,
+	Export_CSV,
+	Export_JSON,
+	Backup_Folder,
+	Restore_Backup,
 }
 
 File_Pick_Callback :: #type proc(user: rawptr, path: string, ok: bool)
@@ -21,6 +27,8 @@ Platform_Ops :: struct {
 	open_url:               proc(user: rawptr, url: string) -> bool,
 	reveal_in_file_manager: proc(user: rawptr, path: string) -> bool,
 	pick_file:              proc(user: rawptr, title: string, default_dir: string, cb: File_Pick_Callback, cb_user: rawptr) -> bool,
+	pick_folder:            proc(user: rawptr, title: string, default_dir: string, cb: File_Pick_Callback, cb_user: rawptr) -> bool,
+	save_file:              proc(user: rawptr, title: string, default_path: string, cb: File_Pick_Callback, cb_user: rawptr) -> bool,
 }
 
 File_Pick_Result :: struct {
@@ -120,6 +128,54 @@ pick_file_for_slot :: proc(
 		generation = gen,
 	}
 	if !ops.pick_file(ops.user, title, default_dir, file_pick_deliver_token, tok) {
+		free(tok, runtime.default_context().allocator)
+		return false
+	}
+	return true
+}
+
+pick_folder_for_slot :: proc(
+	ops: Platform_Ops,
+	slot: ^File_Pick_Slot,
+	kind: File_Pick_Target_Kind,
+	profile_id: i64,
+	title: string,
+	default_dir: string,
+) -> bool {
+	if slot == nil || ops.pick_folder == nil {
+		return false
+	}
+	gen := file_pick_arm(slot, kind, profile_id, 0)
+	tok := new(File_Pick_Token, runtime.default_context().allocator)
+	tok^ = File_Pick_Token{
+		slot       = slot,
+		generation = gen,
+	}
+	if !ops.pick_folder(ops.user, title, default_dir, file_pick_deliver_token, tok) {
+		free(tok, runtime.default_context().allocator)
+		return false
+	}
+	return true
+}
+
+save_file_for_slot :: proc(
+	ops: Platform_Ops,
+	slot: ^File_Pick_Slot,
+	kind: File_Pick_Target_Kind,
+	profile_id: i64,
+	title: string,
+	default_path: string,
+) -> bool {
+	if slot == nil || ops.save_file == nil {
+		return false
+	}
+	gen := file_pick_arm(slot, kind, profile_id, 0)
+	tok := new(File_Pick_Token, runtime.default_context().allocator)
+	tok^ = File_Pick_Token{
+		slot       = slot,
+		generation = gen,
+	}
+	if !ops.save_file(ops.user, title, default_path, file_pick_deliver_token, tok) {
 		free(tok, runtime.default_context().allocator)
 		return false
 	}
@@ -357,6 +413,44 @@ pick_file_os :: proc(title: string, default_dir: string, cb: File_Pick_Callback,
 	return true
 }
 
+pick_folder_os :: proc(title: string, default_dir: string, cb: File_Pick_Callback, cb_user: rawptr) -> bool {
+	_ = title
+	if cb == nil {
+		return false
+	}
+	bridge := new(SDL_Pick_Bridge, runtime.default_context().allocator)
+	bridge^ = SDL_Pick_Bridge{
+		cb      = cb,
+		cb_user = cb_user,
+	}
+	def_cstr: cstring = nil
+	if len(strings.trim_space(default_dir)) > 0 {
+		expanded := expand_home_path(default_dir, context.temp_allocator)
+		def_cstr = strings.clone_to_cstring(expanded, context.temp_allocator)
+	}
+	sdl3.ShowOpenFolderDialog(sdl_open_dialog_cb, bridge, nil, def_cstr, false)
+	return true
+}
+
+save_file_os :: proc(title: string, default_path: string, cb: File_Pick_Callback, cb_user: rawptr) -> bool {
+	_ = title
+	if cb == nil {
+		return false
+	}
+	bridge := new(SDL_Pick_Bridge, runtime.default_context().allocator)
+	bridge^ = SDL_Pick_Bridge{
+		cb      = cb,
+		cb_user = cb_user,
+	}
+	def_cstr: cstring = nil
+	if len(strings.trim_space(default_path)) > 0 {
+		expanded := expand_home_path(default_path, context.temp_allocator)
+		def_cstr = strings.clone_to_cstring(expanded, context.temp_allocator)
+	}
+	sdl3.ShowSaveFileDialog(sdl_open_dialog_cb, bridge, nil, nil, 0, def_cstr)
+	return true
+}
+
 @(private="file")
 prod_open_url :: proc(_: rawptr, url: string) -> bool {
 	return open_url_os(url)
@@ -372,11 +466,23 @@ prod_pick :: proc(_: rawptr, title: string, default_dir: string, cb: File_Pick_C
 	return pick_file_os(title, default_dir, cb, cb_user)
 }
 
+@(private="file")
+prod_pick_folder :: proc(_: rawptr, title: string, default_dir: string, cb: File_Pick_Callback, cb_user: rawptr) -> bool {
+	return pick_folder_os(title, default_dir, cb, cb_user)
+}
+
+@(private="file")
+prod_save_file :: proc(_: rawptr, title: string, default_path: string, cb: File_Pick_Callback, cb_user: rawptr) -> bool {
+	return save_file_os(title, default_path, cb, cb_user)
+}
+
 production_platform_ops :: proc() -> Platform_Ops {
 	return Platform_Ops{
 		open_url               = prod_open_url,
 		reveal_in_file_manager = prod_reveal,
 		pick_file              = prod_pick,
+		pick_folder            = prod_pick_folder,
+		save_file              = prod_save_file,
 	}
 }
 
@@ -473,5 +579,22 @@ mock_platform_ops :: proc(m: ^Mock_Platform_Ops) -> Platform_Ops {
 		open_url               = mock_open_url,
 		reveal_in_file_manager = mock_reveal,
 		pick_file              = mock_pick,
+		pick_folder            = mock_pick,
+		save_file              = mock_pick,
 	}
+}
+
+is_safe_single_filename :: proc(name: string) -> bool {
+	if len(name) == 0 || len(name) > 255 || has_control_bytes(name) {
+		return false
+	}
+	if name == "." || name == ".." {
+		return false
+	}
+	for i in 0 ..< len(name) {
+		if name[i] == '/' || name[i] == '\\' {
+			return false
+		}
+	}
+	return true
 }

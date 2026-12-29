@@ -2,8 +2,12 @@
 package sys
 
 import "base:runtime"
+import "core:crypto"
+import "core:encoding/hex"
+import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:thread"
 
 ensure_private_dir :: proc(path: string) -> bool {
@@ -189,4 +193,203 @@ reveal_in_file_manager_os :: proc(path: string) -> bool {
 		}
 		return true
 	}
+}
+
+@(private="file")
+is_macos_root_symlink_prefix :: proc(prefix: string) -> bool {
+	when ODIN_OS == .Darwin {
+		return prefix == "/tmp" || prefix == "/var" || prefix == "/etc"
+	} else {
+		_ = prefix
+		return false
+	}
+}
+
+validate_backup_folder :: proc(raw_dir: string, allocator := context.temp_allocator) -> (string, bool) {
+	t := strings.trim_space(raw_dir)
+	if len(t) == 0 || has_control_bytes(t) || has_dotdot_segment(t) {
+		return "", false
+	}
+	expanded := expand_home_path(t, context.temp_allocator)
+	if len(expanded) == 0 || expanded[0] != '/' || has_control_bytes(expanded) || has_dotdot_segment(expanded) {
+		return "", false
+	}
+	clean := strings.trim_right(expanded, "/")
+	if len(clean) == 0 {
+		clean = "/"
+	}
+	when ODIN_OS == .Darwin {
+		if clean == "/tmp" {
+			clean = "/private/tmp"
+		} else if strings.has_prefix(clean, "/tmp/") {
+			clean = strings.concatenate([]string{"/private", clean}, context.temp_allocator)
+		} else if clean == "/var" {
+			clean = "/private/var"
+		} else if strings.has_prefix(clean, "/var/") {
+			clean = strings.concatenate([]string{"/private", clean}, context.temp_allocator)
+		}
+	}
+
+	for i := 1; i <= len(clean); i += 1 {
+		if i == len(clean) || clean[i] == '/' {
+			prefix := clean[:i]
+			if len(prefix) == 0 || is_macos_root_symlink_prefix(prefix) {
+				continue
+			}
+			fi, lerr := os.lstat(prefix, context.temp_allocator)
+			if lerr != nil {
+				return "", false
+			}
+			ftype := fi.type
+			os.file_info_delete(fi, context.temp_allocator)
+			if ftype != .Directory {
+				return "", false
+			}
+		}
+	}
+
+	fi_final, ferr := os.lstat(clean, context.temp_allocator)
+	if ferr != nil {
+		return "", false
+	}
+	defer os.file_info_delete(fi_final, context.temp_allocator)
+	if fi_final.type != .Directory {
+		return "", false
+	}
+	return strings.clone(clean, allocator), true
+}
+
+write_private_file_atomic :: proc(
+	dir: string,
+	filename: string,
+	data: []u8,
+	allocator := context.allocator,
+) -> (string, bool) {
+	if !is_safe_single_filename(filename) {
+		return "", false
+	}
+	resolved_dir, dok := validate_backup_folder(dir, context.temp_allocator)
+	if !dok {
+		return "", false
+	}
+	c_dir := strings.clone_to_cstring(resolved_dir, context.temp_allocator)
+	dir_fd := posix.open(c_dir, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	if dir_fd < 0 {
+		return "", false
+	}
+	defer posix.close(dir_fd)
+
+	rnd: [8]u8
+	crypto.rand_bytes(rnd[:])
+	hex_rnd := string(hex.encode(rnd[:], context.temp_allocator))
+	tmp_name := fmt.tprintf(".wabak-%s.tmp", hex_rnd)
+	c_tmp := strings.clone_to_cstring(tmp_name, context.temp_allocator)
+	c_dst := strings.clone_to_cstring(filename, context.temp_allocator)
+
+	mode_0600 :: posix.mode_t{.IRUSR, .IWUSR}
+	tmp_fd := posix.openat(dir_fd, c_tmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, mode_0600)
+	if tmp_fd < 0 {
+		return "", false
+	}
+	cleanup_tmp := true
+	defer {
+		if cleanup_tmp {
+			_ = posix.unlinkat(dir_fd, c_tmp, {})
+		}
+	}
+
+	if posix.fchmod(tmp_fd, mode_0600) != .OK {
+		_ = posix.close(tmp_fd)
+		return "", false
+	}
+
+	written := 0
+	for written < len(data) {
+		rem := len(data) - written
+		n := posix.write(tmp_fd, raw_data(data[written:]), uint(rem))
+		if n <= 0 {
+			_ = posix.close(tmp_fd)
+			return "", false
+		}
+		written += int(n)
+	}
+
+	if posix.fsync(tmp_fd) != .OK {
+		_ = posix.close(tmp_fd)
+		return "", false
+	}
+	if posix.close(tmp_fd) != .OK {
+		return "", false
+	}
+
+	dst_stat: posix.stat_t
+	if posix.fstatat(dir_fd, c_dst, &dst_stat, {.SYMLINK_NOFOLLOW}) == .OK {
+		if !posix.S_ISREG(dst_stat.st_mode) {
+			return "", false
+		}
+	}
+
+	if posix.renameat(dir_fd, c_tmp, dir_fd, c_dst) != .OK {
+		return "", false
+	}
+	cleanup_tmp = false
+
+	joined, jerr := os.join_path([]string{resolved_dir, filename}, allocator)
+	if jerr != nil {
+		return "", false
+	}
+	return joined, true
+}
+
+read_regular_file_bounded :: proc(
+	path: string,
+	max_bytes: int,
+	allocator := context.allocator,
+) -> ([]u8, bool) {
+	if max_bytes <= 0 {
+		return nil, false
+	}
+	t := strings.trim_space(path)
+	if len(t) == 0 || has_control_bytes(t) || has_dotdot_segment(t) {
+		return nil, false
+	}
+	expanded := expand_home_path(t, context.temp_allocator)
+	if len(expanded) == 0 || expanded[0] != '/' || has_control_bytes(expanded) || has_dotdot_segment(expanded) {
+		return nil, false
+	}
+
+	c_path := strings.clone_to_cstring(expanded, context.temp_allocator)
+	fd := posix.open(c_path, {.NOFOLLOW, .CLOEXEC})
+	if fd < 0 {
+		return nil, false
+	}
+	defer posix.close(fd)
+
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
+		return nil, false
+	}
+	if i64(st.st_size) > i64(max_bytes) {
+		return nil, false
+	}
+
+	init_cap := int(st.st_size) if i64(st.st_size) > 0 && i64(st.st_size) <= i64(max_bytes) else 256
+	buf := make([dynamic]u8, 0, init_cap, allocator)
+	chunk: [4096]u8
+	for {
+		n := posix.read(fd, raw_data(chunk[:]), len(chunk))
+		if n < 0 {
+			delete(buf)
+			return nil, false
+		}
+		if n == 0 {
+			break
+		}
+		if len(buf) + int(n) > max_bytes {
+			delete(buf)
+			return nil, false
+		}
+		append(&buf, ..chunk[:int(n)])
+	}
+	return buf[:], true
 }
