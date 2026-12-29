@@ -38,11 +38,26 @@ list_notes :: proc(
 	}
 	out := make([]model.Role_Note, len(rows), allocator)
 	for r, i in rows {
+		dec_body, derr := decrypt_col(s.cipher, r.body, r.profile_id, "role_notes", "body", allocator)
+		if !db.error_ok(derr) {
+			for k in 0 ..< i {
+				model.destroy_role_note(&out[k], allocator)
+			}
+			delete(out, allocator)
+			for j in i ..< len(rows) {
+				if len(rows[j].body) > 0 { delete(rows[j].body, allocator) }
+				if len(rows[j].created_at) > 0 { delete(rows[j].created_at, allocator) }
+				if len(rows[j].updated_at) > 0 { delete(rows[j].updated_at, allocator) }
+			}
+			delete(rows, allocator)
+			return nil, derr
+		}
+		if len(r.body) > 0 { delete(r.body, allocator) }
 		out[i] = model.Role_Note{
 			id         = r.id,
 			profile_id = r.profile_id,
 			role_id    = r.role_id,
-			body       = r.body,
+			body       = dec_body,
 			ai_learn   = r.ai_learn,
 			created_at = r.created_at,
 			updated_at = r.updated_at,
@@ -54,12 +69,14 @@ list_notes :: proc(
 
 @(private="file")
 Create_Note_Ctx :: struct {
-	profile_id: i64,
-	role_id:    i64,
-	body:       string,
-	ai_learn:   bool,
-	created_at: string,
-	out_id:     i64,
+	profile_id:  i64,
+	role_id:     i64,
+	body:        string,
+	enc_version: int,
+	omit_notes:  bool,
+	ai_learn:    bool,
+	created_at:  string,
+	out_id:      i64,
 }
 
 create_note :: proc(
@@ -77,12 +94,18 @@ create_note :: proc(
 	if len(trimmed) == 0 {
 		return 0, db.make_error(.Invalid_Arg, "note body cannot be empty")
 	}
+	enc_body, enc_ver, eerr := encrypt_col(s.cipher, trimmed, profile_id, "role_notes", "body", context.temp_allocator)
+	if !db.error_ok(eerr) {
+		return 0, eerr
+	}
 	ctx := Create_Note_Ctx{
-		profile_id = profile_id,
-		role_id    = role_id,
-		body       = trimmed,
-		ai_learn   = ai_learn,
-		created_at = created_at,
+		profile_id  = profile_id,
+		role_id     = role_id,
+		body        = enc_body,
+		enc_version = enc_ver,
+		omit_notes  = is_encrypted(s),
+		ai_learn    = ai_learn,
+		created_at  = created_at,
 	}
 	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Create_Note_Ctx)u
@@ -97,27 +120,30 @@ create_note :: proc(
 		res, ierr := db.exec(
 			c,
 			`INSERT INTO role_notes(profile_id, role_id, body, ai_learn, enc_version, created_at, updated_at)
-			 VALUES(?, ?, ?, ?, 0, ?, datetime('now'))`,
+			 VALUES(?, ?, ?, ?, ?, ?, datetime('now'))`,
 			db.arg(p.profile_id),
 			db.arg(p.role_id),
 			db.arg(p.body),
 			db.arg(p.ai_learn),
+			db.arg(p.enc_version),
 			db.arg(ts),
 		)
 		if !db.error_ok(ierr) {
 			return ierr
 		}
 		p.out_id = res.last_insert_rowid
-		return sync_role_fts_locked(c, p.role_id)
+		return sync_role_fts_locked(c, p.role_id, p.omit_notes)
 	})
 	return ctx.out_id, err
 }
 
 @(private="file")
 Update_Note_Ctx :: struct {
-	profile_id: i64,
-	note_id:    i64,
-	body:       string,
+	profile_id:  i64,
+	note_id:     i64,
+	body:        string,
+	enc_version: int,
+	omit_notes:  bool,
 }
 
 update_note_body :: proc(s: ^Store, profile_id: i64, note_id: i64, body: string) -> db.Error {
@@ -128,10 +154,16 @@ update_note_body :: proc(s: ^Store, profile_id: i64, note_id: i64, body: string)
 	if len(trimmed) == 0 {
 		return db.make_error(.Invalid_Arg, "note body cannot be empty")
 	}
+	enc_body, enc_ver, eerr := encrypt_col(s.cipher, trimmed, profile_id, "role_notes", "body", context.temp_allocator)
+	if !db.error_ok(eerr) {
+		return eerr
+	}
 	ctx := Update_Note_Ctx{
-		profile_id = profile_id,
-		note_id    = note_id,
-		body       = trimmed,
+		profile_id  = profile_id,
+		note_id     = note_id,
+		body        = enc_body,
+		enc_version = enc_ver,
+		omit_notes  = is_encrypted(s),
 	}
 	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Update_Note_Ctx)u
@@ -150,15 +182,16 @@ update_note_body :: proc(s: ^Store, profile_id: i64, note_id: i64, body: string)
 		}
 		_, uerr := db.exec(
 			c,
-			"UPDATE role_notes SET body = ?, updated_at = datetime('now') WHERE id = ? AND profile_id = ?",
+			"UPDATE role_notes SET body = ?, enc_version = ?, updated_at = datetime('now') WHERE id = ? AND profile_id = ?",
 			db.arg(p.body),
+			db.arg(p.enc_version),
 			db.arg(p.note_id),
 			db.arg(p.profile_id),
 		)
 		if !db.error_ok(uerr) {
 			return uerr
 		}
-		return sync_role_fts_locked(c, rid)
+		return sync_role_fts_locked(c, rid, p.omit_notes)
 	})
 }
 
@@ -186,13 +219,14 @@ set_note_ai_learn :: proc(s: ^Store, profile_id: i64, note_id: i64, ai_learn: bo
 Delete_Note_Ctx :: struct {
 	profile_id: i64,
 	note_id:    i64,
+	omit_notes: bool,
 }
 
 delete_note :: proc(s: ^Store, profile_id: i64, note_id: i64) -> db.Error {
 	if s == nil || s.conn == nil {
 		return db.make_error(.Closed, "store is closed")
 	}
-	ctx := Delete_Note_Ctx{profile_id = profile_id, note_id = note_id}
+	ctx := Delete_Note_Ctx{profile_id = profile_id, note_id = note_id, omit_notes = is_encrypted(s)}
 	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Delete_Note_Ctx)u
 		rid, found, qerr := db.query_one(
@@ -217,7 +251,7 @@ delete_note :: proc(s: ^Store, profile_id: i64, note_id: i64) -> db.Error {
 		if !db.error_ok(derr) {
 			return derr
 		}
-		return sync_role_fts_locked(c, rid)
+		return sync_role_fts_locked(c, rid, p.omit_notes)
 	})
 }
 
@@ -251,11 +285,17 @@ get_cover_letter :: proc(
 	if !db.error_ok(err) || !found {
 		return {}, false, err
 	}
+	dec_body, derr := decrypt_col(s.cipher, row.body, row.profile_id, "cover_letters", "body", allocator)
+	if len(row.body) > 0 { delete(row.body, allocator) }
+	if !db.error_ok(derr) {
+		if len(row.updated_at) > 0 { delete(row.updated_at, allocator) }
+		return {}, false, derr
+	}
 	return model.Cover_Letter{
 		id         = row.id,
 		profile_id = row.profile_id,
 		role_id    = row.role_id,
-		body       = row.body,
+		body       = dec_body,
 		saved      = row.saved,
 		updated_at = row.updated_at,
 	}, true, {}
@@ -263,10 +303,11 @@ get_cover_letter :: proc(
 
 @(private="file")
 Upsert_Cover_Letter_Ctx :: struct {
-	profile_id: i64,
-	role_id:    i64,
-	body:       string,
-	saved:      bool,
+	profile_id:  i64,
+	role_id:     i64,
+	body:        string,
+	saved:       bool,
+	enc_version: int,
 }
 
 upsert_cover_letter :: proc(
@@ -279,11 +320,16 @@ upsert_cover_letter :: proc(
 	if s == nil || s.conn == nil {
 		return db.make_error(.Closed, "store is closed")
 	}
+	enc_body, enc_ver, eerr := encrypt_col(s.cipher, body, profile_id, "cover_letters", "body", context.temp_allocator)
+	if !db.error_ok(eerr) {
+		return eerr
+	}
 	ctx := Upsert_Cover_Letter_Ctx{
-		profile_id = profile_id,
-		role_id    = role_id,
-		body       = body,
-		saved      = saved,
+		profile_id  = profile_id,
+		role_id     = role_id,
+		body        = enc_body,
+		saved       = saved,
+		enc_version = enc_ver,
 	}
 	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Upsert_Cover_Letter_Ctx)u
@@ -297,13 +343,14 @@ upsert_cover_letter :: proc(
 		res, err := db.exec(
 			c,
 			`INSERT INTO cover_letters(profile_id, role_id, body, saved, enc_version, updated_at)
-			 VALUES(?, ?, ?, ?, 0, datetime('now'))
-			 ON CONFLICT(role_id) DO UPDATE SET body = excluded.body, saved = excluded.saved, updated_at = datetime('now')
+			 VALUES(?, ?, ?, ?, ?, datetime('now'))
+			 ON CONFLICT(role_id) DO UPDATE SET body = excluded.body, saved = excluded.saved, enc_version = excluded.enc_version, updated_at = datetime('now')
 			 WHERE cover_letters.profile_id = excluded.profile_id`,
 			db.arg(p.profile_id),
 			db.arg(p.role_id),
 			db.arg(p.body),
 			db.arg(p.saved),
+			db.arg(p.enc_version),
 		)
 		if !db.error_ok(err) {
 			return err
@@ -360,15 +407,36 @@ list_resumes :: proc(s: ^Store, profile_id: i64, allocator := context.allocator)
 	}
 	out := make([]model.Resume_Record, len(rows), allocator)
 	for r, i in rows {
+		dec_fp, e1 := decrypt_col(s.cipher, r.file_path, r.profile_id, "resumes", "file_path", allocator)
+		dec_bt, e2 := decrypt_col(s.cipher, r.body_text, r.profile_id, "resumes", "body_text", allocator)
+		if !db.error_ok(e1) || !db.error_ok(e2) {
+			if len(dec_fp) > 0 { delete(dec_fp, allocator) }
+			if len(dec_bt) > 0 { delete(dec_bt, allocator) }
+			for k in 0 ..< i {
+				model.destroy_resume_record(&out[k], allocator)
+			}
+			delete(out, allocator)
+			for j in i ..< len(rows) {
+				if len(rows[j].label) > 0 { delete(rows[j].label, allocator) }
+				if len(rows[j].mode) > 0 { delete(rows[j].mode, allocator) }
+				if len(rows[j].file_path) > 0 { delete(rows[j].file_path, allocator) }
+				if len(rows[j].body_text) > 0 { delete(rows[j].body_text, allocator) }
+				if len(rows[j].updated_at) > 0 { delete(rows[j].updated_at, allocator) }
+			}
+			delete(rows, allocator)
+			return nil, e1 if !db.error_ok(e1) else e2
+		}
 		m := model.resume_mode_from_label(r.mode)
 		if len(r.mode) > 0 { delete(r.mode, allocator) }
+		if len(r.file_path) > 0 { delete(r.file_path, allocator) }
+		if len(r.body_text) > 0 { delete(r.body_text, allocator) }
 		out[i] = model.Resume_Record{
 			id         = r.id,
 			profile_id = r.profile_id,
 			label      = r.label,
 			mode       = m,
-			file_path  = r.file_path,
-			body_text  = r.body_text,
+			file_path  = dec_fp,
+			body_text  = dec_bt,
 			is_primary = r.is_primary,
 			updated_at = r.updated_at,
 		}
@@ -395,15 +463,26 @@ get_primary_resume :: proc(
 	if !db.error_ok(err) || !found {
 		return {}, false, err
 	}
+	dec_fp, e1 := decrypt_col(s.cipher, row.file_path, row.profile_id, "resumes", "file_path", allocator)
+	dec_bt, e2 := decrypt_col(s.cipher, row.body_text, row.profile_id, "resumes", "body_text", allocator)
 	m := model.resume_mode_from_label(row.mode)
 	if len(row.mode) > 0 { delete(row.mode, allocator) }
+	if len(row.file_path) > 0 { delete(row.file_path, allocator) }
+	if len(row.body_text) > 0 { delete(row.body_text, allocator) }
+	if !db.error_ok(e1) || !db.error_ok(e2) {
+		if len(dec_fp) > 0 { delete(dec_fp, allocator) }
+		if len(dec_bt) > 0 { delete(dec_bt, allocator) }
+		if len(row.label) > 0 { delete(row.label, allocator) }
+		if len(row.updated_at) > 0 { delete(row.updated_at, allocator) }
+		return {}, false, e1 if !db.error_ok(e1) else e2
+	}
 	return model.Resume_Record{
 		id         = row.id,
 		profile_id = row.profile_id,
 		label      = row.label,
 		mode       = m,
-		file_path  = row.file_path,
-		body_text  = row.body_text,
+		file_path  = dec_fp,
+		body_text  = dec_bt,
 		is_primary = row.is_primary,
 		updated_at = row.updated_at,
 	}, true, {}
@@ -419,19 +498,29 @@ upsert_primary_resume :: proc(
 	if s == nil || s.conn == nil {
 		return db.make_error(.Closed, "store is closed")
 	}
+	enc_fp, enc_ver, e1 := encrypt_col(s.cipher, file_path, profile_id, "resumes", "file_path", context.temp_allocator)
+	if !db.error_ok(e1) {
+		return e1
+	}
+	enc_bt, _, e2 := encrypt_col(s.cipher, body_text, profile_id, "resumes", "body_text", context.temp_allocator)
+	if !db.error_ok(e2) {
+		return e2
+	}
 	res, err := db.exec(
 		s.conn,
 		`INSERT INTO resumes(profile_id, label, mode, file_path, body_text, is_primary, enc_version, updated_at)
-		 VALUES(?, 'Primary Resume', ?, ?, ?, 1, 0, datetime('now'))
+		 VALUES(?, 'Primary Resume', ?, ?, ?, 1, ?, datetime('now'))
 		 ON CONFLICT(profile_id) WHERE is_primary = 1 DO UPDATE SET
 		   mode = excluded.mode,
 		   file_path = excluded.file_path,
 		   body_text = excluded.body_text,
+		   enc_version = excluded.enc_version,
 		   updated_at = datetime('now')`,
 		db.arg(profile_id),
 		db.arg(model.resume_mode_label(mode)),
-		db.arg(file_path),
-		db.arg(body_text),
+		db.arg(enc_fp),
+		db.arg(enc_bt),
+		db.arg(enc_ver),
 	)
 	if !db.error_ok(err) {
 		return err
@@ -606,6 +695,15 @@ get_offer :: proc(
 	if !db.error_ok(err) || !found {
 		return {}, false, err
 	}
+	dec_notes, derr := decrypt_col(s.cipher, row.notes, row.profile_id, "offer_details", "notes", allocator)
+	if len(row.notes) > 0 { delete(row.notes, allocator) }
+	if !db.error_ok(derr) {
+		if len(row.equity) > 0 { delete(row.equity, allocator) }
+		if len(row.deadline) > 0 { delete(row.deadline, allocator) }
+		if len(row.benefits) > 0 { delete(row.benefits, allocator) }
+		if len(row.updated_at) > 0 { delete(row.updated_at, allocator) }
+		return {}, false, derr
+	}
 	return model.Offer_Details{
 		id           = row.id,
 		profile_id   = row.profile_id,
@@ -616,26 +714,34 @@ get_offer :: proc(
 		sign_on      = row.sign_on,
 		deadline     = row.deadline,
 		benefits     = row.benefits,
-		notes        = row.notes,
+		notes        = dec_notes,
 		updated_at   = row.updated_at,
 	}, true, {}
 }
 
 @(private="file")
 Upsert_Offer_Ctx :: struct {
-	profile_id: i64,
-	role_id:    i64,
-	offer:      model.Offer_Details,
+	profile_id:  i64,
+	role_id:     i64,
+	offer:       model.Offer_Details,
+	enc_notes:   string,
+	enc_version: int,
 }
 
 upsert_offer :: proc(s: ^Store, profile_id: i64, role_id: i64, offer: model.Offer_Details) -> db.Error {
 	if s == nil || s.conn == nil {
 		return db.make_error(.Closed, "store is closed")
 	}
+	enc_notes, enc_ver, eerr := encrypt_col(s.cipher, offer.notes, profile_id, "offer_details", "notes", context.temp_allocator)
+	if !db.error_ok(eerr) {
+		return eerr
+	}
 	ctx := Upsert_Offer_Ctx{
-		profile_id = profile_id,
-		role_id    = role_id,
-		offer      = offer,
+		profile_id  = profile_id,
+		role_id     = role_id,
+		offer       = offer,
+		enc_notes   = enc_notes,
+		enc_version = enc_ver,
 	}
 	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Upsert_Offer_Ctx)u
@@ -650,7 +756,7 @@ upsert_offer :: proc(s: ^Store, profile_id: i64, role_id: i64, offer: model.Offe
 		ires, ierr := db.exec(
 			c,
 			`INSERT INTO offer_details(profile_id, role_id, base_salary, annual_bonus, equity, sign_on, deadline, benefits, notes, enc_version, updated_at)
-			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 0, datetime('now'))
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
 			 ON CONFLICT(role_id) DO UPDATE SET
 			   base_salary = excluded.base_salary,
 			   annual_bonus = excluded.annual_bonus,
@@ -659,6 +765,7 @@ upsert_offer :: proc(s: ^Store, profile_id: i64, role_id: i64, offer: model.Offe
 			   deadline = excluded.deadline,
 			   benefits = excluded.benefits,
 			   notes = excluded.notes,
+			   enc_version = excluded.enc_version,
 			   updated_at = datetime('now')
 			 WHERE offer_details.profile_id = excluded.profile_id`,
 			db.arg(p.profile_id),
@@ -669,7 +776,8 @@ upsert_offer :: proc(s: ^Store, profile_id: i64, role_id: i64, offer: model.Offe
 			db.arg(o.sign_on),
 			db.arg(o.deadline),
 			db.arg(o.benefits),
-			db.arg(o.notes),
+			db.arg(p.enc_notes),
+			db.arg(p.enc_version),
 		)
 		if !db.error_ok(ierr) {
 			return ierr
@@ -790,8 +898,31 @@ list_vault_items :: proc(
 	}
 	out := make([]model.Offer_Vault_Item, len(rows), allocator)
 	for r, i in rows {
+		dec_fp, e1 := decrypt_col(s.cipher, r.file_path, r.profile_id, "offer_vault_items", "file_path", allocator)
+		dec_ct, e2 := decrypt_col(s.cipher, r.content, r.profile_id, "offer_vault_items", "content", allocator)
+		if !db.error_ok(e1) || !db.error_ok(e2) {
+			if len(dec_fp) > 0 { delete(dec_fp, allocator) }
+			if len(dec_ct) > 0 { delete(dec_ct, allocator) }
+			for k in 0 ..< i {
+				model.destroy_offer_vault_item(&out[k], allocator)
+			}
+			delete(out, allocator)
+			for j in i ..< len(rows) {
+				if len(rows[j].kind) > 0 { delete(rows[j].kind, allocator) }
+				if len(rows[j].title) > 0 { delete(rows[j].title, allocator) }
+				if len(rows[j].category) > 0 { delete(rows[j].category, allocator) }
+				if len(rows[j].meta) > 0 { delete(rows[j].meta, allocator) }
+				if len(rows[j].file_path) > 0 { delete(rows[j].file_path, allocator) }
+				if len(rows[j].content) > 0 { delete(rows[j].content, allocator) }
+				if len(rows[j].created_at) > 0 { delete(rows[j].created_at, allocator) }
+			}
+			delete(rows, allocator)
+			return nil, e1 if !db.error_ok(e1) else e2
+		}
 		k := model.vault_kind_from_label(r.kind)
 		if len(r.kind) > 0 { delete(r.kind, allocator) }
+		if len(r.file_path) > 0 { delete(r.file_path, allocator) }
+		if len(r.content) > 0 { delete(r.content, allocator) }
 		out[i] = model.Offer_Vault_Item{
 			id         = r.id,
 			profile_id = r.profile_id,
@@ -800,8 +931,8 @@ list_vault_items :: proc(
 			title      = r.title,
 			category   = r.category,
 			meta       = r.meta,
-			file_path  = r.file_path,
-			content    = r.content,
+			file_path  = dec_fp,
+			content    = dec_ct,
 			ai_learn   = r.ai_learn,
 			created_at = r.created_at,
 		}
@@ -830,19 +961,28 @@ create_vault_item :: proc(
 	if len(title) == 0 {
 		return 0, db.make_error(.Invalid_Arg, "vault item title cannot be empty")
 	}
+	enc_fp, enc_ver, e1 := encrypt_col(s.cipher, item.file_path, profile_id, "offer_vault_items", "file_path", context.temp_allocator)
+	if !db.error_ok(e1) {
+		return 0, e1
+	}
+	enc_ct, _, e2 := encrypt_col(s.cipher, item.content, profile_id, "offer_vault_items", "content", context.temp_allocator)
+	if !db.error_ok(e2) {
+		return 0, e2
+	}
 	ts := item.created_at if len(item.created_at) > 0 else "Just now"
 	res, err := db.exec(
 		s.conn,
 		`INSERT INTO offer_vault_items(profile_id, role_id, kind, title, category, meta, file_path, content, ai_learn, enc_version, created_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)`,
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
 		db.arg(profile_id),
 		db.arg(role_id),
 		db.arg(model.vault_kind_label(item.kind)),
 		db.arg(title),
 		db.arg(item.category),
 		db.arg(item.meta),
-		db.arg(item.file_path),
-		db.arg(item.content),
+		db.arg(enc_fp),
+		db.arg(enc_ct),
+		db.arg(enc_ver),
 		db.arg(ts),
 	)
 	if !db.error_ok(err) {

@@ -7,6 +7,7 @@ import "core:unicode"
 import "core:unicode/utf8"
 import "jatelo:db"
 import "../model"
+import "../sec"
 
 @(private="file")
 Profile_Row :: struct {
@@ -122,7 +123,7 @@ FTS_Source_Row :: struct {
 }
 
 @(private="package")
-sync_role_fts_locked :: proc(conn: ^db.DB, role_id: i64) -> db.Error {
+sync_role_fts_locked :: proc(conn: ^db.DB, role_id: i64, omit_notes := false) -> db.Error {
 	if _, derr := db.exec(conn, "DELETE FROM roles_fts WHERE rowid = ?", db.arg(role_id)); !db.error_ok(derr) {
 		return derr
 	}
@@ -130,8 +131,9 @@ sync_role_fts_locked :: proc(conn: ^db.DB, role_id: i64) -> db.Error {
 		FTS_Source_Row,
 		conn,
 		`SELECT r.company, r.title, r.why_fits, r.vibe_text, r.full_jd_mandate,
-		        COALESCE((SELECT GROUP_CONCAT(n.body, ' ') FROM role_notes n WHERE n.profile_id = r.profile_id AND n.role_id = r.id), '') AS notes_text
+		        CASE WHEN ? = 1 THEN '' ELSE COALESCE((SELECT GROUP_CONCAT(n.body, ' ') FROM role_notes n WHERE n.profile_id = r.profile_id AND n.role_id = r.id), '') END AS notes_text
 		 FROM roles r WHERE r.id = ?`,
+		db.arg(omit_notes),
 		db.arg(role_id),
 		allocator = context.temp_allocator,
 	)
@@ -238,6 +240,7 @@ Create_Profile_Ctx :: struct {
 	resume_mode:  model.Resume_Mode,
 	resume_file:  string,
 	resume_text:  string,
+	cipher:       ^sec.Cipher,
 	out_id:       i64,
 }
 
@@ -278,6 +281,7 @@ create_profile :: proc(
 		resume_mode  = resume_mode,
 		resume_file  = strings.trim_space(resume_file),
 		resume_text  = resume_text,
+		cipher       = s.cipher,
 	}
 	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Create_Profile_Ctx)u
@@ -307,15 +311,24 @@ create_profile :: proc(
 			return ierr
 		}
 		p.out_id = res.last_insert_rowid
+		enc_fp, enc_ver, e1 := encrypt_col(p.cipher, p.resume_file, p.out_id, "resumes", "file_path", context.temp_allocator)
+		if !db.error_ok(e1) {
+			return e1
+		}
+		enc_bt, _, e2 := encrypt_col(p.cipher, p.resume_text, p.out_id, "resumes", "body_text", context.temp_allocator)
+		if !db.error_ok(e2) {
+			return e2
+		}
 		_, rerr := db.exec(
 			c,
 			`INSERT INTO resumes(profile_id, label, mode, file_path, body_text, is_primary, enc_version, updated_at)
-			 VALUES(?, ?, ?, ?, ?, 1, 0, datetime('now'))`,
+			 VALUES(?, ?, ?, ?, ?, 1, ?, datetime('now'))`,
 			db.arg(p.out_id),
 			db.arg(p.resume_label),
 			db.arg(model.resume_mode_label(p.resume_mode)),
-			db.arg(p.resume_file),
-			db.arg(p.resume_text),
+			db.arg(enc_fp),
+			db.arg(enc_bt),
+			db.arg(enc_ver),
 		)
 		return rerr
 	})
@@ -533,6 +546,7 @@ search_roles :: proc(
 Create_Role_Ctx :: struct {
 	profile_id: i64,
 	role:       model.Role,
+	omit_notes: bool,
 	out_id:     i64,
 }
 
@@ -543,6 +557,7 @@ create_role :: proc(s: ^Store, profile_id: i64, role: model.Role) -> (i64, db.Er
 	ctx := Create_Role_Ctx{
 		profile_id = profile_id,
 		role       = role,
+		omit_notes = is_encrypted(s),
 	}
 	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Create_Role_Ctx)u
@@ -597,7 +612,7 @@ create_role :: proc(s: ^Store, profile_id: i64, role: model.Role) -> (i64, db.Er
 			return ierr
 		}
 		p.out_id = res.last_insert_rowid
-		return sync_role_fts_locked(c, p.out_id)
+		return sync_role_fts_locked(c, p.out_id, p.omit_notes)
 	})
 	return ctx.out_id, err
 }

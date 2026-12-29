@@ -206,13 +206,19 @@ Feedback_Event :: struct {
 }
 
 App_Settings :: struct {
-	dark_theme:         bool,
-	reduced_motion:     bool,
-	active_profile_id:  i64,
-	open_resume_folder: bool,
-	quote_collapsed:    bool,
-	vault_mode:         string,
-	ai_engine:          string,
+	dark_theme:           bool,
+	reduced_motion:       bool,
+	active_profile_id:    i64,
+	open_resume_folder:   bool,
+	quote_collapsed:      bool,
+	vault_mode:           string,
+	ai_engine:            string,
+	provider_mode:        string,
+	ai_model:             string,
+	custom_acp_cmd:       string,
+	custom_base_url:      string,
+	allow_local_endpoint: bool,
+	op_secret_ref:        string,
 }
 
 Stage_Counts :: struct {
@@ -237,13 +243,19 @@ Offer_Summary :: struct {
 
 default_settings :: proc(allocator := context.allocator) -> App_Settings {
 	return App_Settings{
-		dark_theme         = false,
-		reduced_motion     = false,
-		active_profile_id  = 0,
-		open_resume_folder = true,
-		quote_collapsed    = false,
-		vault_mode         = strings.clone("keychain", allocator),
-		ai_engine          = strings.clone("acp-claude", allocator),
+		dark_theme           = false,
+		reduced_motion       = false,
+		active_profile_id    = 0,
+		open_resume_folder   = true,
+		quote_collapsed      = false,
+		vault_mode           = strings.clone("keychain", allocator),
+		ai_engine            = strings.clone("acp-claude", allocator),
+		provider_mode        = strings.clone("acp", allocator),
+		ai_model             = "",
+		custom_acp_cmd       = "",
+		custom_base_url      = "",
+		allow_local_endpoint = false,
+		op_secret_ref        = "",
 	}
 }
 
@@ -533,6 +545,11 @@ destroy_settings :: proc(s: ^App_Settings, alloc := context.allocator) {
 	if s == nil { return }
 	free_str(&s.vault_mode, alloc)
 	free_str(&s.ai_engine, alloc)
+	free_str(&s.provider_mode, alloc)
+	free_str(&s.ai_model, alloc)
+	free_str(&s.custom_acp_cmd, alloc)
+	free_str(&s.custom_base_url, alloc)
+	free_str(&s.op_secret_ref, alloc)
 }
 
 destroy_offer_summary :: proc(s: ^Offer_Summary, alloc := context.allocator) {
