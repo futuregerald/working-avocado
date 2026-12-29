@@ -1,4 +1,4 @@
-package store
+package wa_store
 
 import "core:strings"
 import "jatelo:db"
