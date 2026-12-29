@@ -30,6 +30,21 @@ ensure_private_dir :: proc(path: string) -> bool {
 	return true
 }
 
+ensure_db_parent_dir :: proc(path: string) -> bool {
+	if len(path) == 0 || path == "." {
+		return true
+	}
+	if path == "/tmp" || path == "/private/tmp" || path == "/var/tmp" || path == "/private/var/tmp" {
+		fi, err := os.stat(path, context.temp_allocator)
+		if err != nil {
+			return false
+		}
+		defer os.file_info_delete(fi, context.temp_allocator)
+		return fi.type == .Directory
+	}
+	return ensure_private_dir(path)
+}
+
 @(private="file")
 chmod_regular_if_exists :: proc(path: string) -> bool {
 	fi, lerr := os.lstat(path, context.temp_allocator)

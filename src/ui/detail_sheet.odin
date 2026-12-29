@@ -1428,9 +1428,10 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 	return ui.col(hero, terms_card, vault_card, st = ui.Style{gap = f32(12), align_items = .Stretch})
 }
 
-build_action_dock :: proc(st: ^App_State, role: ^model.Role) -> ui.Node {
+build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> ui.Node {
 	th := cav.use_theme()
 	p := th.palette
+	compact := detail_w < 680
 
 	left_items := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
 	switch role.stage {
@@ -1440,31 +1441,31 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role) -> ui.Node {
 			label    = fmt.tprintf("Apply at %s", role.company),
 			icon     = .External_Link,
 			variant  = .Primary,
-			size     = .Default,
+			size     = .Compact if compact else .Default,
 			on_click = ui.call(on_dock_primary, st),
 		}))
 		append(&left_items, ui.checkbox(
 			st.settings.open_resume_folder,
-			"Open my resume folder too",
+			"Resume folder" if compact else "Open my resume folder too",
 			on_change = ui.Bool_Binding{on_change = on_dock_resume_chk, user = st},
 			key       = "dock-resume-folder-chk",
 		))
 	case .Applied:
 		append(&left_items, cav.button(cav.Button_Props{
 			key      = "dock-primary-btn",
-			label    = fmt.tprintf("Open %s Posting", role.company),
+			label    = fmt.tprintf("Open %s", role.company) if compact else fmt.tprintf("Open %s Posting", role.company),
 			icon     = .External_Link,
 			variant  = .Secondary,
 			size     = .Compact,
 			on_click = ui.call(on_dock_primary, st),
 		}))
-		if len(role.stage_note) > 0 {
+		if !compact && len(role.stage_note) > 0 {
 			append(&left_items, ui.text(role.stage_note, st = ui.Style{font_size = 12.0, color = p.fg_mute}))
 		}
 	case .Interviewing:
 		append(&left_items, cav.button(cav.Button_Props{
 			key      = "dock-primary-btn",
-			label    = fmt.tprintf("Open %s Posting", role.company),
+			label    = fmt.tprintf("Open %s", role.company) if compact else fmt.tprintf("Open %s Posting", role.company),
 			icon     = .External_Link,
 			variant  = .Secondary,
 			size     = .Compact,
@@ -1472,7 +1473,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role) -> ui.Node {
 		}))
 		append(&left_items, cav.button(cav.Button_Props{
 			key      = "dock-jump-prep-btn",
-			label    = "Jump to Prep",
+			label    = "Prep" if compact else "Jump to Prep",
 			icon     = .Book_Open,
 			variant  = .Secondary,
 			size     = .Compact,
@@ -1484,10 +1485,10 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role) -> ui.Node {
 			label    = "Review Offer & Vault",
 			icon     = .Star,
 			variant  = .Primary,
-			size     = .Default,
+			size     = .Compact if compact else .Default,
 			on_click = ui.call(on_dock_primary, st),
 		}))
-		if len(st.offer_deadline_draft) > 0 {
+		if !compact && len(st.offer_deadline_draft) > 0 {
 			append(&left_items, ui.text(fmt.tprintf("Due %s", st.offer_deadline_draft), st = ui.Style{font_size = 12.0, color = p.fg_mute}))
 		}
 	}
@@ -1495,7 +1496,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role) -> ui.Node {
 	if role.stage != .Offer && len(st.cover_letter_draft) > 0 {
 		append(&left_items, cav.button(cav.Button_Props{
 			key      = "dock-copy-letter-btn",
-			label    = "Copy letter",
+			label    = "Copy" if compact else "Copy letter",
 			icon     = .Copy,
 			variant  = .Secondary,
 			size     = .Compact,
@@ -1503,22 +1504,25 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role) -> ui.Node {
 		}))
 	}
 
+	stage_lbl := model.stage_label(role.stage) if compact else fmt.tprintf("Stage: %s", model.stage_label(role.stage))
 	stage_btn := cav.button(cav.Button_Props{
 		key      = "dock-stage-btn",
-		label    = fmt.tprintf("Stage: %s", model.stage_label(role.stage)),
+		label    = stage_lbl,
 		icon     = .Chevron_Down,
 		variant  = .Secondary,
 		size     = .Compact,
 		on_click = ui.call(on_toggle_dock_stage_pop, st),
 	})
 
+	pad_x: f32 = 12 if compact else 18
+	gap_v: f32 = 6 if compact else 10
 	return scene.col(
 		scene.rect({0, 1}, p.line),
 		scene.row(
-			scene.row(..left_items[:], spacing = 10, cross_align = .Center),
+			scene.row(..left_items[:], spacing = gap_v, cross_align = .Center),
 			scene.flex(1, scene.spacer(0)),
 			stage_btn,
-			padding     = [4]f32{10, 18, 10, 18},
+			padding     = [4]f32{10, pad_x, 10, pad_x},
 			min_height  = 64,
 			bg          = p.surface,
 			cross_align = .Center,
@@ -1673,7 +1677,7 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 
 	return ui.col(
 		ui.box(sheet_scroll, st = ui.Style{flex = f32(1), align_items = .Stretch}),
-		build_action_dock(st, role),
+		build_action_dock(st, role, detail_w),
 		st = ui.Style{flex = f32(1), background = p.bg, align_items = .Stretch},
 	)
 }

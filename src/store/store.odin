@@ -28,7 +28,7 @@ open_store :: proc(
 	if !is_mem {
 		parent := os.dir(db_path)
 		if len(parent) > 0 && parent != "." {
-			if !sys.ensure_private_dir(parent) {
+			if !sys.ensure_db_parent_dir(parent) {
 				return nil, db.make_error(.IO_Failed, "failed to create private database directory")
 			}
 		}

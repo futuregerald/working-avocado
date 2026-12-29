@@ -25,6 +25,13 @@ ensure_private_dir :: proc(path: string) -> bool {
 	return fi.type == .Directory
 }
 
+ensure_db_parent_dir :: proc(path: string) -> bool {
+	if len(path) == 0 || path == "." {
+		return true
+	}
+	return ensure_private_dir(path)
+}
+
 ensure_private_file :: proc(path: string) -> bool {
 	if len(path) == 0 {
 		return false

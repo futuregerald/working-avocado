@@ -443,7 +443,8 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 		ui.text("j/k browse · 1-5 tabs", st = ui.Style{font_size = 11.0, color = p.fg_mute}),
 		ui.flex_spacer(),
 		ui.text("? shortcuts", st = ui.Style{font_size = 11.0, color = p.fg_mute}),
-		padding     = [4]f32{7, 12, 7, 12},
+		padding     = [4]f32{8, 12, 10, 12},
+		min_height  = 32,
 		bg          = p.bg_subtle,
 		cross_align = .Center,
 	)
