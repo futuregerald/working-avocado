@@ -1795,12 +1795,8 @@ sync_embedded_webview :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		!overlay_blocking
 
 	if !should_show {
-		if st.webview_visible {
-			st.webview.set_visible(st.webview.user, false)
-			st.webview_visible = false
-		} else {
-			st.webview.set_visible(st.webview.user, false)
-		}
+		st.webview.set_visible(st.webview.user, false)
+		st.webview_visible = false
 		return
 	}
 

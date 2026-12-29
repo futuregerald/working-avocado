@@ -31,6 +31,16 @@ smoke: build
 	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
 	JATELO_THEME=light JATELO_WIDTH=1024 JATELO_HEIGHT=720 JATELO_SMOKE_FRAMES=20 JATELO_DUMP_PPM=/tmp/wa-ask-light-1024.ppm ./$(BIN) --demo --open-ask --db=/tmp/wa-smoke.db
 	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
+	JATELO_THEME=light JATELO_WIDTH=1440 JATELO_HEIGHT=900 JATELO_SMOKE_FRAMES=20 JATELO_DUMP_PPM=/tmp/wa-fulljd-light-1440.ppm ./$(BIN) --demo --open-full-jd --db=/tmp/wa-smoke.db
+	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
+	JATELO_THEME=dark  JATELO_WIDTH=1440 JATELO_HEIGHT=900 JATELO_SMOKE_FRAMES=20 JATELO_DUMP_PPM=/tmp/wa-fulljd-dark-1440.ppm  ./$(BIN) --demo --open-full-jd --db=/tmp/wa-smoke.db
+	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
+	JATELO_THEME=light JATELO_WIDTH=1440 JATELO_HEIGHT=900 JATELO_SMOKE_FRAMES=20 JATELO_DUMP_PPM=/tmp/wa-browser-light-1440.ppm ./$(BIN) --demo --open-browser --db=/tmp/wa-smoke.db
+	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
+	JATELO_THEME=dark  JATELO_WIDTH=1440 JATELO_HEIGHT=900 JATELO_SMOKE_FRAMES=20 JATELO_DUMP_PPM=/tmp/wa-browser-dark-1440.ppm  ./$(BIN) --demo --open-browser --db=/tmp/wa-smoke.db
+	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
+	JATELO_THEME=light JATELO_WIDTH=1024 JATELO_HEIGHT=720 JATELO_SMOKE_FRAMES=20 JATELO_DUMP_PPM=/tmp/wa-browser-light-1024.ppm ./$(BIN) --demo --open-browser --db=/tmp/wa-smoke.db
+	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
 
 bench: build-release
 	JATELO_DIR="$(JATELO_DIR)" ./scripts/test.sh --bench

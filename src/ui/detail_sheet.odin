@@ -818,7 +818,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		prefill_email := prof.email if (has_prof && len(prof.email) > 0) else "saved-on-device@example.com"
 		resume_file := st.primary_resume.file_path if len(st.primary_resume.file_path) > 0 else "No resume file linked yet"
 		shown_url := st.webview_state.current_url if len(st.webview_state.current_url) > 0 else (role.apply_url if len(role.apply_url) > 0 else "No application URL saved")
-		url_max_w := max(f32(110), inner_w - 310)
+		url_max_w := max(f32(120), inner_w - (360 if inner_w >= 580 else 220))
 		wv_avail := st.webview_state.available
 
 		viewport_inner: ui.Node
@@ -855,53 +855,73 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		vp_id := ui.scoped_id("in-app-browser-viewport") | scene.WIDGET_ID_EXPLICIT_BIT
 		viewport_node, _ := scene.zone(&fc.sctx, viewport_inner, vp_id)
 
+		popout_btn := cav.button(cav.Button_Props{
+			key      = "browser-popout-btn",
+			label    = "Open in main browser",
+			icon     = .External_Link,
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_popout_browser, st),
+		})
+
+		toolbar_items := make([dynamic]ui.Node, 0, 6, context.temp_allocator)
+		append(&toolbar_items, cav.button(cav.Button_Props{
+			key      = "browser-back-btn",
+			label    = "Back",
+			variant  = .Secondary,
+			size     = .Compact,
+			disabled = !wv_avail || !st.webview_state.can_go_back,
+			on_click = ui.call(on_browser_back, st),
+		}))
+		append(&toolbar_items, cav.button(cav.Button_Props{
+			key      = "browser-fwd-btn",
+			label    = "Fwd",
+			variant  = .Secondary,
+			size     = .Compact,
+			disabled = !wv_avail || !st.webview_state.can_go_forward,
+			on_click = ui.call(on_browser_forward, st),
+		}))
+		append(&toolbar_items, cav.button(cav.Button_Props{
+			key      = "browser-reload-btn",
+			label    = "Reload",
+			variant  = .Secondary,
+			size     = .Compact,
+			disabled = !wv_avail,
+			on_click = ui.call(on_browser_reload, st),
+		}))
+		append(&toolbar_items, scene.row(
+			ui.text(shown_url, max_width = url_max_w, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, font_id = fnt_semi, color = p.fg2}),
+			padding      = scene.pad_xy(9, 5),
+			bg           = p.bg_subtle,
+			radius       = 8,
+			border_width = 1,
+			border_color = p.line,
+			cross_align  = .Center,
+		))
+		if inner_w >= 580 {
+			append(&toolbar_items, ui.flex_spacer())
+			append(&toolbar_items, popout_btn)
+		}
+
+		action_row_items := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+		append(&action_row_items, cav.button(cav.Button_Props{
+			key      = "browser-mark-applied-btn",
+			label    = "Mark Applied",
+			icon     = .Check,
+			variant  = .Primary,
+			size     = .Compact,
+			on_click = ui.call(on_mark_applied, st),
+		}))
+		append(&action_row_items, ui.flex_spacer())
+		if inner_w >= 580 {
+			append(&action_row_items, ui.text("HTTPS-only embedded view · your profile stays on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}))
+		} else {
+			append(&action_row_items, popout_btn)
+		}
+
 		body = cav.card(
 			cav.Card_Props{key = "ov-browser-card", tier = .Hairline, padding = 12, gap = 10},
-			ui.row(
-				cav.button(cav.Button_Props{
-					key      = "browser-back-btn",
-					label    = "Back",
-					variant  = .Secondary,
-					size     = .Compact,
-					disabled = !wv_avail || !st.webview_state.can_go_back,
-					on_click = ui.call(on_browser_back, st),
-				}),
-				cav.button(cav.Button_Props{
-					key      = "browser-fwd-btn",
-					label    = "Fwd",
-					variant  = .Secondary,
-					size     = .Compact,
-					disabled = !wv_avail || !st.webview_state.can_go_forward,
-					on_click = ui.call(on_browser_forward, st),
-				}),
-				cav.button(cav.Button_Props{
-					key      = "browser-reload-btn",
-					label    = "Reload",
-					variant  = .Secondary,
-					size     = .Compact,
-					disabled = !wv_avail,
-					on_click = ui.call(on_browser_reload, st),
-				}),
-				scene.row(
-					ui.text(shown_url, max_width = url_max_w, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, font_id = fnt_semi, color = p.fg2}),
-					padding      = scene.pad_xy(9, 5),
-					bg           = p.bg_subtle,
-					radius       = 8,
-					border_width = 1,
-					border_color = p.line,
-					cross_align  = .Center,
-				),
-				ui.flex_spacer(),
-				cav.button(cav.Button_Props{
-					key      = "browser-popout-btn",
-					label    = "Open in main browser",
-					icon     = .External_Link,
-					variant  = .Secondary,
-					size     = .Compact,
-					on_click = ui.call(on_popout_browser, st),
-				}),
-				st = ui.Style{gap = f32(6), align_items = .Center},
-			),
+			ui.row(..toolbar_items[:], st = ui.Style{gap = f32(6), align_items = .Center}),
 			scene.col(
 				ui.text("System AutoFill works here; for browser password extensions, open in your main browser.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
 				padding      = scene.pad_xy(10, 8),
@@ -911,19 +931,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 				border_color = p.line,
 				cross_align  = .Stretch,
 			),
-			ui.row(
-				cav.button(cav.Button_Props{
-					key      = "browser-mark-applied-btn",
-					label    = "Mark Applied",
-					icon     = .Check,
-					variant  = .Primary,
-					size     = .Compact,
-					on_click = ui.call(on_mark_applied, st),
-				}),
-				ui.flex_spacer(),
-				ui.text("HTTPS-only embedded view · your profile stays on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-				st = ui.Style{gap = f32(8), align_items = .Center},
-			),
+			ui.row(..action_row_items[:], st = ui.Style{gap = f32(8), align_items = .Center}),
 			viewport_node,
 		)
 	}
@@ -1873,10 +1881,10 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 		st  = ui.Style{flex = f32(1)},
 	)
 	scroll_zone_id := ui.scoped_id("detail-sheet-scroll-zone") | scene.WIDGET_ID_EXPLICIT_BIT
-	sheet_scroll_zoned, _ := scene.zone(&fc.sctx, ui.box(sheet_scroll, st = ui.Style{flex = f32(1), align_items = .Stretch}), scroll_zone_id)
+	sheet_scroll_zoned, _ := scene.zone(&fc.sctx, sheet_scroll, scroll_zone_id)
 
 	return ui.col(
-		sheet_scroll_zoned,
+		ui.box(sheet_scroll_zoned, st = ui.Style{flex = f32(1), align_items = .Stretch}),
 		build_action_dock(st, role, detail_w),
 		st = ui.Style{flex = f32(1), background = p.bg, align_items = .Stretch},
 	)
