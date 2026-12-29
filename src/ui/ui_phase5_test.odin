@@ -406,6 +406,107 @@ test_phase5_in_app_schedule_catchup_and_ui_run_now :: proc(t: ^testing.T) {
 	testing.expect(t, app_state_export_schedule_for_device(&st, sid))
 }
 
+@(test)
+test_schedule_idle_wake_deadline_and_backoff :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	now_unix := i64(1_700_000_000)
+	now_ns := i64(50_000_000_000)
+
+	w0, d0 := next_schedule_wake_ns(nil, now_unix, now_ns)
+	testing.expect(t, w0 == 0 && !d0)
+
+	disabled_only := [2]model.Hunt_Schedule{
+		{id = 1, enabled = false, next_run_at = now_unix + 30},
+		{id = 2, enabled = true, next_run_at = 0},
+	}
+	w1, d1 := next_schedule_wake_ns(disabled_only[:], now_unix, now_ns)
+	testing.expect(t, w1 == 0 && !d1)
+
+	mixed := [3]model.Hunt_Schedule{
+		{id = 1, enabled = false, next_run_at = now_unix + 10},
+		{id = 2, enabled = true, next_run_at = now_unix + 180},
+		{id = 3, enabled = true, next_run_at = now_unix + 45},
+	}
+	w2, d2 := next_schedule_wake_ns(mixed[:], now_unix, now_ns)
+	testing.expect(t, !d2 && w2 == now_ns + 45 * 1_000_000_000)
+
+	far_future := [1]model.Hunt_Schedule{
+		{id = 1, enabled = true, next_run_at = now_unix + 10_000},
+	}
+	w3, d3 := next_schedule_wake_ns(far_future[:], now_unix, now_ns)
+	testing.expect(t, !d3 && w3 == now_ns + 3600 * 1_000_000_000)
+
+	due_sched := [1]model.Hunt_Schedule{
+		{id = 1, enabled = true, next_run_at = now_unix - 5},
+	}
+	w4, d4 := next_schedule_wake_ns(due_sched[:], now_unix, now_ns)
+	testing.expect(t, d4 && w4 == now_ns)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s)))
+
+	profs, _ := store.list_profiles(s, context.allocator)
+	defer {
+		for i in 0 ..< len(profs) { model.destroy_profile(&profs[i]) }
+		delete(profs)
+	}
+	pid := profs[0].id
+	cur_ts := time.to_unix_seconds(time.now())
+	_, serr := store.upsert_schedule(s, pid, model.Hunt_Schedule{
+		name           = "Future Wake",
+		cadence        = .Daily,
+		interval_hours = 24,
+		run_hour       = 8,
+		run_minute     = 0,
+		enabled        = true,
+		next_run_at    = cur_ts + 45,
+	})
+	testing.expect(t, db.error_ok(serr))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+	st.settings.reduced_motion = true
+	st.view = .Trends
+
+	tl_p5_state = &st
+	defer tl_p5_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = p5_test_view,
+	}, viewport = {1440, 900}))
+	defer jatelo.test_app_destroy(&ta)
+
+	ta.bundle.anim.reduced_motion = true
+	jatelo.test_app_step_frame(&ta)
+	dl_future := ta.ws_store.next_frame_deadline_ns
+	testing.expect(t, dl_future != 1)
+	testing.expect(t, dl_future >= ta.now_ns + 40_000_000_000 && dl_future <= ta.now_ns + 46_000_000_000)
+
+	st.schedules[0].enabled = false
+	jatelo.test_app_step_frame(&ta)
+	testing.expect_value(t, ta.ws_store.next_frame_deadline_ns, i64(0))
+
+	st.schedules[0].enabled = true
+	st.schedules[0].id = 999_999
+	st.schedules[0].next_run_at = cur_ts - 60
+	jatelo.test_app_step_frame(&ta)
+	testing.expect_value(t, ta.ws_store.next_frame_deadline_ns, ta.now_ns + 15_000_000_000)
+
+	jatelo.test_app_advance_ms(&ta, 5000)
+	testing.expect_value(t, ta.ws_store.next_frame_deadline_ns, st.last_schedule_tick_ns + 15_000_000_000)
+}
+
 @(private="file")
 op_stub_runner :: proc(user: rawptr, op_uri: string, timeout_ms: i32, allocator: mem.Allocator) -> (string, int, sec.Sec_Error) {
 	_ = user

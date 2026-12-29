@@ -2512,6 +2512,29 @@ app_state_run_schedule_now :: proc(st: ^App_State, schedule_id: i64) -> bool {
 	return false
 }
 
+@(private="package")
+next_schedule_wake_ns :: proc(schedules: []model.Hunt_Schedule, now_unix: i64, now_ns: i64) -> (wake_ns: i64, has_due: bool) {
+	has_min := false
+	min_next: i64 = 0
+	for sc in schedules {
+		if !sc.enabled || sc.next_run_at <= 0 {
+			continue
+		}
+		if !has_min || sc.next_run_at < min_next {
+			min_next = sc.next_run_at
+			has_min = true
+		}
+	}
+	if !has_min {
+		return 0, false
+	}
+	if min_next <= now_unix {
+		return now_ns, true
+	}
+	delta_s := min(min_next - now_unix, i64(3600))
+	return now_ns + delta_s * 1_000_000_000, false
+}
+
 app_state_tick_schedules :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 	if st == nil || st.db_store == nil || len(st.schedules) == 0 {
 		return
@@ -2520,18 +2543,31 @@ app_state_tick_schedules :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		return
 	}
 	now_ns := fc.sctx.now_ns if (fc != nil && fc.sctx.now_ns > 0) else time.now()._nsec
-	if st.schedules_checked_once && now_ns - st.last_schedule_tick_ns < 15_000_000_000 {
-		return
-	}
-	st.schedules_checked_once = true
-	st.last_schedule_tick_ns = now_ns
-
 	now_unix := time.to_unix_seconds(time.now())
-	for sc in st.schedules {
-		if hunt.is_schedule_due(sc, now_unix) {
-			_ = app_state_run_schedule_now(st, sc.id)
+	wake_ns, has_due := next_schedule_wake_ns(st.schedules[:], now_unix, now_ns)
+	if has_due {
+		if st.schedules_checked_once && now_ns >= st.last_schedule_tick_ns && now_ns - st.last_schedule_tick_ns < 15_000_000_000 {
+			if fc != nil && fc.sctx.widgets != nil {
+				scene.widget_request_frame_at(&fc.sctx, st.last_schedule_tick_ns + 15_000_000_000)
+			}
 			return
 		}
+		st.schedules_checked_once = true
+		st.last_schedule_tick_ns = now_ns
+		for sc in st.schedules {
+			if hunt.is_schedule_due(sc, now_unix) {
+				if app_state_run_schedule_now(st, sc.id) {
+					return
+				}
+			}
+		}
+		if fc != nil && fc.sctx.widgets != nil {
+			scene.widget_request_frame_at(&fc.sctx, now_ns + 15_000_000_000)
+		}
+		return
+	}
+	if wake_ns > 0 && fc != nil && fc.sctx.widgets != nil {
+		scene.widget_request_frame_at(&fc.sctx, wake_ns)
 	}
 }
 
