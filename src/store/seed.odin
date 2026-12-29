@@ -1,8 +1,23 @@
 package wa_store
 
+import "core:crypto/hash"
+import "core:encoding/hex"
+import "core:strings"
 import "jatelo:db"
 import "../model"
 import "../sec"
+
+@(private="file")
+seed_resume_sha256 :: proc(text: string, allocator := context.temp_allocator) -> string {
+	trimmed := strings.trim_space(text)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	digest: [32]u8
+	hash.hash_string_to_buffer(.SHA256, trimmed, digest[:])
+	encoded := hex.encode(digest[:], allocator)
+	return strings.to_lower(string(encoded), allocator)
+}
 
 @(private="file")
 Seed_Ctx :: struct {
@@ -218,6 +233,73 @@ seed_demo_profiles :: proc(s: ^Store) -> db.Error {
 
 				if ferr := sync_role_fts_locked(c, rid, omit_notes); !db.error_ok(ferr) {
 					return ferr
+				}
+			}
+
+			r_hash := seed_resume_sha256(ps.resume_text, context.temp_allocator)
+			target_titles := "Engineering Director, VP Engineering, Head of Platform"
+			target_kws := "distributed systems, platform, cloud, remote, leadership"
+			pref_ind := "developer tools, cloud infrastructure, security"
+			min_comp := 260
+			if ps.slug != "devon-park" {
+				target_titles = "Executive Assistant, Chief of Staff, Operations Lead"
+				target_kws = "executive operations, calendar, board prep, remote, travel"
+				pref_ind = "design studios, climate, creative technology"
+				min_comp = 120
+			}
+			enc_b, t_ver, et1 := encrypt_col(p.cipher, "", pid, "profile_taste", "learned_boosts", context.temp_allocator)
+			if !db.error_ok(et1) { return et1 }
+			enc_p, _, et2 := encrypt_col(p.cipher, "", pid, "profile_taste", "learned_penalties", context.temp_allocator)
+			if !db.error_ok(et2) { return et2 }
+			if _, terr := db.exec(
+				c,
+				`INSERT OR IGNORE INTO profile_taste(
+					profile_id, target_titles, target_keywords, avoid_keywords,
+					preferred_industries, avoided_industries, preferred_work_mode,
+					min_comp_k, learned_boosts, learned_penalties, resume_hash,
+					enc_version, updated_at
+				) VALUES(?, ?, ?, '', ?, '', 'Remote', ?, ?, ?, ?, ?, datetime('now'))`,
+				db.arg(pid),
+				db.arg(target_titles),
+				db.arg(target_kws),
+				db.arg(pref_ind),
+				db.arg(min_comp),
+				db.arg(enc_b),
+				db.arg(enc_p),
+				db.arg(r_hash),
+				db.arg(t_ver),
+			); !db.error_ok(terr) {
+				return terr
+			}
+
+			Seed_Source :: struct {
+				kind:        string,
+				slug_or_url: string,
+				label:       string,
+			}
+			sources := [3]Seed_Source{
+				{kind = "ashby", slug_or_url = "northstar-cloud", label = "Northstar Cloud (Ashby)"},
+				{kind = "greenhouse", slug_or_url = "vela-systems", label = "Vela Systems (Greenhouse)"},
+				{kind = "hn_algolia", slug_or_url = "Who is hiring remote", label = "HN Who is Hiring"},
+			}
+			if ps.slug != "devon-park" {
+				sources = [3]Seed_Source{
+					{kind = "ashby", slug_or_url = "linden-studio", label = "Linden Studio (Ashby)"},
+					{kind = "lever", slug_or_url = "harbor-design", label = "Harbor Design (Lever)"},
+					{kind = "hn_algolia", slug_or_url = "Who is hiring remote operations", label = "HN Remote Operations"},
+				}
+			}
+			for src in sources {
+				if _, serr := db.exec(
+					c,
+					`INSERT OR IGNORE INTO job_sources(profile_id, kind, slug_or_url, label, enabled, auto_discovered, last_checked_at, last_error, created_at)
+					 VALUES(?, ?, ?, ?, 1, 0, '', '', datetime('now'))`,
+					db.arg(pid),
+					db.arg(src.kind),
+					db.arg(src.slug_or_url),
+					db.arg(src.label),
+				); !db.error_ok(serr) {
+					return serr
 				}
 			}
 		}

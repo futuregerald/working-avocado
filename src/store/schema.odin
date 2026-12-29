@@ -2,7 +2,7 @@ package wa_store
 
 import "jatelo:db"
 
-CURRENT_SCHEMA_VERSION :: 1
+CURRENT_SCHEMA_VERSION :: 2
 
 @(private="file")
 DDL_MIGRATIONS_TABLE :: `
@@ -197,6 +197,44 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	updated_at TEXT NOT NULL DEFAULT ''
 );`
 
+@(private="file")
+DDL_V2 :: `
+CREATE TABLE IF NOT EXISTS job_sources (
+	id              INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id      INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+	kind            TEXT NOT NULL DEFAULT 'ashby',
+	slug_or_url     TEXT NOT NULL,
+	label           TEXT NOT NULL DEFAULT '',
+	enabled         INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+	auto_discovered INTEGER NOT NULL DEFAULT 0 CHECK (auto_discovered IN (0, 1)),
+	last_checked_at TEXT NOT NULL DEFAULT '',
+	last_error      TEXT NOT NULL DEFAULT '',
+	created_at      TEXT NOT NULL DEFAULT '',
+	UNIQUE(profile_id, kind, slug_or_url)
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_sources_profile
+	ON job_sources(profile_id, enabled DESC, id ASC);
+
+CREATE TABLE IF NOT EXISTS profile_taste (
+	profile_id           INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+	target_titles        TEXT NOT NULL DEFAULT '',
+	target_keywords      TEXT NOT NULL DEFAULT '',
+	avoid_keywords       TEXT NOT NULL DEFAULT '',
+	preferred_industries TEXT NOT NULL DEFAULT '',
+	avoided_industries   TEXT NOT NULL DEFAULT '',
+	preferred_work_mode  TEXT NOT NULL DEFAULT 'Remote',
+	min_comp_k           INTEGER NOT NULL DEFAULT 0,
+	learned_boosts       TEXT NOT NULL DEFAULT '',
+	learned_penalties    TEXT NOT NULL DEFAULT '',
+	resume_hash          TEXT NOT NULL DEFAULT '',
+	enc_version          INTEGER NOT NULL DEFAULT 0,
+	updated_at           TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_roles_profile_url
+	ON roles(profile_id, apply_url);`
+
 schema_version :: proc(conn: ^db.DB) -> (int, db.Error) {
 	if conn == nil {
 		return 0, db.make_error(.Closed, "database connection is nil")
@@ -230,8 +268,15 @@ migrate_schema :: proc(conn: ^db.DB) -> db.Error {
 		if inside_ver >= CURRENT_SCHEMA_VERSION {
 			return {}
 		}
-		if err := db.exec_ddl(c, DDL_V1); !db.error_ok(err) {
-			return err
+		if inside_ver < 1 {
+			if err := db.exec_ddl(c, DDL_V1); !db.error_ok(err) {
+				return err
+			}
+		}
+		if inside_ver < 2 {
+			if err := db.exec_ddl(c, DDL_V2); !db.error_ok(err) {
+				return err
+			}
 		}
 		_, ierr := db.exec(
 			c,

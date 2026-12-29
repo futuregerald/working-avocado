@@ -205,6 +205,64 @@ Feedback_Event :: struct {
 	created_at: string,
 }
 
+Job_Source_Kind :: enum u8 {
+	Ashby,
+	Greenhouse,
+	Lever,
+	HN_Algolia,
+	Careers_URL,
+	RSS_Blog,
+}
+
+Job_Source :: struct {
+	id:              i64,
+	profile_id:      i64,
+	kind:            Job_Source_Kind,
+	slug_or_url:     string,
+	label:           string,
+	enabled:         bool,
+	auto_discovered: bool,
+	last_checked_at: string,
+	last_error:      string,
+	created_at:      string,
+}
+
+Profile_Taste :: struct {
+	profile_id:           i64,
+	target_titles:        string,
+	target_keywords:      string,
+	avoid_keywords:       string,
+	preferred_industries: string,
+	avoided_industries:   string,
+	preferred_work_mode:  Work_Mode,
+	min_comp_k:           int,
+	learned_boosts:       string,
+	learned_penalties:    string,
+	resume_hash:          string,
+	updated_at:           string,
+}
+
+Role_Fit_Update :: struct {
+	role_id:      i64,
+	fit_score:    int,
+	fit_tier:     Fit_Tier,
+	why_fits:     string,
+	stretch_note: string,
+	vibe_source:  string,
+	vibe_text:    string,
+}
+
+Feedback_Signal :: struct {
+	role_id:  i64,
+	company:  string,
+	title:    string,
+	source:   string,
+	location: string,
+	why_fits: string,
+	kind:     Feedback_Kind,
+	reason:   string,
+}
+
 App_Settings :: struct {
 	dark_theme:           bool,
 	reduced_motion:       bool,
@@ -556,4 +614,132 @@ destroy_offer_summary :: proc(s: ^Offer_Summary, alloc := context.allocator) {
 	if s == nil { return }
 	free_str(&s.company, alloc)
 	free_str(&s.title, alloc)
+}
+
+job_source_kind_label :: proc(k: Job_Source_Kind) -> string {
+	switch k {
+	case .Ashby:       return "ashby"
+	case .Greenhouse:  return "greenhouse"
+	case .Lever:       return "lever"
+	case .HN_Algolia:  return "hn_algolia"
+	case .Careers_URL: return "careers_url"
+	case .RSS_Blog:    return "rss_blog"
+	}
+	return "ashby"
+}
+
+job_source_kind_from_label :: proc(label: string) -> Job_Source_Kind {
+	t := strings.to_lower(strings.trim_space(label), context.temp_allocator)
+	switch t {
+	case "greenhouse":            return .Greenhouse
+	case "lever":                 return .Lever
+	case "hn_algolia", "hn":      return .HN_Algolia
+	case "careers_url", "careers": return .Careers_URL
+	case "rss_blog", "rss", "blog": return .RSS_Blog
+	case:                         return .Ashby
+	}
+}
+
+destroy_job_source :: proc(js: ^Job_Source, alloc := context.allocator) {
+	if js == nil { return }
+	free_str(&js.slug_or_url, alloc)
+	free_str(&js.label, alloc)
+	free_str(&js.last_checked_at, alloc)
+	free_str(&js.last_error, alloc)
+	free_str(&js.created_at, alloc)
+}
+
+destroy_profile_taste :: proc(pt: ^Profile_Taste, alloc := context.allocator) {
+	if pt == nil { return }
+	free_str(&pt.target_titles, alloc)
+	free_str(&pt.target_keywords, alloc)
+	free_str(&pt.avoid_keywords, alloc)
+	free_str(&pt.preferred_industries, alloc)
+	free_str(&pt.avoided_industries, alloc)
+	free_str(&pt.learned_boosts, alloc)
+	free_str(&pt.learned_penalties, alloc)
+	free_str(&pt.resume_hash, alloc)
+	free_str(&pt.updated_at, alloc)
+}
+
+destroy_feedback_signal :: proc(fs: ^Feedback_Signal, alloc := context.allocator) {
+	if fs == nil { return }
+	free_str(&fs.company, alloc)
+	free_str(&fs.title, alloc)
+	free_str(&fs.source, alloc)
+	free_str(&fs.location, alloc)
+	free_str(&fs.why_fits, alloc)
+	free_str(&fs.reason, alloc)
+}
+
+@(private="file")
+is_tracking_query_param :: proc(key: string) -> bool {
+	lower := strings.to_lower(key, context.temp_allocator)
+	if strings.has_prefix(lower, "utm_") {
+		return true
+	}
+	switch lower {
+	case "ref", "gh_src", "fbclid", "gclid", "mc_cid", "mc_eid":
+		return true
+	}
+	return false
+}
+
+canonicalize_job_url :: proc(raw_url: string, allocator := context.temp_allocator) -> string {
+	trimmed := strings.trim_space(raw_url)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	if frag_idx := strings.index_byte(trimmed, '#'); frag_idx >= 0 {
+		trimmed = trimmed[:frag_idx]
+	}
+	scheme_sep := strings.index(trimmed, "://")
+	if scheme_sep <= 0 {
+		return strings.clone(strings.trim_right(trimmed, "/"), allocator)
+	}
+	scheme := strings.to_lower(trimmed[:scheme_sep], context.temp_allocator)
+	rest := trimmed[scheme_sep + 3:]
+
+	query := ""
+	if q_idx := strings.index_byte(rest, '?'); q_idx >= 0 {
+		query = rest[q_idx + 1:]
+		rest = rest[:q_idx]
+	}
+
+	host := rest
+	path := ""
+	if slash_idx := strings.index_byte(rest, '/'); slash_idx >= 0 {
+		host = rest[:slash_idx]
+		path = rest[slash_idx:]
+	}
+	host_lower := strings.to_lower(host, context.temp_allocator)
+	clean_path := strings.trim_right(path, "/")
+
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, len(trimmed) + 4, allocator)
+	strings.write_string(&sb, scheme)
+	strings.write_string(&sb, "://")
+	strings.write_string(&sb, host_lower)
+	strings.write_string(&sb, clean_path)
+
+	if len(query) > 0 {
+		pairs := strings.split(query, "&", context.temp_allocator)
+		wrote_q := false
+		for pair in pairs {
+			if len(pair) == 0 {
+				continue
+			}
+			key := pair
+			if eq := strings.index_byte(pair, '='); eq >= 0 {
+				key = pair[:eq]
+			}
+			if is_tracking_query_param(key) {
+				continue
+			}
+			strings.write_byte(&sb, '&' if wrote_q else '?')
+			strings.write_string(&sb, pair)
+			wrote_q = true
+		}
+	}
+	return strings.to_string(sb)
 }

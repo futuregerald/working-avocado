@@ -130,7 +130,8 @@ sync_role_fts_locked :: proc(conn: ^db.DB, role_id: i64, omit_notes := false) ->
 	src, found, qerr := db.query_one(
 		FTS_Source_Row,
 		conn,
-		`SELECT r.company, r.title, r.why_fits, r.vibe_text, r.full_jd_mandate,
+		`SELECT r.company, r.title, r.why_fits, r.vibe_text,
+		        TRIM(r.full_jd_mandate || ' ' || r.full_jd_responsibilities || ' ' || r.full_jd_requirements) AS full_jd_mandate,
 		        CASE WHEN ? = 1 THEN '' ELSE COALESCE((SELECT GROUP_CONCAT(n.body, ' ') FROM role_notes n WHERE n.profile_id = r.profile_id AND n.role_id = r.id AND n.enc_version = 0 AND n.body NOT LIKE 'waenc1:%'), '') END AS notes_text
 		 FROM roles r WHERE r.id = ?`,
 		db.arg(omit_notes),
@@ -697,4 +698,308 @@ set_role_feedback :: proc(
 		}
 		return {}
 	})
+}
+
+@(private="file")
+Update_JD_Ctx :: struct {
+	profile_id:       i64,
+	role_id:          i64,
+	mandate:          string,
+	responsibilities: string,
+	requirements:     string,
+	benefits:         string,
+	omit_notes:       bool,
+}
+
+update_role_full_jd :: proc(
+	s: ^Store,
+	profile_id: i64,
+	role_id: i64,
+	mandate: string,
+	responsibilities: string,
+	requirements: string,
+	benefits: string,
+) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	ctx := Update_JD_Ctx{
+		profile_id       = profile_id,
+		role_id          = role_id,
+		mandate          = mandate,
+		responsibilities = responsibilities,
+		requirements     = requirements,
+		benefits         = benefits,
+		omit_notes       = is_encrypted(s),
+	}
+	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Update_JD_Ctx)u
+		res, uerr := db.exec(
+			c,
+			`UPDATE roles
+			 SET full_jd_mandate = ?, full_jd_responsibilities = ?, full_jd_requirements = ?, full_jd_benefits = ?, updated_at = datetime('now')
+			 WHERE id = ? AND profile_id = ?`,
+			db.arg(p.mandate),
+			db.arg(p.responsibilities),
+			db.arg(p.requirements),
+			db.arg(p.benefits),
+			db.arg(p.role_id),
+			db.arg(p.profile_id),
+		)
+		if !db.error_ok(uerr) {
+			return uerr
+		}
+		if res.rows_affected == 0 {
+			return db.make_error(.Not_Found, "role not found in profile")
+		}
+		return sync_role_fts_locked(c, p.role_id, p.omit_notes)
+	})
+}
+
+@(private="file")
+Update_Fit_Ctx :: struct {
+	profile_id: i64,
+	updates:    []model.Role_Fit_Update,
+	omit_notes: bool,
+}
+
+update_role_fit_scores :: proc(
+	s: ^Store,
+	profile_id: i64,
+	updates: []model.Role_Fit_Update,
+) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	if len(updates) == 0 {
+		return {}
+	}
+	ctx := Update_Fit_Ctx{
+		profile_id = profile_id,
+		updates    = updates,
+		omit_notes = is_encrypted(s),
+	}
+	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Update_Fit_Ctx)u
+		for upd in p.updates {
+			res, uerr := db.exec(
+				c,
+				`UPDATE roles
+				 SET fit_score = ?,
+				     fit_tier = ?,
+				     why_fits = ?,
+				     stretch_note = ?,
+				     vibe_source = CASE WHEN ? != '' THEN ? ELSE vibe_source END,
+				     vibe_text = CASE WHEN ? != '' THEN ? ELSE vibe_text END,
+				     updated_at = datetime('now')
+				 WHERE id = ? AND profile_id = ?`,
+				db.arg(upd.fit_score),
+				db.arg(model.fit_tier_label(upd.fit_tier)),
+				db.arg(upd.why_fits),
+				db.arg(upd.stretch_note),
+				db.arg(upd.vibe_source),
+				db.arg(upd.vibe_source),
+				db.arg(upd.vibe_text),
+				db.arg(upd.vibe_text),
+				db.arg(upd.role_id),
+				db.arg(p.profile_id),
+			)
+			if !db.error_ok(uerr) {
+				return uerr
+			}
+			if res.rows_affected > 0 {
+				if ferr := sync_role_fts_locked(c, upd.role_id, p.omit_notes); !db.error_ok(ferr) {
+					return ferr
+				}
+			}
+		}
+		return {}
+	})
+}
+
+@(private="file")
+Upsert_Disc_Role_Ctx :: struct {
+	profile_id:   i64,
+	role:         model.Role,
+	canon_url:    string,
+	omit_notes:   bool,
+	out_id:       i64,
+	inserted_new: bool,
+}
+
+upsert_discovered_role :: proc(
+	s: ^Store,
+	profile_id: i64,
+	role: model.Role,
+) -> (i64, bool, db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, false, db.make_error(.Closed, "store is closed")
+	}
+	if len(strings.trim_space(role.company)) == 0 || len(strings.trim_space(role.title)) == 0 {
+		return 0, false, db.make_error(.Invalid_Arg, "role company and title are required")
+	}
+	canon := model.canonicalize_job_url(role.apply_url, context.temp_allocator)
+	ctx := Upsert_Disc_Role_Ctx{
+		profile_id = profile_id,
+		role       = role,
+		canon_url  = canon,
+		omit_notes = is_encrypted(s),
+	}
+	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Upsert_Disc_Role_Ctx)u
+		r := p.role
+		existing_id: i64
+		found := false
+		if len(p.canon_url) > 0 {
+			eid, ok, qerr := db.query_one(
+				i64,
+				c,
+				"SELECT id FROM roles WHERE profile_id = ? AND apply_url = ? LIMIT 1",
+				db.arg(p.profile_id),
+				db.arg(p.canon_url),
+			)
+			if !db.error_ok(qerr) {
+				return qerr
+			}
+			if ok {
+				existing_id = eid
+				found = true
+			}
+		}
+		if !found {
+			eid, ok, qerr := db.query_one(
+				i64,
+				c,
+				"SELECT id FROM roles WHERE profile_id = ? AND LOWER(company) = LOWER(?) AND LOWER(title) = LOWER(?) LIMIT 1",
+				db.arg(p.profile_id),
+				db.arg(strings.trim_space(r.company)),
+				db.arg(strings.trim_space(r.title)),
+			)
+			if !db.error_ok(qerr) {
+				return qerr
+			}
+			if ok {
+				existing_id = eid
+				found = true
+			}
+		}
+		if found {
+			p.out_id = existing_id
+			p.inserted_new = false
+			return {}
+		}
+
+		eff_slug := r.slug
+		if len(eff_slug) == 0 {
+			eff_slug = make_slug(fmt.tprintf("%s-%s", r.company, r.title), context.temp_allocator)
+		}
+		eff_age := r.age_label if len(r.age_label) > 0 else "Today"
+		res, ierr := db.exec(
+			c,
+			`INSERT INTO roles(
+				profile_id, slug, company, title, comp_display, pay_max_k,
+				location, work_mode, fit_score, fit_tier, age_label, age_days,
+				stage, stage_note, source, org_note, apply_url, why_fits,
+				vibe_source, vibe_text, stretch_note, full_jd_mandate,
+				full_jd_responsibilities, full_jd_requirements, full_jd_benefits,
+				feedback, is_new, sort_order, created_at, updated_at
+			) VALUES(
+				?, ?, ?, ?, ?, ?,
+				?, ?, ?, ?, ?, ?,
+				?, ?, ?, ?, ?, ?,
+				?, ?, ?, ?,
+				?, ?, ?,
+				?, 1, ?, datetime('now'), datetime('now')
+			)`,
+			db.arg(p.profile_id),
+			db.arg(eff_slug),
+			db.arg(strings.trim_space(r.company)),
+			db.arg(strings.trim_space(r.title)),
+			db.arg(r.comp_display),
+			db.arg(r.pay_max_k),
+			db.arg(r.location),
+			db.arg(model.work_mode_label(r.work_mode)),
+			db.arg(r.fit_score),
+			db.arg(model.fit_tier_label(r.fit_tier)),
+			db.arg(eff_age),
+			db.arg(r.age_days),
+			db.arg(model.stage_label(r.stage)),
+			db.arg(r.stage_note),
+			db.arg(r.source),
+			db.arg(r.org_note),
+			db.arg(p.canon_url),
+			db.arg(r.why_fits),
+			db.arg(r.vibe_source),
+			db.arg(r.vibe_text),
+			db.arg(r.stretch_note),
+			db.arg(r.full_jd_mandate),
+			db.arg(r.full_jd_responsibilities),
+			db.arg(r.full_jd_requirements),
+			db.arg(r.full_jd_benefits),
+			db.arg(model.feedback_label(r.feedback)),
+			db.arg(r.sort_order),
+		)
+		if !db.error_ok(ierr) {
+			return ierr
+		}
+		p.out_id = res.last_insert_rowid
+		p.inserted_new = true
+		return sync_role_fts_locked(c, p.out_id, p.omit_notes)
+	})
+	return ctx.out_id, ctx.inserted_new, err
+}
+
+@(private="file")
+Feedback_Signal_Row :: struct {
+	role_id:  i64,
+	company:  string,
+	title:    string,
+	source:   string,
+	location: string,
+	why_fits: string,
+	feedback: string,
+	reason:   string,
+}
+
+list_feedback_signals :: proc(
+	s: ^Store,
+	profile_id: i64,
+	allocator := context.allocator,
+) -> ([]model.Feedback_Signal, db.Error) {
+	if s == nil || s.conn == nil {
+		return nil, db.make_error(.Closed, "store is closed")
+	}
+	rows, err := db.query(
+		Feedback_Signal_Row,
+		s.conn,
+		`SELECT r.id AS role_id, r.company, r.title, r.source, r.location, r.why_fits, r.feedback,
+		        COALESCE((SELECT fe.reason FROM feedback_events fe
+		                  WHERE fe.profile_id = r.profile_id AND fe.role_id = r.id AND LOWER(fe.kind) = LOWER(r.feedback)
+		                  ORDER BY fe.id DESC LIMIT 1), '') AS reason
+		 FROM roles r
+		 WHERE r.profile_id = ? AND LOWER(r.feedback) IN ('like', 'pass')
+		 ORDER BY r.id ASC`,
+		db.arg(profile_id),
+		allocator = allocator,
+	)
+	if !db.error_ok(err) || len(rows) == 0 {
+		return nil, err
+	}
+	out := make([]model.Feedback_Signal, len(rows), allocator)
+	for r, i in rows {
+		k := model.feedback_from_label(strings.to_lower(r.feedback, context.temp_allocator))
+		if len(r.feedback) > 0 { delete(r.feedback, allocator) }
+		out[i] = model.Feedback_Signal{
+			role_id  = r.role_id,
+			company  = r.company,
+			title    = r.title,
+			source   = r.source,
+			location = r.location,
+			why_fits = r.why_fits,
+			kind     = k,
+			reason   = r.reason,
+		}
+	}
+	delete(rows, allocator)
+	return out, {}
 }

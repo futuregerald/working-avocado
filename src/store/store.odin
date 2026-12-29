@@ -140,12 +140,13 @@ has_encrypted_rows :: proc(s: ^Store) -> (bool, db.Error) {
 	if s == nil || s.conn == nil {
 		return false, db.make_error(.Closed, "store is closed")
 	}
-	queries := [5]string{
+	queries := [6]string{
 		"SELECT 1 FROM resumes WHERE enc_version >= 1 OR file_path LIKE 'waenc1:%' OR body_text LIKE 'waenc1:%' LIMIT 1",
 		"SELECT 1 FROM cover_letters WHERE enc_version >= 1 OR body LIKE 'waenc1:%' LIMIT 1",
 		"SELECT 1 FROM role_notes WHERE enc_version >= 1 OR body LIKE 'waenc1:%' LIMIT 1",
 		"SELECT 1 FROM offer_details WHERE enc_version >= 1 OR notes LIKE 'waenc1:%' LIMIT 1",
 		"SELECT 1 FROM offer_vault_items WHERE enc_version >= 1 OR file_path LIKE 'waenc1:%' OR content LIKE 'waenc1:%' LIMIT 1",
+		"SELECT 1 FROM profile_taste WHERE enc_version >= 1 OR learned_boosts LIKE 'waenc1:%' OR learned_penalties LIKE 'waenc1:%' LIMIT 1",
 	}
 	for q in queries {
 		_, found, err := db.query_one(int, s.conn, q)
@@ -205,6 +206,13 @@ Mig_Vault_Row :: struct {
 	profile_id: i64,
 	file_path:  string,
 	content:    string,
+}
+
+@(private="file")
+Mig_Taste_Row :: struct {
+	profile_id:        i64,
+	learned_boosts:    string,
+	learned_penalties: string,
 }
 
 @(private="file")
@@ -374,6 +382,41 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 				db.arg(efp),
 				db.arg(ect),
 				db.arg(row.id),
+			); !db.error_ok(uerr) {
+				return uerr
+			}
+			p.migrated += 1
+		}
+
+		t_rows, terr := db.query(
+			Mig_Taste_Row,
+			c,
+			"SELECT profile_id, learned_boosts, learned_penalties FROM profile_taste WHERE enc_version = 0",
+			allocator = context.temp_allocator,
+		)
+		if !db.error_ok(terr) {
+			return terr
+		}
+		defer db.free_rows(Mig_Taste_Row, t_rows, context.temp_allocator)
+		for row in t_rows {
+			eb := row.learned_boosts
+			if len(eb) > 0 {
+				enc_v, _, e1 := encrypt_col(p.cipher, eb, row.profile_id, "profile_taste", "learned_boosts", context.temp_allocator)
+				if !db.error_ok(e1) { return e1 }
+				eb = enc_v
+			}
+			ep := row.learned_penalties
+			if len(ep) > 0 {
+				enc_v, _, e2 := encrypt_col(p.cipher, ep, row.profile_id, "profile_taste", "learned_penalties", context.temp_allocator)
+				if !db.error_ok(e2) { return e2 }
+				ep = enc_v
+			}
+			if _, uerr := db.exec(
+				c,
+				"UPDATE profile_taste SET learned_boosts = ?, learned_penalties = ?, enc_version = 1 WHERE profile_id = ?",
+				db.arg(eb),
+				db.arg(ep),
+				db.arg(row.profile_id),
 			); !db.error_ok(uerr) {
 				return uerr
 			}
