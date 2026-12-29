@@ -46,6 +46,8 @@ App_State :: struct {
 	roles:                [dynamic]model.Role,
 	visible_role_indices: [dynamic]int,
 	selected_role_id:     i64,
+	cover_letter_role_ids: map[i64]bool,
+	offer_summaries:      [dynamic]model.Offer_Summary,
 
 	notes:                [dynamic]model.Role_Note,
 	cover_letter:         model.Cover_Letter,
@@ -139,6 +141,33 @@ clear_roles :: proc(st: ^App_State) {
 }
 
 @(private="file")
+clear_summaries :: proc(st: ^App_State) {
+	clear(&st.cover_letter_role_ids)
+	for i in 0 ..< len(st.offer_summaries) {
+		model.destroy_offer_summary(&st.offer_summaries[i], st.allocator)
+	}
+	clear(&st.offer_summaries)
+}
+
+clear_role_composer_drafts :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	a := st.allocator
+	set_owned_str(&st.new_note_draft, "", a)
+	st.new_note_ai_learn = false
+	st.editing_note_id = 0
+	set_owned_str(&st.editing_note_draft, "", a)
+	st.vault_paste_open = false
+	set_owned_str(&st.vault_title_draft, "", a)
+	set_owned_str(&st.vault_category_draft, "", a)
+	set_owned_str(&st.vault_body_draft, "", a)
+	st.expanded_vault_id = 0
+	st.open_prep_idx = 0
+	st.dock_stage_pop_open = false
+}
+
+@(private="file")
 clear_role_details :: proc(st: ^App_State) {
 	for i in 0 ..< len(st.notes) {
 		model.destroy_role_note(&st.notes[i], st.allocator)
@@ -168,17 +197,19 @@ app_state_init :: proc(
 	allocator := context.allocator,
 ) {
 	st^ = App_State{
-		db_store             = db_store,
-		plat                 = plat,
-		profiles             = make([dynamic]model.Profile, 0, 4, allocator),
-		roles                = make([dynamic]model.Role, 0, 16, allocator),
-		visible_role_indices = make([dynamic]int, 0, 16, allocator),
-		notes                = make([dynamic]model.Role_Note, 0, 8, allocator),
-		prep_items           = make([dynamic]model.Prep_Item, 0, 8, allocator),
-		vault_items          = make([dynamic]model.Offer_Vault_Item, 0, 8, allocator),
-		prev_text_area_ids   = make([dynamic]scene.Widget_ID, 0, 16, allocator),
-		curr_text_area_ids   = make([dynamic]scene.Widget_ID, 0, 16, allocator),
-		allocator            = allocator,
+		db_store              = db_store,
+		plat                  = plat,
+		profiles              = make([dynamic]model.Profile, 0, 4, allocator),
+		roles                 = make([dynamic]model.Role, 0, 16, allocator),
+		visible_role_indices  = make([dynamic]int, 0, 16, allocator),
+		cover_letter_role_ids = make(map[i64]bool, 16, allocator),
+		offer_summaries       = make([dynamic]model.Offer_Summary, 0, 4, allocator),
+		notes                 = make([dynamic]model.Role_Note, 0, 8, allocator),
+		prep_items            = make([dynamic]model.Prep_Item, 0, 8, allocator),
+		vault_items           = make([dynamic]model.Offer_Vault_Item, 0, 8, allocator),
+		prev_text_area_ids    = make([dynamic]scene.Widget_ID, 0, 16, allocator),
+		curr_text_area_ids    = make([dynamic]scene.Widget_ID, 0, 16, allocator),
+		allocator             = allocator,
 	}
 	if db_store != nil {
 		loaded, err := store.load_settings(db_store, allocator)
@@ -208,6 +239,9 @@ app_state_destroy :: proc(st: ^App_State) {
 	clear_roles(st)
 	delete(st.roles)
 	delete(st.visible_role_indices)
+	clear_summaries(st)
+	delete(st.cover_letter_role_ids)
+	delete(st.offer_summaries)
 	clear_role_details(st)
 	delete(st.notes)
 	delete(st.prep_items)
@@ -307,7 +341,17 @@ app_state_reload_profiles :: proc(st: ^App_State) {
 		st.active_profile_idx = 0
 		clear_roles(st)
 		clear(&st.visible_role_indices)
+		clear_summaries(st)
+		clear_role_composer_drafts(st)
 		clear_role_details(st)
+		set_owned_str(&st.cover_letter_draft, "", st.allocator)
+		set_owned_str(&st.offer_base_draft, "", st.allocator)
+		set_owned_str(&st.offer_bonus_draft, "", st.allocator)
+		set_owned_str(&st.offer_signon_draft, "", st.allocator)
+		set_owned_str(&st.offer_equity_draft, "", st.allocator)
+		set_owned_str(&st.offer_deadline_draft, "", st.allocator)
+		set_owned_str(&st.offer_benefits_draft, "", st.allocator)
+		set_owned_str(&st.offer_notes_draft, "", st.allocator)
 		model.destroy_resume_record(&st.primary_resume, st.allocator)
 		st.primary_resume = {}
 		st.has_primary_resume = false
@@ -326,6 +370,28 @@ app_state_reload_profiles :: proc(st: ^App_State) {
 	st.active_profile_idx = found_idx
 	st.settings.active_profile_id = st.profiles[found_idx].id
 	app_state_reload_roles(st)
+}
+
+app_state_reload_summaries :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	clear_summaries(st)
+	prof, ok := active_profile(st)
+	if !ok {
+		return
+	}
+	if cl_ids, cerr := store.list_cover_letter_role_ids(st.db_store, prof.id, context.temp_allocator); db.error_ok(cerr) {
+		for rid in cl_ids {
+			st.cover_letter_role_ids[rid] = true
+		}
+	}
+	if sums, serr := store.list_offer_summaries(st.db_store, prof.id, st.allocator); db.error_ok(serr) && len(sums) > 0 {
+		for s in sums {
+			append(&st.offer_summaries, s)
+		}
+		delete(sums, st.allocator)
+	}
 }
 
 app_state_reload_roles :: proc(st: ^App_State) {
@@ -357,6 +423,7 @@ app_state_reload_roles :: proc(st: ^App_State) {
 		delete(all_roles, st.allocator)
 	}
 
+	app_state_reload_summaries(st)
 	app_state_recompute_visible_roles(st)
 	app_state_reload_selected_role_details(st)
 }
@@ -365,9 +432,15 @@ app_state_recompute_visible_roles :: proc(st: ^App_State) {
 	if st == nil {
 		return
 	}
+	prev_sel := st.selected_role_id
 	clear(&st.visible_role_indices)
 	prof, ok := active_profile(st)
 	if !ok || len(st.roles) == 0 {
+		st.selected_role_id = 0
+		if prev_sel != 0 {
+			clear_role_composer_drafts(st)
+			app_state_reload_selected_role_details(st)
+		}
 		return
 	}
 
@@ -409,6 +482,11 @@ app_state_recompute_visible_roles :: proc(st: ^App_State) {
 	} else if st.selected_role_id == 0 && len(st.roles) > 0 {
 		st.selected_role_id = st.roles[0].id
 	}
+
+	if st.selected_role_id != prev_sel {
+		clear_role_composer_drafts(st)
+		app_state_reload_selected_role_details(st)
+	}
 }
 
 app_state_reload_selected_role_details :: proc(st: ^App_State) {
@@ -416,6 +494,15 @@ app_state_reload_selected_role_details :: proc(st: ^App_State) {
 		return
 	}
 	clear_role_details(st)
+	set_owned_str(&st.cover_letter_draft, "", st.allocator)
+	set_owned_str(&st.offer_base_draft, "", st.allocator)
+	set_owned_str(&st.offer_bonus_draft, "", st.allocator)
+	set_owned_str(&st.offer_signon_draft, "", st.allocator)
+	set_owned_str(&st.offer_equity_draft, "", st.allocator)
+	set_owned_str(&st.offer_deadline_draft, "", st.allocator)
+	set_owned_str(&st.offer_benefits_draft, "", st.allocator)
+	set_owned_str(&st.offer_notes_draft, "", st.allocator)
+
 	prof, pok := active_profile(st)
 	role, rok := selected_role(st)
 	if !pok || !rok {
@@ -483,11 +570,8 @@ app_state_select_profile :: proc(st: ^App_State, profile_id: i64) {
 			st.filter = {}
 			set_owned_str(&st.search_query, "", st.allocator)
 			st.selected_role_id = 0
-			st.editing_note_id = 0
-			st.expanded_vault_id = 0
-			st.open_prep_idx = 0
-			st.dock_stage_pop_open = false
 			st.filter_popover_open = false
+			clear_role_composer_drafts(st)
 			app_state_persist_settings(st)
 			app_state_reload_roles(st)
 			return
@@ -503,10 +587,24 @@ app_state_select_role :: proc(st: ^App_State, role_id: i64) {
 		return
 	}
 	st.selected_role_id = role_id
-	st.editing_note_id = 0
-	st.expanded_vault_id = 0
-	st.open_prep_idx = 0
-	st.dock_stage_pop_open = false
+	clear_role_composer_drafts(st)
+	app_state_reload_selected_role_details(st)
+}
+
+app_state_jump_to_role :: proc(st: ^App_State, role_id: i64, view: Workspace_View, tab: Detail_Tab) {
+	if st == nil || role_id == 0 {
+		return
+	}
+	st.filter.fit = .All
+	st.filter.work_mode = .Any
+	st.filter.recency = .Any
+	st.filter.stage = nil
+	set_owned_str(&st.search_query, "", st.allocator)
+	st.view = view
+	st.detail_tab = tab
+	st.selected_role_id = role_id
+	clear_role_composer_drafts(st)
+	app_state_recompute_visible_roles(st)
 	app_state_reload_selected_role_details(st)
 }
 
@@ -545,11 +643,26 @@ is_any_text_editor_focused :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) -> bool {
 	return false
 }
 
-has_open_overlay :: proc(st: ^App_State) -> bool {
+has_open_select :: proc(fc: ^ui.Frame_Ctx) -> bool {
+	if fc == nil || fc.sctx.widgets == nil {
+		return false
+	}
+	for _, wst in fc.sctx.widgets.states {
+		if wst.kind == .Select && wst.open {
+			return true
+		}
+	}
+	return false
+}
+
+has_open_overlay :: proc(st: ^App_State, fc: ^ui.Frame_Ctx = nil) -> bool {
 	if st == nil {
 		return false
 	}
-	return st.palette_open || st.shortcuts_modal_open || st.settings_modal_open || st.filter_popover_open || st.dock_stage_pop_open
+	if st.palette_open || st.shortcuts_modal_open || st.settings_modal_open || st.filter_popover_open || st.dock_stage_pop_open {
+		return true
+	}
+	return has_open_select(fc)
 }
 
 trigger_primary_dock_action :: proc(st: ^App_State) {
@@ -634,6 +747,7 @@ process_pending_file_pick :: proc(st: ^App_State) {
 		})
 		if db.error_ok(verr) {
 			app_state_reload_selected_role_details(st)
+			app_state_reload_summaries(st)
 			show_toast(st, "Added file to Offer Vault (AI learning OFF)", base, .Success)
 		}
 	}
@@ -662,6 +776,9 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 	}
 
 	if .Escape in inp.keys_pressed {
+		if has_open_select(fc) {
+			return
+		}
 		if st.palette_open {
 			st.palette_open = false
 		} else if st.shortcuts_modal_open {
@@ -678,7 +795,7 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		return
 	}
 
-	if len(st.profiles) == 0 || has_open_overlay(st) || is_any_text_editor_focused(st, fc) {
+	if len(st.profiles) == 0 || has_open_overlay(st, fc) || is_any_text_editor_focused(st, fc) {
 		return
 	}
 
@@ -783,10 +900,17 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 
 @(private="package")
 parse_i64_loose :: proc(s: string) -> i64 {
+	trimmed := strings.trim_space(s)
+	if len(trimmed) == 0 || trimmed[0] == '-' {
+		return 0
+	}
 	sb: strings.Builder
-	strings.builder_init_len_cap(&sb, 0, len(s), context.temp_allocator)
-	for i in 0 ..< len(s) {
-		ch := s[i]
+	strings.builder_init_len_cap(&sb, 0, len(trimmed), context.temp_allocator)
+	for i in 0 ..< len(trimmed) {
+		ch := trimmed[i]
+		if ch == '.' {
+			break
+		}
 		if ch >= '0' && ch <= '9' {
 			strings.write_byte(&sb, ch)
 		}
@@ -796,5 +920,5 @@ parse_i64_loose :: proc(s: string) -> i64 {
 		return 0
 	}
 	v, ok := strconv.parse_i64(cleaned)
-	return v if ok else 0
+	return v if (ok && v > 0) else 0
 }

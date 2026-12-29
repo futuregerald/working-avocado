@@ -92,6 +92,7 @@ on_resume_mode_change :: proc(idx: int, user: rawptr) {
 	mode := model.Resume_Mode.Paste if idx == 1 else model.Resume_Mode.File
 	if db.error_ok(store.upsert_primary_resume(st.db_store, prof.id, mode, st.primary_resume.file_path, st.resume_paste_draft)) {
 		st.primary_resume.mode = mode
+		set_owned_str(&st.primary_resume.body_text, st.resume_paste_draft, st.allocator)
 	}
 }
 
@@ -99,11 +100,10 @@ on_resume_mode_change :: proc(idx: int, user: rawptr) {
 on_pick_resume_file :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	prof, pok := active_profile(st)
-	if !pok || st.plat.pick_file == nil {
+	if !pok {
 		return
 	}
-	sys.file_pick_arm(&st.file_pick, .Resume, prof.id, 0)
-	_ = st.plat.pick_file(st.plat.user, "Choose Resume File", st.primary_resume.file_path, sys.file_pick_deliver, &st.file_pick)
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Resume, prof.id, 0, "Choose Resume File", st.primary_resume.file_path)
 }
 
 @(private="file")
@@ -156,6 +156,7 @@ on_save_cover_letter :: proc(user: rawptr) {
 	}
 	if db.error_ok(store.upsert_cover_letter(st.db_store, prof.id, role.id, st.cover_letter_draft, true)) {
 		app_state_reload_selected_role_details(st)
+		app_state_reload_summaries(st)
 		show_toast(st, "Cover letter saved", role.company, .Success)
 	}
 }
@@ -422,11 +423,10 @@ on_vault_attach_file :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	prof, pok := active_profile(st)
 	role, rok := selected_role(st)
-	if !pok || !rok || st.plat.pick_file == nil {
+	if !pok || !rok {
 		return
 	}
-	sys.file_pick_arm(&st.file_pick, .Offer_Vault, prof.id, role.id)
-	_ = st.plat.pick_file(st.plat.user, "Attach Offer Document", "", sys.file_pick_deliver, &st.file_pick)
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Offer_Vault, prof.id, role.id, "Attach Offer Document", "")
 }
 
 @(private="file")
@@ -484,6 +484,7 @@ on_save_vault_paste :: proc(user: rawptr) {
 		set_owned_str(&st.vault_body_draft, "", st.allocator)
 		st.vault_paste_open = false
 		app_state_reload_selected_role_details(st)
+		app_state_reload_summaries(st)
 		show_toast(st, "Saved to Offer Vault (AI learning OFF)", "", .Success)
 	}
 }
@@ -508,6 +509,7 @@ on_vault_ai_change :: proc(val: bool, user: rawptr) {
 				break
 			}
 		}
+		app_state_reload_summaries(c.st)
 		show_toast(c.st, "Vault item shared with AI" if val else "Vault item kept private", "", .Info)
 	}
 }
@@ -547,6 +549,7 @@ on_vault_delete :: proc(user: rawptr) {
 	}
 	if db.error_ok(store.delete_vault_item(c.st.db_store, prof.id, c.item_id)) {
 		app_state_reload_selected_role_details(c.st)
+		app_state_reload_summaries(c.st)
 		show_toast(c.st, "Removed from Offer Vault", "", .Info)
 	}
 }
@@ -789,9 +792,8 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 	)
 }
 
-@(private="file")
-build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.Node {
-	_ = role
+@(private="package")
+build_resume_editor_card :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 	fc := ui.current_ctx()
 	th := cav.use_theme()
 	p := th.palette
@@ -862,7 +864,7 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 		)
 	}
 
-	resume_card := cav.card(
+	return cav.card(
 		cav.Card_Props{key = "resume-card", tier = .Hairline, padding = 14, gap = 10},
 		ui.row(
 			ui.text("Your Resume", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
@@ -880,6 +882,19 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 		),
 		resume_body,
 	)
+}
+
+@(private="file")
+build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.Node {
+	_ = role
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	r := fc.sctx.renderer
+	fnt_bold := cav.resolve_font_bold(r, th.fonts)
+	ta_w := max(f32(240), inner_w - 30)
+
+	resume_card := build_resume_editor_card(st, inner_w)
 
 	register_text_area_id(st, fc, "cover-letter-area")
 	letter_card := cav.card(
@@ -968,8 +983,9 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 				register_text_area_id(st, fc, ta_key)
 			}
 
+			q_lbl := fmt.tprintf("Q%d", q_num)
 			header_btn := ui.pressable(
-				cav.pill(cav.Pill_Props{label = fmt.tprintf("Q%d", q_num), tone = .Yellow if is_open else .Neutral, compact = true}),
+				cav.pill(cav.Pill_Props{label = q_lbl, tone = .Yellow if is_open else .Neutral, compact = true}),
 				ui.box(ui.text(item.prompt, wrap = true, st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}), st = ui.Style{flex = f32(1)}),
 				ui.icon_view(&fc.sctx, .Chevron_Down if is_open else .Chevron_Right, size = 14, color = p.fg_mute),
 				on_click       = ui.call(on_toggle_prep_accordion, tctx),

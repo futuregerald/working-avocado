@@ -261,6 +261,14 @@ get_cover_letter :: proc(
 	}, true, {}
 }
 
+@(private="file")
+Upsert_Cover_Letter_Ctx :: struct {
+	profile_id: i64,
+	role_id:    i64,
+	body:       string,
+	saved:      bool,
+}
+
 upsert_cover_letter :: proc(
 	s: ^Store,
 	profile_id: i64,
@@ -271,25 +279,57 @@ upsert_cover_letter :: proc(
 	if s == nil || s.conn == nil {
 		return db.make_error(.Closed, "store is closed")
 	}
-	ok, berr := role_belongs_to_profile(s.conn, profile_id, role_id)
-	if !db.error_ok(berr) {
-		return berr
+	ctx := Upsert_Cover_Letter_Ctx{
+		profile_id = profile_id,
+		role_id    = role_id,
+		body       = body,
+		saved      = saved,
 	}
-	if !ok {
-		return db.make_error(.Not_Found, "role not found in profile")
+	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Upsert_Cover_Letter_Ctx)u
+		ok, berr := role_belongs_to_profile(c, p.profile_id, p.role_id)
+		if !db.error_ok(berr) {
+			return berr
+		}
+		if !ok {
+			return db.make_error(.Not_Found, "role not found in profile")
+		}
+		res, err := db.exec(
+			c,
+			`INSERT INTO cover_letters(profile_id, role_id, body, saved, enc_version, updated_at)
+			 VALUES(?, ?, ?, ?, 0, datetime('now'))
+			 ON CONFLICT(role_id) DO UPDATE SET body = excluded.body, saved = excluded.saved, updated_at = datetime('now')
+			 WHERE cover_letters.profile_id = excluded.profile_id`,
+			db.arg(p.profile_id),
+			db.arg(p.role_id),
+			db.arg(p.body),
+			db.arg(p.saved),
+		)
+		if !db.error_ok(err) {
+			return err
+		}
+		if res.rows_affected == 0 {
+			return db.make_error(.Not_Found, "cover letter not found in profile")
+		}
+		return {}
+	})
+}
+
+list_cover_letter_role_ids :: proc(
+	s: ^Store,
+	profile_id: i64,
+	allocator := context.allocator,
+) -> ([]i64, db.Error) {
+	if s == nil || s.conn == nil {
+		return nil, db.make_error(.Closed, "store is closed")
 	}
-	_, err := db.exec(
+	return db.query(
+		i64,
 		s.conn,
-		`INSERT INTO cover_letters(profile_id, role_id, body, saved, enc_version, updated_at)
-		 VALUES(?, ?, ?, ?, 0, datetime('now'))
-		 ON CONFLICT(role_id) DO UPDATE SET body = excluded.body, saved = excluded.saved, updated_at = datetime('now')
-		 WHERE cover_letters.profile_id = excluded.profile_id`,
+		"SELECT role_id FROM cover_letters WHERE profile_id = ? AND length(body) > 0",
 		db.arg(profile_id),
-		db.arg(role_id),
-		db.arg(body),
-		db.arg(saved),
+		allocator = allocator,
 	)
-	return err
 }
 
 @(private="file")
@@ -379,37 +419,27 @@ upsert_primary_resume :: proc(
 	if s == nil || s.conn == nil {
 		return db.make_error(.Closed, "store is closed")
 	}
-	existing_id, found, qerr := db.query_one(
-		i64,
-		s.conn,
-		"SELECT id FROM resumes WHERE profile_id = ? AND is_primary = 1 LIMIT 1",
-		db.arg(profile_id),
-	)
-	if !db.error_ok(qerr) {
-		return qerr
-	}
-	if found {
-		_, uerr := db.exec(
-			s.conn,
-			"UPDATE resumes SET mode = ?, file_path = ?, body_text = ?, updated_at = datetime('now') WHERE id = ? AND profile_id = ?",
-			db.arg(model.resume_mode_label(mode)),
-			db.arg(file_path),
-			db.arg(body_text),
-			db.arg(existing_id),
-			db.arg(profile_id),
-		)
-		return uerr
-	}
-	_, ierr := db.exec(
+	res, err := db.exec(
 		s.conn,
 		`INSERT INTO resumes(profile_id, label, mode, file_path, body_text, is_primary, enc_version, updated_at)
-		 VALUES(?, 'Primary Resume', ?, ?, ?, 1, 0, datetime('now'))`,
+		 VALUES(?, 'Primary Resume', ?, ?, ?, 1, 0, datetime('now'))
+		 ON CONFLICT(profile_id) WHERE is_primary = 1 DO UPDATE SET
+		   mode = excluded.mode,
+		   file_path = excluded.file_path,
+		   body_text = excluded.body_text,
+		   updated_at = datetime('now')`,
 		db.arg(profile_id),
 		db.arg(model.resume_mode_label(mode)),
 		db.arg(file_path),
 		db.arg(body_text),
 	)
-	return ierr
+	if !db.error_ok(err) {
+		return err
+	}
+	if res.rows_affected == 0 {
+		return db.make_error(.Not_Found, "primary resume not updated")
+	}
+	return {}
 }
 
 @(private="file")
@@ -617,7 +647,7 @@ upsert_offer :: proc(s: ^Store, profile_id: i64, role_id: i64, offer: model.Offe
 			return db.make_error(.Not_Found, "role not found in profile")
 		}
 		o := p.offer
-		_, ierr := db.exec(
+		ires, ierr := db.exec(
 			c,
 			`INSERT INTO offer_details(profile_id, role_id, base_salary, annual_bonus, equity, sign_on, deadline, benefits, notes, enc_version, updated_at)
 			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 0, datetime('now'))
@@ -644,6 +674,9 @@ upsert_offer :: proc(s: ^Store, profile_id: i64, role_id: i64, offer: model.Offe
 		if !db.error_ok(ierr) {
 			return ierr
 		}
+		if ires.rows_affected == 0 {
+			return db.make_error(.Not_Found, "offer not found in profile")
+		}
 		_, uerr := db.exec(
 			c,
 			"UPDATE roles SET stage = 'Offer', updated_at = datetime('now') WHERE id = ? AND profile_id = ? AND stage != 'Offer'",
@@ -652,6 +685,71 @@ upsert_offer :: proc(s: ^Store, profile_id: i64, role_id: i64, offer: model.Offe
 		)
 		return uerr
 	})
+}
+
+@(private="file")
+Offer_Summary_Row :: struct {
+	role_id:      i64,
+	company:      string,
+	title:        string,
+	base_salary:  i64,
+	annual_bonus: i64,
+	sign_on:      i64,
+	vault_total:  int,
+	vault_shared: int,
+}
+
+list_offer_summaries :: proc(
+	s: ^Store,
+	profile_id: i64,
+	allocator := context.allocator,
+) -> ([]model.Offer_Summary, db.Error) {
+	if s == nil || s.conn == nil {
+		return nil, db.make_error(.Closed, "store is closed")
+	}
+	rows, err := db.query(
+		Offer_Summary_Row,
+		s.conn,
+		`SELECT r.id AS role_id, r.company, r.title,
+		        COALESCE(o.base_salary, 0) AS base_salary,
+		        COALESCE(o.annual_bonus, 0) AS annual_bonus,
+		        COALESCE(o.sign_on, 0) AS sign_on,
+		        COALESCE(v.vault_total, 0) AS vault_total,
+		        COALESCE(v.vault_shared, 0) AS vault_shared
+		 FROM roles r
+		 LEFT JOIN offer_details o ON o.profile_id = r.profile_id AND o.role_id = r.id
+		 LEFT JOIN (
+		   SELECT role_id,
+		          COUNT(*) AS vault_total,
+		          COALESCE(SUM(CASE WHEN ai_learn = 1 THEN 1 ELSE 0 END), 0) AS vault_shared
+		   FROM offer_vault_items
+		   WHERE profile_id = ?
+		   GROUP BY role_id
+		 ) v ON v.role_id = r.id
+		 WHERE r.profile_id = ? AND (o.id IS NOT NULL OR r.stage = 'Offer')
+		 ORDER BY r.fit_score DESC, r.id ASC`,
+		db.arg(profile_id),
+		db.arg(profile_id),
+		allocator = allocator,
+	)
+	if !db.error_ok(err) || len(rows) == 0 {
+		return nil, err
+	}
+	out := make([]model.Offer_Summary, len(rows), allocator)
+	for r, i in rows {
+		out[i] = model.Offer_Summary{
+			role_id      = r.role_id,
+			company      = r.company,
+			title        = r.title,
+			base_salary  = r.base_salary,
+			annual_bonus = r.annual_bonus,
+			sign_on      = r.sign_on,
+			vault_total  = r.vault_total,
+			vault_shared = r.vault_shared,
+		}
+	}
+	delete(rows, allocator)
+	return out, {}
 }
 
 @(private="file")

@@ -64,6 +64,9 @@ CREATE TABLE IF NOT EXISTS roles (
 CREATE INDEX IF NOT EXISTS idx_roles_profile_stage
 	ON roles(profile_id, stage, fit_score DESC);
 
+CREATE INDEX IF NOT EXISTS idx_roles_profile_fit
+	ON roles(profile_id, fit_score DESC, id ASC);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS roles_fts USING fts5(
 	company,
 	title,
@@ -105,6 +108,9 @@ CREATE TABLE IF NOT EXISTS offer_details (
 	FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_offer_details_profile_role
+	ON offer_details(profile_id, role_id);
+
 CREATE TABLE IF NOT EXISTS offer_vault_items (
 	id          INTEGER PRIMARY KEY AUTOINCREMENT,
 	profile_id  INTEGER NOT NULL,
@@ -131,10 +137,13 @@ CREATE TABLE IF NOT EXISTS resumes (
 	mode        TEXT NOT NULL DEFAULT 'file',
 	file_path   TEXT NOT NULL DEFAULT '',
 	body_text   TEXT NOT NULL DEFAULT '',
-	is_primary  INTEGER NOT NULL DEFAULT 1,
+	is_primary  INTEGER NOT NULL DEFAULT 1 CHECK (is_primary IN (0, 1)),
 	enc_version INTEGER NOT NULL DEFAULT 0,
 	updated_at  TEXT NOT NULL DEFAULT ''
 );
+
+CREATE INDEX IF NOT EXISTS idx_resumes_profile
+	ON resumes(profile_id, is_primary DESC, id ASC);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_resumes_one_primary
 	ON resumes(profile_id) WHERE is_primary = 1;
@@ -149,6 +158,9 @@ CREATE TABLE IF NOT EXISTS cover_letters (
 	updated_at  TEXT NOT NULL DEFAULT '',
 	FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_cover_letters_profile_role
+	ON cover_letters(profile_id, role_id);
 
 CREATE TABLE IF NOT EXISTS prep_items (
 	id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -211,6 +223,13 @@ migrate_schema :: proc(conn: ^db.DB) -> db.Error {
 		return {}
 	}
 	return db.tx_simple(conn, proc(c: ^db.DB) -> db.Error {
+		inside_ver, iver_err := schema_version(c)
+		if !db.error_ok(iver_err) {
+			return iver_err
+		}
+		if inside_ver >= CURRENT_SCHEMA_VERSION {
+			return {}
+		}
 		if err := db.exec_ddl(c, DDL_V1); !db.error_ok(err) {
 			return err
 		}

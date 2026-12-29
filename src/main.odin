@@ -43,14 +43,21 @@ parse_env_dim :: proc(name: string, fallback: i32) -> i32 {
 
 @(private="file")
 parse_cli_args :: proc() {
-	for i in 1 ..< len(os.args) {
+	for i := 1; i < len(os.args); i += 1 {
 		arg := os.args[i]
 		if arg == "--demo" {
 			g_demo_mode = true
 		} else if strings.has_prefix(arg, "--db=") {
+			if len(g_db_path) > 0 {
+				delete(g_db_path)
+			}
 			g_db_path = strings.clone(arg[5:])
 		} else if arg == "--db" && i + 1 < len(os.args) {
-			g_db_path = strings.clone(os.args[i + 1])
+			i += 1
+			if len(g_db_path) > 0 {
+				delete(g_db_path)
+			}
+			g_db_path = strings.clone(os.args[i])
 		} else if strings.has_prefix(arg, "--profile") {
 			continue
 		}
@@ -95,16 +102,17 @@ main :: proc() {
 
 	if len(g_db_path) == 0 {
 		dir, ok := sys.default_app_data_dir()
-		if ok {
-			defer delete(dir)
-			joined, jerr := os.join_path([]string{dir, "working-avocado.db"}, context.allocator)
-			if jerr == nil {
-				g_db_path = joined
-			}
+		if !ok {
+			fmt.eprintln("failed to resolve private app data directory; pass --db=<path> or check WORKING_AVOCADO_DATA_DIR")
+			os.exit(1)
 		}
-		if len(g_db_path) == 0 {
-			g_db_path = strings.clone("working-avocado.db")
+		defer delete(dir)
+		joined, jerr := os.join_path([]string{dir, "working-avocado.db"}, context.allocator)
+		if jerr != nil || len(joined) == 0 {
+			fmt.eprintln("failed to construct database path inside private app data directory")
+			os.exit(1)
 		}
+		g_db_path = joined
 	}
 
 	s, err := store.open_store(g_db_path)

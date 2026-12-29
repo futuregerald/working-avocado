@@ -130,7 +130,7 @@ sync_role_fts_locked :: proc(conn: ^db.DB, role_id: i64) -> db.Error {
 		FTS_Source_Row,
 		conn,
 		`SELECT r.company, r.title, r.why_fits, r.vibe_text, r.full_jd_mandate,
-		        COALESCE((SELECT GROUP_CONCAT(n.body, ' ') FROM role_notes n WHERE n.role_id = r.id), '') AS notes_text
+		        COALESCE((SELECT GROUP_CONCAT(n.body, ' ') FROM role_notes n WHERE n.profile_id = r.profile_id AND n.role_id = r.id), '') AS notes_text
 		 FROM roles r WHERE r.id = ?`,
 		db.arg(role_id),
 		allocator = context.temp_allocator,
@@ -267,20 +267,8 @@ create_profile :: proc(
 		base_slug = make_slug(trimmed, context.temp_allocator)
 	}
 
-	eff_slug := base_slug
-	for suffix := 1; suffix < 1000; suffix += 1 {
-		_, exists, qerr := db.query_one(i64, s.conn, "SELECT id FROM profiles WHERE slug = ?", db.arg(eff_slug))
-		if !db.error_ok(qerr) {
-			return 0, qerr
-		}
-		if !exists {
-			break
-		}
-		eff_slug = fmt.tprintf("%s-%d", base_slug, suffix + 1)
-	}
-
 	ctx := Create_Profile_Ctx{
-		slug         = eff_slug,
+		slug         = base_slug,
 		display_name = trimmed,
 		first_name   = first,
 		email        = strings.trim_space(email),
@@ -293,11 +281,22 @@ create_profile :: proc(
 	}
 	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Create_Profile_Ctx)u
+		eff_slug := p.slug
+		for suffix := 1; suffix < 1000; suffix += 1 {
+			_, exists, qerr := db.query_one(i64, c, "SELECT id FROM profiles WHERE slug = ?", db.arg(eff_slug))
+			if !db.error_ok(qerr) {
+				return qerr
+			}
+			if !exists {
+				break
+			}
+			eff_slug = fmt.tprintf("%s-%d", p.slug, suffix + 1)
+		}
 		res, ierr := db.exec(
 			c,
 			`INSERT INTO profiles(slug, display_name, first_name, email, monogram, subtitle, quote_idx, created_at, updated_at)
 			 VALUES(?, ?, ?, ?, ?, ?, 0, datetime('now'), datetime('now'))`,
-			db.arg(p.slug),
+			db.arg(eff_slug),
 			db.arg(p.display_name),
 			db.arg(p.first_name),
 			db.arg(p.email),

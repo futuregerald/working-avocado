@@ -140,10 +140,7 @@ Jump_Role_Tab_Ctx :: struct {
 @(private="file")
 on_jump_role_tab :: proc(user: rawptr) {
 	c := cast(^Jump_Role_Tab_Ctx)user
-	app_state_select_role(c.st, c.role_id)
-	c.st.view = .Workbench
-	c.st.detail_tab = c.tab
-	app_state_recompute_visible_roles(c.st)
+	app_state_jump_to_role(c.st, c.role_id, .Workbench, c.tab)
 }
 
 build_resumes_view :: proc(st: ^App_State) -> ui.Node {
@@ -157,33 +154,15 @@ build_resumes_view :: proc(st: ^App_State) -> ui.Node {
 	prof, has_prof := active_profile(st)
 	heading := fmt.tprintf("%s's Resumes & Letters", prof.first_name if has_prof else "Your")
 
-	master_card := cav.card(
-		cav.Card_Props{key = "resumes-master-card", tier = .Hairline, padding = 16, gap = 8},
-		ui.row(
-			ui.text("Primary Resume", st = ui.Style{font_size = 15.0, font_id = fnt_bold, color = p.fg}),
-			ui.flex_spacer(),
-			cav.pill(cav.Pill_Props{
-				label   = "Paste Text" if st.primary_resume.mode == .Paste else "Local File",
-				tone    = .Yellow,
-				compact = true,
-			}),
-			st = ui.Style{align_items = .Center},
-		),
-		ui.text(st.primary_resume.file_path if len(st.primary_resume.file_path) > 0 else "No file attached yet", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg2}),
-		ui.text(st.primary_resume.body_text if len(st.primary_resume.body_text) > 0 else "Open any role's Resume & Letter tab to attach a file or paste resume text.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg_mute}),
-	)
+	win_w := fc.window_size.x if (fc != nil && fc.window_size.x > 0) else f32(1440)
+	card_w := max(f32(420), min(f32(776), win_w - 280))
+	master_card := build_resume_editor_card(st, card_w)
 
 	role_cards := make([dynamic]ui.Node, 0, len(st.roles), context.temp_allocator)
 	for role in st.roles {
 		jctx := new(Jump_Role_Tab_Ctx, context.temp_allocator)
 		jctx^ = Jump_Role_Tab_Ctx{st = st, role_id = role.id, tab = .Resume_Letter}
-		has_cl := false
-		if st.db_store != nil && has_prof {
-			cl, found, cerr := store.get_cover_letter(st.db_store, prof.id, role.id, context.temp_allocator)
-			if db.error_ok(cerr) && found && len(cl.body) > 0 {
-				has_cl = true
-			}
-		}
+		has_cl := st.cover_letter_role_ids[role.id]
 		card_key := fmt.tprintf("resumes-role-%d", role.id)
 		append(&role_cards, cav.card(
 			cav.Card_Props{
@@ -226,33 +205,16 @@ build_offers_view :: proc(st: ^App_State) -> ui.Node {
 	r := fc.sctx.renderer
 	fnt_bold := cav.resolve_font_bold(r, th.fonts)
 
-	prof, has_prof := active_profile(st)
-	cards := make([dynamic]ui.Node, 0, len(st.roles), context.temp_allocator)
-
-	for role in st.roles {
-		if !has_prof || st.db_store == nil {
-			continue
-		}
-		off, has_off, oerr := store.get_offer(st.db_store, prof.id, role.id, context.temp_allocator)
-		if !db.error_ok(oerr) {
-			continue
-		}
-		if !has_off && role.stage != .Offer {
-			continue
-		}
-		vaults, verr := store.list_vault_items(st.db_store, prof.id, role.id, context.temp_allocator)
-		shared := 0
-		if db.error_ok(verr) {
-			for v in vaults {
-				if v.ai_learn {
-					shared += 1
-				}
-			}
-		}
-
+	cards := make([dynamic]ui.Node, 0, len(st.offer_summaries), context.temp_allocator)
+	for sum in st.offer_summaries {
 		jctx := new(Jump_Role_Tab_Ctx, context.temp_allocator)
-		jctx^ = Jump_Role_Tab_Ctx{st = st, role_id = role.id, tab = .Offer}
-		card_key := fmt.tprintf("offers-card-%d", role.id)
+		jctx^ = Jump_Role_Tab_Ctx{st = st, role_id = sum.role_id, tab = .Offer}
+		card_key := fmt.tprintf("offers-card-%d", sum.role_id)
+		cash := model.offer_total_annual_cash(model.Offer_Details{
+			base_salary  = sum.base_salary,
+			annual_bonus = sum.annual_bonus,
+			sign_on      = sum.sign_on,
+		})
 
 		append(&cards, cav.card(
 			cav.Card_Props{
@@ -268,17 +230,17 @@ build_offers_view :: proc(st: ^App_State) -> ui.Node {
 				avocado_ripe_hero(36),
 				ui.col(
 					ui.row(
-						ui.text(role.company, st = ui.Style{font_size = 16.0, font_id = fnt_bold, color = p.fg}),
+						ui.text(sum.company, st = ui.Style{font_size = 16.0, font_id = fnt_bold, color = p.fg}),
 						cav.sticker(cav.Sticker_Props{label = "OFFER", tone = .Coral}),
 						st = ui.Style{gap = f32(8), align_items = .Center},
 					),
-					ui.text(role.title, st = ui.Style{font_size = 13.0, color = p.fg2}),
+					ui.text(sum.title, st = ui.Style{font_size = 13.0, color = p.fg2}),
 					st = ui.Style{gap = f32(2)},
 				),
 				ui.flex_spacer(),
 				ui.col(
-					ui.text(model.format_usd(model.offer_total_annual_cash(off)), st = ui.Style{font_size = 18.0, font_id = fnt_bold, color = p.fg}),
-					ui.text(fmt.tprintf("Vault: %d items (%d shared)", len(vaults), shared), st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+					ui.text(model.format_usd(cash), st = ui.Style{font_size = 18.0, font_id = fnt_bold, color = p.fg}),
+					ui.text(fmt.tprintf("Vault: %d items (%d shared)", sum.vault_total, sum.vault_shared), st = ui.Style{font_size = 11.5, color = p.fg_mute}),
 					st = ui.Style{gap = f32(2), align_items = .End},
 				),
 				st = ui.Style{gap = f32(12), align_items = .Center},
@@ -671,9 +633,7 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 			} else if idx >= role_start {
 				r_idx := idx - role_start
 				if r_idx >= 0 && r_idx < len(st.roles) {
-					app_state_select_role(st, st.roles[r_idx].id)
-					st.view = .Workbench
-					app_state_recompute_visible_roles(st)
+					app_state_jump_to_role(st, st.roles[r_idx].id, .Workbench, .Overview)
 				}
 			}
 		}

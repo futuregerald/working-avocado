@@ -2,6 +2,7 @@ package sys
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "core:time"
 
@@ -22,6 +23,57 @@ test_validate_external_url :: proc(t: ^testing.T) {
 	testing.expect(t, !validate_external_url("https://example.com/a\x00b"))
 	testing.expect(t, !validate_external_url("https://"))
 	testing.expect(t, !validate_external_url("https:///no-host"))
+	testing.expect(t, !validate_external_url(`https://\example.com`))
+	testing.expect(t, !validate_external_url("https://:80/x"))
+	testing.expect(t, !validate_external_url("https://trusted.example.com@example.org/jobs"))
+
+	long_url := strings.concatenate([]string{"https://example.com/", strings.repeat("a", 4100, context.temp_allocator)}, context.temp_allocator)
+	testing.expect(t, !validate_external_url(long_url))
+}
+
+@(test)
+test_reveal_path_validation_and_bundle_detection :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	testing.expect(t, is_macos_bundle_path("/Applications/Demo.app"))
+	testing.expect(t, is_macos_bundle_path("/tmp/Installer.PKG/"))
+	testing.expect(t, !is_macos_bundle_path("/tmp/resumes"))
+
+	testing.expect(t, validate_windows_local_path(`C:\Docs\Resume.pdf`))
+	testing.expect(t, !validate_windows_local_path(`\\remote\share\Resume.pdf`))
+	testing.expect(t, !validate_windows_local_path(`C:\Docs\bad,file.pdf`))
+	testing.expect(t, !validate_windows_local_path(`C:\Docs\bad"file.pdf`))
+	testing.expect(t, !validate_windows_local_path(`C:\Docs\..\secret.pdf`))
+
+	when ODIN_OS != .Windows {
+		base := fmt.tprintf("/tmp/wa-reveal-test-%d", time.now()._nsec)
+		file_path := fmt.tprintf("%s/resume.pdf", base)
+		link_path := fmt.tprintf("%s/sym.pdf", base)
+		defer {
+			_ = os.remove(link_path)
+			_ = os.remove(file_path)
+			_ = os.remove(base)
+		}
+
+		testing.expect(t, ensure_private_dir(base))
+		testing.expect(t, os.write_entire_file(file_path, transmute([]u8)string("pdf")) == nil)
+		testing.expect(t, os.symlink(file_path, link_path) == nil)
+
+		tgt, is_dir, ok := validate_reveal_target_posix(file_path)
+		testing.expect(t, ok && !is_dir && tgt == file_path)
+
+		_, _, ok_sym := validate_reveal_target_posix(link_path)
+		testing.expect(t, !ok_sym)
+
+		_, _, ok_dash := validate_reveal_target_posix("-a /Applications/Calculator.app")
+		testing.expect(t, !ok_dash)
+
+		_, _, ok_ctrl := validate_reveal_target_posix("/tmp/bad\npath")
+		testing.expect(t, !ok_ctrl)
+
+		_, _, ok_dotdot := validate_reveal_target_posix("/tmp/../etc/passwd")
+		testing.expect(t, !ok_dotdot)
+	}
 }
 
 @(test)
@@ -36,25 +88,22 @@ test_ensure_private_dir_and_file_perms :: proc(t: ^testing.T) {
 	}
 
 	testing.expect(t, ensure_private_dir(base))
-	err := os.write_entire_file(file_path, transmute([]u8)string("ok"))
-	testing.expect(t, err == nil)
-	testing.expect(t, ensure_private_file(file_path))
+	testing.expect(t, prepare_private_db_path(file_path))
 
 	when ODIN_OS != .Windows {
-		dfi, derr := os.lstat(base, context.temp_allocator)
-		testing.expect(t, derr == nil)
-		defer os.file_info_delete(dfi, context.temp_allocator)
-		testing.expect_value(t, dfi.mode, os.perm(0o700))
+		testing.expect(t, path_has_private_perms(base, true))
+		testing.expect(t, path_has_private_perms(file_path, false))
 
-		ffi, ferr := os.lstat(file_path, context.temp_allocator)
-		testing.expect(t, ferr == nil)
-		defer os.file_info_delete(ffi, context.temp_allocator)
-		testing.expect_value(t, ffi.mode, os.perm(0o600))
+		wal_link := fmt.tprintf("%s-wal", file_path)
+		defer _ = os.remove(wal_link)
+		testing.expect(t, os.symlink(file_path, wal_link) == nil)
+		testing.expect(t, !prepare_private_db_path(file_path))
+		testing.expect(t, !ensure_private_file(file_path))
 	}
 }
 
 @(test)
-test_mock_platform_ops_and_file_pick_slot :: proc(t: ^testing.T) {
+test_mock_platform_ops_and_file_pick_slot_generation :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
 	mock: Mock_Platform_Ops
@@ -73,18 +122,24 @@ test_mock_platform_ops_and_file_pick_slot :: proc(t: ^testing.T) {
 
 	slot: File_Pick_Slot
 	mock_platform_set_next_pick(&mock, "/tmp/picked_resume.pdf")
-	file_pick_arm(&slot, .Resume, 7, 42)
-	testing.expect(t, ops.pick_file(ops.user, "Choose Resume", "~", file_pick_deliver, &slot))
+	testing.expect(t, pick_file_for_slot(ops, &slot, .Resume, 7, 42, "Choose Resume", "~"))
 	testing.expect_value(t, mock.pick_count, 1)
 
 	res, has := file_pick_poll(&slot)
-	testing.expect(t, has)
-	testing.expect(t, res.ok)
+	testing.expect(t, has && res.ok)
 	testing.expect_value(t, res.target_kind, File_Pick_Target_Kind.Resume)
 	testing.expect_value(t, res.target_profile_id, i64(7))
 	testing.expect_value(t, res.target_role_id, i64(42))
 	testing.expect_value(t, res.path, "/tmp/picked_resume.pdf")
 
-	_, has2 := file_pick_poll(&slot)
-	testing.expect(t, !has2)
+	gen1 := file_pick_arm(&slot, .Offer_Vault, 1, 10)
+	gen2 := file_pick_arm(&slot, .Resume, 2, 20)
+	file_pick_deliver_gen(&slot, gen1, "/tmp/profile_a_secret.pdf", true)
+	_, has_stale := file_pick_poll(&slot)
+	testing.expect(t, !has_stale)
+
+	oversized := strings.repeat("x", 5000, context.temp_allocator)
+	file_pick_deliver_gen(&slot, gen2, oversized, true)
+	res_over, has_over := file_pick_poll(&slot)
+	testing.expect(t, has_over && !res_over.ok)
 }

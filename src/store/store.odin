@@ -32,6 +32,9 @@ open_store :: proc(
 				return nil, db.make_error(.IO_Failed, "failed to create private database directory")
 			}
 		}
+		if !sys.prepare_private_db_path(db_path) {
+			return nil, db.make_error(.IO_Failed, "database path failed private file safety check")
+		}
 	}
 
 	conn, oerr := db.open(db_path, db.Open_Options{rt = rt}, allocator)
@@ -45,7 +48,10 @@ open_store :: proc(
 	}
 
 	if !is_mem {
-		_ = sys.ensure_private_file(db_path)
+		if !sys.ensure_private_file(db_path) {
+			db.close(conn)
+			return nil, db.make_error(.IO_Failed, "failed to enforce 0600 permissions on database files")
+		}
 	}
 
 	s := new(Store, allocator)

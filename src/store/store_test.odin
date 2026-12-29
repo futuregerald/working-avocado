@@ -379,5 +379,24 @@ test_privacy_defaults_and_full_crud_roundtrip :: proc(t: ^testing.T) {
 
 		testing.expect(t, db.error_ok(delete_note(s2, devon_id, note_id)))
 		testing.expect(t, db.error_ok(delete_vault_item(s2, devon_id, vault_id)))
+
+		cl_ids, cl_err := list_cover_letter_role_ids(s2, devon_id)
+		testing.expect(t, db.error_ok(cl_err))
+		defer delete(cl_ids)
+		testing.expect(t, len(cl_ids) >= 1)
+
+		sums, sum_err := list_offer_summaries(s2, devon_id)
+		testing.expect(t, db.error_ok(sum_err))
+		defer {
+			for i in 0 ..< len(sums) {
+				model.destroy_offer_summary(&sums[i])
+			}
+			delete(sums)
+		}
+		testing.expect_value(t, len(sums), 1)
+		testing.expect_value(t, sums[0].role_id, vela_id)
+		testing.expect_value(t, sums[0].base_salary, i64(305000))
+		testing.expect_value(t, sums[0].vault_total, 2)
+		testing.expect_value(t, sums[0].vault_shared, 0)
 	}
 }

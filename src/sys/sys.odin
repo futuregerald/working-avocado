@@ -33,6 +33,7 @@ File_Pick_Result :: struct {
 
 File_Pick_Slot :: struct {
 	mu:                sync.Mutex,
+	generation:        u64,
 	pending:           bool,
 	ok:                bool,
 	target_kind:       File_Pick_Target_Kind,
@@ -42,36 +43,87 @@ File_Pick_Slot :: struct {
 	path_len:          int,
 }
 
-file_pick_arm :: proc(slot: ^File_Pick_Slot, kind: File_Pick_Target_Kind, profile_id: i64, role_id: i64) {
+File_Pick_Token :: struct {
+	slot:       ^File_Pick_Slot,
+	generation: u64,
+}
+
+file_pick_arm :: proc(slot: ^File_Pick_Slot, kind: File_Pick_Target_Kind, profile_id: i64, role_id: i64) -> u64 {
 	if slot == nil {
-		return
+		return 0
 	}
 	sync.mutex_lock(&slot.mu)
 	defer sync.mutex_unlock(&slot.mu)
+	slot.generation += 1
 	slot.pending = false
 	slot.ok = false
 	slot.target_kind = kind
 	slot.target_profile_id = profile_id
 	slot.target_role_id = role_id
 	slot.path_len = 0
+	return slot.generation
 }
 
-file_pick_deliver :: proc(user: rawptr, path: string, ok: bool) {
-	slot := cast(^File_Pick_Slot)user
+file_pick_deliver_gen :: proc(slot: ^File_Pick_Slot, gen: u64, path: string, ok: bool) {
 	if slot == nil {
 		return
 	}
 	sync.mutex_lock(&slot.mu)
 	defer sync.mutex_unlock(&slot.mu)
+	if gen != 0 && gen != slot.generation {
+		return
+	}
 	slot.pending = true
-	slot.ok = ok && len(path) > 0
-	if slot.ok {
-		n := min(len(path), len(slot.path_buf))
-		copy(slot.path_buf[:n], path[:n])
-		slot.path_len = n
+	if ok && len(path) > 0 && len(path) <= len(slot.path_buf) {
+		slot.ok = true
+		copy(slot.path_buf[:len(path)], path)
+		slot.path_len = len(path)
 	} else {
+		slot.ok = false
 		slot.path_len = 0
 	}
+}
+
+file_pick_deliver :: proc(user: rawptr, path: string, ok: bool) {
+	slot := cast(^File_Pick_Slot)user
+	file_pick_deliver_gen(slot, 0, path, ok)
+}
+
+@(private="file")
+file_pick_deliver_token :: proc(user: rawptr, path: string, ok: bool) {
+	tok := cast(^File_Pick_Token)user
+	if tok == nil {
+		return
+	}
+	slot := tok.slot
+	gen := tok.generation
+	free(tok, runtime.default_context().allocator)
+	file_pick_deliver_gen(slot, gen, path, ok)
+}
+
+pick_file_for_slot :: proc(
+	ops: Platform_Ops,
+	slot: ^File_Pick_Slot,
+	kind: File_Pick_Target_Kind,
+	profile_id: i64,
+	role_id: i64,
+	title: string,
+	default_dir: string,
+) -> bool {
+	if slot == nil || ops.pick_file == nil {
+		return false
+	}
+	gen := file_pick_arm(slot, kind, profile_id, role_id)
+	tok := new(File_Pick_Token, runtime.default_context().allocator)
+	tok^ = File_Pick_Token{
+		slot       = slot,
+		generation = gen,
+	}
+	if !ops.pick_file(ops.user, title, default_dir, file_pick_deliver_token, tok) {
+		free(tok, runtime.default_context().allocator)
+		return false
+	}
+	return true
 }
 
 file_pick_poll :: proc(slot: ^File_Pick_Slot, allocator := context.temp_allocator) -> (File_Pick_Result, bool) {
@@ -101,7 +153,7 @@ file_pick_poll :: proc(slot: ^File_Pick_Slot, allocator := context.temp_allocato
 
 validate_external_url :: proc(url: string) -> bool {
 	t := strings.trim_space(url)
-	if len(t) < 8 {
+	if len(t) < 8 || len(t) > 4096 {
 		return false
 	}
 	for i in 0 ..< len(t) {
@@ -119,8 +171,78 @@ validate_external_url :: proc(url: string) -> bool {
 	} else {
 		return false
 	}
-	if len(rest) == 0 || rest[0] == '/' || rest[0] == '?' || rest[0] == '#' {
+	auth_end := len(rest)
+	for i in 0 ..< len(rest) {
+		ch := rest[i]
+		if ch == '/' || ch == '?' || ch == '#' {
+			auth_end = i
+			break
+		}
+	}
+	authority := rest[:auth_end]
+	if len(authority) == 0 || authority[0] == ':' {
 		return false
+	}
+	for i in 0 ..< len(authority) {
+		ch := authority[i]
+		if ch == '\\' || ch == '@' {
+			return false
+		}
+	}
+	return true
+}
+
+has_control_bytes :: proc(s: string) -> bool {
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		if ch < 0x20 || ch == 0x7F {
+			return true
+		}
+	}
+	return false
+}
+
+has_dotdot_segment :: proc(path: string) -> bool {
+	start := 0
+	for i := 0; i <= len(path); i += 1 {
+		if i == len(path) || path[i] == '/' || path[i] == '\\' {
+			if path[start:i] == ".." {
+				return true
+			}
+			start = i + 1
+		}
+	}
+	return false
+}
+
+is_macos_bundle_path :: proc(path: string) -> bool {
+	trimmed := strings.trim_right(path, "/")
+	lower := strings.to_lower(trimmed, context.temp_allocator)
+	exts := [7]string{".app", ".pkg", ".bundle", ".workflow", ".action", ".prefpane", ".scptd"}
+	for ext in exts {
+		if strings.has_suffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+validate_windows_local_path :: proc(path: string) -> bool {
+	if len(path) < 3 || has_control_bytes(path) || has_dotdot_segment(path) {
+		return false
+	}
+	if strings.has_prefix(path, `\\`) || path[0] == '/' || path[0] == '-' {
+		return false
+	}
+	drive := path[0]
+	is_alpha := (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')
+	if !is_alpha || path[1] != ':' || (path[2] != '\\' && path[2] != '/') {
+		return false
+	}
+	for i in 0 ..< len(path) {
+		if path[i] == ',' || path[i] == '"' {
+			return false
+		}
 	}
 	return true
 }
@@ -199,7 +321,7 @@ sdl_open_dialog_cb :: proc "c" (userdata: rawptr, filelist: [^]cstring, filter: 
 	}
 	cb := bridge.cb
 	cb_user := bridge.cb_user
-	free(bridge)
+	free(bridge, context.allocator)
 
 	if cb == nil {
 		return
@@ -221,7 +343,7 @@ pick_file_os :: proc(title: string, default_dir: string, cb: File_Pick_Callback,
 	if cb == nil {
 		return false
 	}
-	bridge := new(SDL_Pick_Bridge)
+	bridge := new(SDL_Pick_Bridge, runtime.default_context().allocator)
 	bridge^ = SDL_Pick_Bridge{
 		cb      = cb,
 		cb_user = cb_user,

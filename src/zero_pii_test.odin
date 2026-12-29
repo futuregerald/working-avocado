@@ -74,11 +74,12 @@ contains_disallowed_email :: proc(content: string) -> (string, bool) {
 
 @(private="file")
 contains_hardcoded_home_path :: proc(content: string) -> (string, bool) {
-	prefixes := [3]string{"/Users/", "/home/", `C:\Users\`}
+	lower := strings.to_lower(content, context.temp_allocator)
+	prefixes := [4]string{"/users/", "/home/", `c:\users\`, "c:/users/"}
 	for pref in prefixes {
 		idx := 0
-		for idx < len(content) {
-			rel := strings.index(content[idx:], pref)
+		for idx < len(lower) {
+			rel := strings.index(lower[idx:], pref)
 			if rel < 0 {
 				break
 			}
@@ -93,10 +94,11 @@ contains_hardcoded_home_path :: proc(content: string) -> (string, bool) {
 				seg_end += 1
 			}
 			seg := content[seg_start:seg_end]
-			if len(seg) > 0 && seg[0] != '<' && seg[0] != '$' && seg != "Shared" && seg != "Public" {
+			seg_lower := strings.to_lower(seg, context.temp_allocator)
+			if len(seg) > 0 && seg[0] != '<' && seg[0] != '$' && seg_lower != "shared" && seg_lower != "public" {
 				return content[pos:seg_end], true
 			}
-			idx = seg_end + 1
+			idx = seg_end if seg_end > pos else pos + 1
 		}
 	}
 	return "", false
@@ -124,7 +126,35 @@ contains_live_gsheet_url :: proc(content: string) -> bool {
 		if count >= 20 {
 			return true
 		}
-		idx = start + count + 1
+		idx = start + count
+	}
+	return false
+}
+
+@(private="file")
+contains_aws_access_key :: proc(content: string) -> bool {
+	pref := strings.concatenate([]string{"AK", "IA"}, context.temp_allocator)
+	idx := 0
+	for idx < len(content) {
+		rel := strings.index(content[idx:], pref)
+		if rel < 0 {
+			return false
+		}
+		start := idx + rel + 4
+		if start + 16 <= len(content) {
+			all_ok := true
+			for j in 0 ..< 16 {
+				ch := content[start + j]
+				if !((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+					all_ok = false
+					break
+				}
+			}
+			if all_ok {
+				return true
+			}
+		}
+		idx = idx + rel + 4
 	}
 	return false
 }
@@ -134,16 +164,29 @@ scan_text_for_pii_or_secrets :: proc(path: string, content: string, extra_denyli
 		return fmt.tprintf("%s: contains private key material", path), false
 	}
 
-	tok_ant := strings.concatenate([]string{"sk-", "ant-"}, context.temp_allocator)
-	tok_proj := strings.concatenate([]string{"sk-", "proj-"}, context.temp_allocator)
-	tok_goog := strings.concatenate([]string{"AIza", "Sy"}, context.temp_allocator)
-	tok_gh := strings.concatenate([]string{"gh", "p_"}, context.temp_allocator)
-	tok_slack := strings.concatenate([]string{"xox", "b-"}, context.temp_allocator)
-	secret_prefixes := [5]string{tok_ant, tok_proj, tok_goog, tok_gh, tok_slack}
+	secret_prefixes := [14]string{
+		strings.concatenate([]string{"sk-", "ant-"}, context.temp_allocator),
+		strings.concatenate([]string{"sk-", "proj-"}, context.temp_allocator),
+		strings.concatenate([]string{"sk-", "svcacct-"}, context.temp_allocator),
+		strings.concatenate([]string{"AIza", "Sy"}, context.temp_allocator),
+		strings.concatenate([]string{"gh", "p_"}, context.temp_allocator),
+		strings.concatenate([]string{"gh", "o_"}, context.temp_allocator),
+		strings.concatenate([]string{"gh", "u_"}, context.temp_allocator),
+		strings.concatenate([]string{"gh", "s_"}, context.temp_allocator),
+		strings.concatenate([]string{"gh", "r_"}, context.temp_allocator),
+		strings.concatenate([]string{"github_", "pat_"}, context.temp_allocator),
+		strings.concatenate([]string{"xox", "b-"}, context.temp_allocator),
+		strings.concatenate([]string{"xox", "p-"}, context.temp_allocator),
+		strings.concatenate([]string{"xap", "p-"}, context.temp_allocator),
+		strings.concatenate([]string{"ops_", "eyJ"}, context.temp_allocator),
+	}
 	for sp in secret_prefixes {
 		if strings.contains(content, sp) {
 			return fmt.tprintf("%s: contains forbidden token prefix %s", path, sp), false
 		}
+	}
+	if contains_aws_access_key(content) {
+		return fmt.tprintf("%s: contains cloud access key", path), false
 	}
 
 	if bad_email, found := contains_disallowed_email(content); found {
@@ -228,14 +271,18 @@ is_skipped_dir :: proc(name: string) -> bool {
 
 @(private="file")
 is_text_file_ext :: proc(path: string) -> bool {
-	exts := [?]string{".odin", ".md", ".sh", ".html", ".css", ".js", ".json", ".txt", ".yml", ".yaml", ".toml"}
+	exts := [?]string{
+		".odin", ".md", ".sh", ".html", ".css", ".js", ".ts", ".json", ".txt",
+		".yml", ".yaml", ".toml", ".env", ".pem", ".key", ".csv", ".sql",
+		".py", ".rb", ".go", ".plist", ".cfg", ".ini",
+	}
 	for ext in exts {
 		if strings.has_suffix(path, ext) {
 			return true
 		}
 	}
 	base := os.base(path)
-	return base == "Makefile" || base == "LICENSE" || base == ".gitignore"
+	return base == "Makefile" || base == "LICENSE" || base == ".gitignore" || strings.has_prefix(base, ".env")
 }
 
 @(private="file")
@@ -276,6 +323,20 @@ test_zero_pii_scanner_rules :: proc(t: ^testing.T) {
 
 	_, ok_home := scan_text_for_pii_or_secrets("bad.odin", "path := \"/Users/someone/docs/resume.pdf\"", nil)
 	testing.expect(t, !ok_home)
+
+	_, ok_home_ci := scan_text_for_pii_or_secrets("bad.odin", "path := \"c:/users/someone/docs/resume.pdf\"", nil)
+	testing.expect(t, !ok_home_ci)
+
+	_, ok_home_adj := scan_text_for_pii_or_secrets("bad.odin", "/Users/<user>/Users/alice/doc", nil)
+	testing.expect(t, !ok_home_adj)
+
+	bad_aws := strings.concatenate([]string{"AK", "IAIOSFODNN7EXAMPLE"}, context.temp_allocator)
+	_, ok_aws := scan_text_for_pii_or_secrets("bad.odin", bad_aws, nil)
+	testing.expect(t, !ok_aws)
+
+	bad_gho := strings.concatenate([]string{"gh", "o_1234567890abcdef"}, context.temp_allocator)
+	_, ok_gho := scan_text_for_pii_or_secrets("bad.odin", bad_gho, nil)
+	testing.expect(t, !ok_gho)
 
 	_, ok_sheet := scan_text_for_pii_or_secrets("bad.odin", "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/edit", nil)
 	testing.expect(t, !ok_sheet)

@@ -483,3 +483,82 @@ test_keyboard_navigation_overlays_theme_and_reduced_motion :: proc(t: ^testing.T
 	testing.expect(t, loaded.reduced_motion)
 	_ = scene.WIDGET_ID_EXPLICIT_BIT
 }
+
+@(test)
+test_review_regressions_stage_reload_draft_isolation_select_and_parse :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	testing.expect_value(t, parse_i64_loose("295000.00"), i64(295000))
+	testing.expect_value(t, parse_i64_loose("$310,500.99"), i64(310500))
+	testing.expect_value(t, parse_i64_loose("-500"), i64(0))
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s)))
+
+	mock: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock)
+	defer sys.mock_platform_destroy(&mock)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock), false)
+	defer app_state_destroy(&st)
+	tl_test_state = &st
+	defer tl_test_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = test_workbench_view,
+	}, viewport = {1440, 900}))
+	defer jatelo.test_app_destroy(&ta)
+
+	testing.expect(t, !st.has_offer)
+	testing.expect(t, jatelo.test_app_click(&ta, "rail-stage-offer"))
+	advance_frames(&ta, 4)
+	r_now, rok := selected_role(&st)
+	testing.expect(t, rok && r_now.slug == "vela")
+	testing.expect(t, st.has_offer)
+	testing.expect_value(t, len(st.notes), 2)
+
+	set_owned_str(&st.new_note_draft, "Profile A secret unsaved note", st.allocator)
+	st.new_note_ai_learn = true
+	st.vault_paste_open = true
+	set_owned_str(&st.vault_title_draft, "Confidential Comp", st.allocator)
+	set_owned_str(&st.vault_body_draft, "Private numbers", st.allocator)
+
+	testing.expect(t, click_segment_index(&ta, "rail-profile-seg", 1, 2))
+	advance_frames(&ta, 4)
+	testing.expect_value(t, st.active_profile_idx, 1)
+	testing.expect_value(t, st.new_note_draft, "")
+	testing.expect(t, !st.new_note_ai_learn)
+	testing.expect(t, !st.vault_paste_open)
+	testing.expect_value(t, st.vault_title_draft, "")
+	testing.expect_value(t, st.vault_body_draft, "")
+
+	testing.expect(t, jatelo.test_app_click(&ta, "rail-nav-resumes"))
+	advance_frames(&ta, 4)
+	testing.expect_value(t, st.view, Workspace_View.Resumes)
+	jatelo.test_app_expect_text(t, &ta, "Your Resume")
+
+	testing.expect(t, jatelo.test_app_click(&ta, "rail-nav-offers"))
+	advance_frames(&ta, 4)
+	testing.expect_value(t, st.view, Workspace_View.Offers)
+	testing.expect_value(t, len(st.offer_summaries), 1)
+	jatelo.test_app_expect_text(t, &ta, "Cairn Health")
+
+	testing.expect(t, jatelo.test_app_click(&ta, "rail-nav-picks"))
+	advance_frames(&ta, 4)
+	testing.expect_value(t, st.view, Workspace_View.Workbench)
+
+	testing.expect(t, jatelo.test_app_click(&ta, "queue-sort-select"))
+	advance_frames(&ta, 2)
+	sel_before := st.selected_role_id
+	jatelo.test_app_press_key(&ta, .J)
+	jatelo.test_app_press_key(&ta, .B)
+	testing.expect_value(t, st.selected_role_id, sel_before)
+	testing.expect_value(t, st.view, Workspace_View.Workbench)
+	jatelo.test_app_press_key(&ta, .Escape)
+}

@@ -224,6 +224,17 @@ Stage_Counts :: struct {
 	fresh_up_next: int,
 }
 
+Offer_Summary :: struct {
+	role_id:      i64,
+	company:      string,
+	title:        string,
+	base_salary:  i64,
+	annual_bonus: i64,
+	sign_on:      i64,
+	vault_total:  int,
+	vault_shared: int,
+}
+
 default_settings :: proc(allocator := context.allocator) -> App_Settings {
 	return App_Settings{
 		dark_theme         = false,
@@ -522,4 +533,10 @@ destroy_settings :: proc(s: ^App_Settings, alloc := context.allocator) {
 	if s == nil { return }
 	free_str(&s.vault_mode, alloc)
 	free_str(&s.ai_engine, alloc)
+}
+
+destroy_offer_summary :: proc(s: ^Offer_Summary, alloc := context.allocator) {
+	if s == nil { return }
+	free_str(&s.company, alloc)
+	free_str(&s.title, alloc)
 }

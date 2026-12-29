@@ -152,10 +152,10 @@ Role_Click_Ctx :: struct {
 @(private="file")
 on_select_role_card :: proc(user: rawptr) {
 	c := cast(^Role_Click_Ctx)user
-	app_state_select_role(c.st, c.role_id)
 	if c.open_wb {
-		c.st.view = .Workbench
-		app_state_recompute_visible_roles(c.st)
+		app_state_jump_to_role(c.st, c.role_id, .Workbench, c.st.detail_tab)
+	} else {
+		app_state_select_role(c.st, c.role_id)
 	}
 }
 
