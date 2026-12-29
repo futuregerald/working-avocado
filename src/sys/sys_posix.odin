@@ -7,8 +7,10 @@ import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:thread"
+import "core:time"
 
 ensure_private_dir :: proc(path: string) -> bool {
 	if len(path) == 0 || has_control_bytes(path) {
@@ -392,4 +394,225 @@ read_regular_file_bounded :: proc(
 		append(&buf, ..chunk[:int(n)])
 	}
 	return buf[:], true
+}
+
+secure_wipe_and_remove_file :: proc(path: string) -> bool {
+	t := strings.trim_space(path)
+	if len(t) == 0 || has_control_bytes(t) || has_dotdot_segment(t) {
+		return false
+	}
+	expanded := expand_home_path(t, context.temp_allocator)
+	if len(expanded) == 0 || expanded[0] != '/' || has_control_bytes(expanded) || has_dotdot_segment(expanded) {
+		return false
+	}
+	c_path := strings.clone_to_cstring(expanded, context.temp_allocator)
+	fd := posix.open(c_path, {.WRONLY, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 {
+		return false
+	}
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
+		_ = posix.close(fd)
+		return false
+	}
+	zeros: [4096]u8
+	rem := i64(st.st_size)
+	for rem > 0 {
+		chunk_len := min(rem, i64(len(zeros)))
+		n := posix.write(fd, raw_data(zeros[:]), uint(chunk_len))
+		if n <= 0 {
+			break
+		}
+		rem -= i64(n)
+	}
+	_ = posix.fsync(fd)
+	_ = posix.close(fd)
+	return posix.unlink(c_path) == .OK
+}
+
+find_executable_in_path :: proc(candidates: []string, allocator := context.allocator) -> (string, bool) {
+	for cand in candidates {
+		trimmed := strings.trim_space(cand)
+		if len(trimmed) == 0 || has_control_bytes(trimmed) || has_dotdot_segment(trimmed) {
+			continue
+		}
+		if strings.index_byte(trimmed, '/') >= 0 {
+			expanded := expand_home_path(trimmed, context.temp_allocator)
+			if fi, err := os.stat(expanded, context.temp_allocator); err == nil {
+				is_reg := fi.type == .Regular
+				os.file_info_delete(fi, context.temp_allocator)
+				if is_reg {
+					return strings.clone(expanded, allocator), true
+				}
+			}
+			continue
+		}
+		path_env := os.get_env("PATH", context.temp_allocator)
+		dirs := make([dynamic]string, 0, 16, context.temp_allocator)
+		if len(path_env) > 0 {
+			for d in strings.split(path_env, ":", context.temp_allocator) {
+				if len(d) > 0 {
+					append(&dirs, d)
+				}
+			}
+		}
+		append(&dirs, "/opt/homebrew/bin")
+		append(&dirs, "/usr/local/bin")
+		append(&dirs, "/usr/bin")
+		for dir in dirs {
+			joined, jerr := os.join_path([]string{dir, trimmed}, context.temp_allocator)
+			if jerr != nil {
+				continue
+			}
+			if fi, err := os.stat(joined, context.temp_allocator); err == nil {
+				is_reg := fi.type == .Regular
+				os.file_info_delete(fi, context.temp_allocator)
+				if is_reg {
+					return strings.clone(joined, allocator), true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+@(private="file")
+stop_subprocess_posix :: proc(p: os.Process) {
+	_ = os.process_terminate(p)
+	if _, err := os.process_wait(p, 250 * time.Millisecond); err == nil {
+		return
+	}
+	_ = os.process_kill(p)
+	_, _ = os.process_wait(p, 1 * time.Second)
+}
+
+run_subprocess_bounded :: proc(
+	argv: []string,
+	timeout_ms: i32,
+	max_stdout: int,
+	cancel_flag: ^bool,
+	allocator := context.allocator,
+) -> (stdout: string, exit_code: int, ok: bool, err_msg: string) {
+	if len(argv) == 0 || len(strings.trim_space(argv[0])) == 0 {
+		return "", -1, false, strings.clone("Empty subprocess command", allocator)
+	}
+	eff_max := max_stdout if max_stdout > 0 else 256 * 1024
+	eff_timeout := timeout_ms if timeout_ms > 0 else 45_000
+
+	out_r, out_w, perr1 := os.pipe()
+	if perr1 != nil {
+		return "", -1, false, strings.clone("Failed to create subprocess stdout pipe", allocator)
+	}
+	err_r, err_w, perr2 := os.pipe()
+	if perr2 != nil {
+		_ = os.close(out_r)
+		_ = os.close(out_w)
+		return "", -1, false, strings.clone("Failed to create subprocess stderr pipe", allocator)
+	}
+
+	p, serr := os.process_start(os.Process_Desc{
+		command = argv,
+		stdout  = out_w,
+		stderr  = err_w,
+	})
+	_ = os.close(out_w)
+	_ = os.close(err_w)
+	if serr != nil {
+		_ = os.close(out_r)
+		_ = os.close(err_r)
+		if serr == os.General_Error.Not_Exist {
+			return "", -1, false, fmt.aprintf("Executable %q was not found", argv[0], allocator = allocator)
+		}
+		return "", -1, false, fmt.aprintf("Failed to start %q", argv[0], allocator = allocator)
+	}
+
+	defer _ = os.close(out_r)
+	defer _ = os.close(err_r)
+
+	out_buf := make([dynamic]u8, 0, 1024, allocator)
+	out_eof := false
+	err_eof := false
+	tmp: [4096]u8
+	start := time.tick_now()
+	reaped := false
+	code := -1
+
+	for !(out_eof && err_eof) {
+		if cancel_flag != nil && sync.atomic_load(cancel_flag) {
+			stop_subprocess_posix(p)
+			delete(out_buf)
+			return "", -1, false, strings.clone("Subprocess cancelled", allocator)
+		}
+		if int(time.duration_milliseconds(time.tick_since(start))) > int(eff_timeout) {
+			stop_subprocess_posix(p)
+			delete(out_buf)
+			return "", -1, false, strings.clone("Subprocess timed out", allocator)
+		}
+
+		progressed := false
+		if !out_eof {
+			has_o, ho_err := os.pipe_has_data(out_r)
+			if ho_err != nil {
+				out_eof = true
+			} else if has_o {
+				n, rerr := os.read(out_r, tmp[:])
+				if n > 0 {
+					progressed = true
+					if len(out_buf) < eff_max {
+						take := min(n, eff_max - len(out_buf))
+						append(&out_buf, ..tmp[:take])
+					}
+				}
+				if rerr != nil || n == 0 {
+					out_eof = true
+				}
+			}
+		}
+		if !err_eof {
+			has_e, he_err := os.pipe_has_data(err_r)
+			if he_err != nil {
+				err_eof = true
+			} else if has_e {
+				n, rerr := os.read(err_r, tmp[:])
+				if n > 0 {
+					progressed = true
+				}
+				if rerr != nil || n == 0 {
+					err_eof = true
+				}
+			}
+		}
+
+		if !progressed {
+			if !reaped {
+				if state, werr := os.process_wait(p, 5 * time.Millisecond); werr == nil {
+					reaped = true
+					code = state.exit_code
+				}
+			} else {
+				time.sleep(5 * time.Millisecond)
+			}
+		}
+	}
+
+	if !reaped {
+		rem_ms := int(eff_timeout) - int(time.duration_milliseconds(time.tick_since(start)))
+		if rem_ms < 50 {
+			rem_ms = 50
+		}
+		state, werr := os.process_wait(p, time.Duration(rem_ms) * time.Millisecond)
+		if werr != nil {
+			stop_subprocess_posix(p)
+			delete(out_buf)
+			return "", -1, false, strings.clone("Subprocess timed out waiting for exit", allocator)
+		}
+		code = state.exit_code
+	}
+
+	out_str := string(out_buf[:])
+	if code != 0 {
+		delete(out_buf)
+		return "", code, false, fmt.aprintf("Subprocess exited with code %d", code, allocator = allocator)
+	}
+	return out_str, code, true, ""
 }
