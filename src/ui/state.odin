@@ -2532,8 +2532,19 @@ next_schedule_wake_ns :: proc(schedules: []model.Hunt_Schedule, now_unix: i64, n
 	if min_next <= now_unix {
 		return now_ns, true
 	}
-	delta_s := min(min_next - now_unix, i64(3600))
-	return now_ns + delta_s * 1_000_000_000, false
+	delta_s: i64
+	if now_unix >= 0 {
+		delta_s = min(min_next - now_unix, i64(3600))
+	} else if min_next < now_unix + 3600 {
+		delta_s = min_next - now_unix
+	} else {
+		delta_s = 3600
+	}
+	offset_ns := delta_s * 1_000_000_000
+	if now_ns > max(i64) - offset_ns {
+		return max(i64), false
+	}
+	return now_ns + offset_ns, false
 }
 
 app_state_tick_schedules :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {

@@ -443,6 +443,15 @@ test_schedule_idle_wake_deadline_and_backoff :: proc(t: ^testing.T) {
 	w4, d4 := next_schedule_wake_ns(due_sched[:], now_unix, now_ns)
 	testing.expect(t, d4 && w4 == now_ns)
 
+	overflow_sched := [1]model.Hunt_Schedule{
+		{id = 1, enabled = true, next_run_at = max(i64)},
+	}
+	w5, d5 := next_schedule_wake_ns(overflow_sched[:], -1000, now_ns)
+	testing.expect(t, !d5 && w5 == now_ns + 3600 * 1_000_000_000)
+
+	w6, d6 := next_schedule_wake_ns(far_future[:], now_unix, max(i64) - 1_000_000)
+	testing.expect(t, !d6 && w6 == max(i64))
+
 	s, err := store.open_store(":memory:")
 	testing.expect(t, db.error_ok(err))
 	defer store.close_store(s)

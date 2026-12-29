@@ -90,16 +90,16 @@ Darwin_WebView :: struct {
 	allocator:        mem.Allocator,
 }
 
-@(private="file")
+@(private="package")
 g_wv_mu: sync.Mutex
 
 @(private="file")
 g_wv_delegate_cls: objc.Class
 
-@(private="file")
+@(private="package")
 g_wv_delegates: map[uintptr]^Darwin_WebView
 
-@(private="file")
+@(private="package")
 wv_sel :: proc(name: cstring) -> objc.SEL {
 	return objc.sel_registerName(name)
 }
@@ -109,13 +109,13 @@ wv_cls :: proc(name: cstring) -> objc.id {
 	return cast(objc.id)objc.objc_getClass(name)
 }
 
-@(private="file")
+@(private="package")
 wv_msg_id :: proc(obj: objc.id, sel: objc.SEL) -> objc.id {
 	fn := cast(proc "c" (objc.id, objc.SEL) -> objc.id)objc_msgSend
 	return fn(obj, sel)
 }
 
-@(private="file")
+@(private="package")
 wv_msg_void :: proc(obj: objc.id, sel: objc.SEL) {
 	fn := cast(proc "c" (objc.id, objc.SEL))objc_msgSend
 	fn(obj, sel)
@@ -192,7 +192,7 @@ wv_ns_string :: proc(s: string) -> objc.id {
 	return wv_msg_id_cstr(wv_cls("NSString"), wv_sel("stringWithUTF8String:"), cs)
 }
 
-@(private="file")
+@(private="package")
 wv_is_main_thread :: proc() -> bool {
 	cls := wv_cls("NSThread")
 	if cls == nil {
@@ -297,7 +297,7 @@ wv_window_will_close_imp :: proc "c" (self: objc.id, _cmd: objc.SEL, notif: objc
 	wv.cocoa_window = nil
 }
 
-@(private="file")
+@(private="package")
 ensure_wv_delegate_class :: proc() -> objc.Class {
 	sync.mutex_lock(&g_wv_mu)
 	defer sync.mutex_unlock(&g_wv_mu)
@@ -423,7 +423,7 @@ darwin_wv_ensure_realized :: proc(wv: ^Darwin_WebView) -> bool {
 	if wv.web_view != nil {
 		return true
 	}
-	if wv.cocoa_window == nil || wv.content_view == nil || !wv_is_main_thread() {
+	if wv.cocoa_window == nil || wv.content_view == nil || wv.delegate == nil || !wv_is_main_thread() {
 		return false
 	}
 
@@ -623,6 +623,11 @@ darwin_wv_destroy :: proc(user: rawptr) {
 		return
 	}
 	alloc := wv.allocator
+	if wv.delegate != nil {
+		sync.mutex_lock(&g_wv_mu)
+		delete_key(&g_wv_delegates, uintptr(wv.delegate))
+		sync.mutex_unlock(&g_wv_mu)
+	}
 	if wv.web_view != nil || wv.delegate != nil {
 		pool := objc_autoreleasePoolPush()
 		defer objc_autoreleasePoolPop(pool)
@@ -642,9 +647,6 @@ darwin_wv_destroy :: proc(user: rawptr) {
 				wv_msg_void(wv.web_view, wv_sel("release"))
 			}
 			if wv.delegate != nil {
-				sync.mutex_lock(&g_wv_mu)
-				delete_key(&g_wv_delegates, uintptr(wv.delegate))
-				sync.mutex_unlock(&g_wv_mu)
 				wv_msg_void(wv.delegate, wv_sel("release"))
 			}
 		}
