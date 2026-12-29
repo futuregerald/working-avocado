@@ -15,9 +15,26 @@ on_open_palette :: proc(user: rawptr) {
 }
 
 @(private="file")
+on_toggle_ask_drawer :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.ask_drawer_open = !st.ask_drawer_open
+	if st.ask_drawer_open {
+		st.settings_modal_open = false
+		st.shortcuts_modal_open = false
+		st.palette_open = false
+		st.filter_popover_open = false
+		st.dock_stage_pop_open = false
+	}
+}
+
+@(private="file")
 on_open_settings :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	st.settings_modal_open = true
+	st.ask_drawer_open = false
+	st.shortcuts_modal_open = false
+	st.palette_open = false
+	app_state_refresh_saved_key_status(st)
 }
 
 @(private="file")
@@ -163,7 +180,7 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 		variant   = .Ink,
 		size      = .Compact,
 		on_header = true,
-		on_click  = ui.call(on_open_settings, st),
+		on_click  = ui.call(on_toggle_ask_drawer, st),
 	}))
 
 	return cav.header(cav.Header_Props{

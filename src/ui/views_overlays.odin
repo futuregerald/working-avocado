@@ -6,7 +6,9 @@ import cav "jatelo:cavendish"
 import "jatelo:db"
 import "jatelo:scene"
 import "jatelo:ui"
+import "../ai"
 import "../model"
+import "../sec"
 import store "../store"
 
 @(private="file")
@@ -291,6 +293,29 @@ on_settings_reduced_sw :: proc(val: bool, user: rawptr) {
 on_settings_vault_seg :: proc(idx: int, user: rawptr) {
 	st := cast(^App_State)user
 	set_owned_str(&st.settings.vault_mode, "1password" if idx == 1 else "keychain", st.allocator)
+	app_state_refresh_saved_key_status(st)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_provider_mode_seg :: proc(idx: int, user: rawptr) {
+	st := cast(^App_State)user
+	if idx == 1 {
+		set_owned_str(&st.settings.provider_mode, "direct", st.allocator)
+		cur_prov := app_state_active_provider(st)
+		if ai.provider_is_acp(cur_prov) {
+			set_owned_str(&st.settings.ai_engine, "Anthropic", st.allocator)
+		}
+	} else {
+		set_owned_str(&st.settings.provider_mode, "acp", st.allocator)
+		cur_prov := app_state_active_provider(st)
+		if !ai.provider_is_acp(cur_prov) {
+			set_owned_str(&st.settings.ai_engine, "Claude Code (ACP)", st.allocator)
+		}
+	}
+	st.settings_conn_ok = nil
+	set_owned_str(&st.settings_conn_status, "", st.allocator)
+	app_state_refresh_saved_key_status(st)
 	app_state_persist_settings(st)
 }
 
@@ -298,7 +323,67 @@ on_settings_vault_seg :: proc(idx: int, user: rawptr) {
 on_settings_engine_select :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	set_owned_str(&st.settings.ai_engine, val, st.allocator)
+	st.settings_conn_ok = nil
+	set_owned_str(&st.settings_conn_status, "", st.allocator)
+	app_state_refresh_saved_key_status(st)
 	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_api_key_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	if len(val) > 0 {
+		st.settings_api_key_draft = strings.clone(val, st.allocator)
+	}
+}
+
+@(private="file")
+on_settings_save_key :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	ok, msg := app_state_save_api_key(st)
+	show_toast(st, msg, "", .Success if ok else .Warning)
+}
+
+@(private="file")
+on_settings_clear_key :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	ok, msg := app_state_clear_api_key(st)
+	show_toast(st, msg, "", .Info if ok else .Warning)
+}
+
+@(private="file")
+on_settings_op_ref_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.op_secret_ref, val, st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_acp_cmd_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.custom_acp_cmd, val, st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_base_url_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.custom_base_url, val, st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_loopback_sw :: proc(val: bool, user: rawptr) {
+	st := cast(^App_State)user
+	st.settings.allow_local_endpoint = val
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_test_conn :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_test_ai_connection(st)
 }
 
 @(private="file")
@@ -339,11 +424,190 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 
 	theme_opts := [2]cav.Segmented_Tab_Option{{label = "Light"}, {label = "Dark"}}
 	vault_opts := [2]cav.Segmented_Tab_Option{{label = "System Keychain"}, {label = "1Password (op://)"}}
-	engine_opts := [5]string{"Claude Code (local)", "Antigravity (local)", "Anthropic", "OpenAI / Local", "Google Gemini"}
-	cur_engine := st.settings.ai_engine if len(st.settings.ai_engine) > 0 else "Claude Code (local)"
-	if cur_engine == "acp-claude" {
-		cur_engine = "Claude Code (local)"
+	mode_opts := [2]cav.Segmented_Tab_Option{{label = "ACP Agent"}, {label = "Direct API"}}
+	acp_opts := [3]string{"Claude Code (ACP)", "Antigravity (ACP)", "Custom ACP"}
+	direct_opts := [3]string{"Anthropic", "OpenAI / Local", "Google Gemini"}
+
+	is_direct := st.settings.provider_mode == "direct"
+	active_prov := app_state_active_provider(st)
+	cur_engine := ai.provider_display_name(active_prov)
+	engine_opts := direct_opts[:] if is_direct else acp_opts[:]
+	field_w := f32(468)
+
+	is_db_enc := store.is_encrypted(st.db_store)
+	enc_label := "Encrypted · XChaCha20-Poly1305" if is_db_enc else "Unencrypted (in-memory/demo)"
+	enc_tone := cav.Pill_Tone.Green if is_db_enc else cav.Pill_Tone.Neutral
+
+	priv_rows := make([dynamic]ui.Node, 0, 12, context.temp_allocator)
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title    = "Local Vault Encryption",
+		subtitle = "Resumes, cover letters, notes, and offer vault columns encrypted at rest.",
+		trailing = cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
+	}))
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title            = "Credential Vault",
+		show_top_divider = true,
+		trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+			key       = "settings-vault-seg",
+			options   = vault_opts[:],
+			active    = 1 if st.settings.vault_mode == "1password" else 0,
+			on_change = ui.Int_Binding{on_change = on_settings_vault_seg, user = st},
+			height    = 30,
+			min_tab_w = 104,
+			max_width = 248,
+		}),
+	}))
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title            = "Inference Mode",
+		show_top_divider = true,
+		trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+			key       = "settings-provider-mode-seg",
+			options   = mode_opts[:],
+			active    = 1 if is_direct else 0,
+			on_change = ui.Int_Binding{on_change = on_settings_provider_mode_seg, user = st},
+			height    = 30,
+			min_tab_w = 92,
+			max_width = 216,
+		}),
+	}))
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title            = "Provider Preset",
+		show_top_divider = true,
+		trailing         = ui.select(cur_engine, engine_opts, on_change = ui.String_Binding{on_change = on_settings_engine_select, user = st}, width = 196, key = "settings-engine-select"),
+	}))
+
+	if !is_direct && active_prov == .ACP_Custom {
+		append(&priv_rows, ui.col(
+			ui.text("Custom ACP Command", st = ui.Style{font_size = 12.0, color = p.fg2}),
+			ui.input(
+				st.settings.custom_acp_cmd,
+				on_change   = ui.String_Binding{on_change = on_settings_acp_cmd_change, user = st},
+				placeholder = "e.g. my-acp-agent --stdio",
+				width       = field_w,
+				height      = 32,
+				key         = "settings-acp-cmd-input",
+			),
+			st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+		))
 	}
+
+	if is_direct {
+		if st.settings.vault_mode == "1password" {
+			op_ref_trimmed := strings.trim_space(st.settings.op_secret_ref)
+			op_badge_lbl := "Not set"
+			op_badge_tone := cav.Pill_Tone.Neutral
+			if len(op_ref_trimmed) > 0 {
+				_, perr := sec.parse_op_uri(op_ref_trimmed, context.temp_allocator)
+				if perr == .None {
+					op_badge_lbl = "Valid op:// ref"
+					op_badge_tone = .Green
+				} else {
+					op_badge_lbl = "Invalid op:// format"
+					op_badge_tone = .Coral
+				}
+			}
+			append(&priv_rows, ui.col(
+				ui.row(
+					ui.text("1Password Secret Reference", st = ui.Style{font_size = 12.0, color = p.fg2}),
+					ui.flex_spacer(),
+					cav.pill(cav.Pill_Props{label = op_badge_lbl, tone = op_badge_tone, compact = true}),
+					st = ui.Style{align_items = .Center},
+				),
+				ui.input(
+					st.settings.op_secret_ref,
+					on_change   = ui.String_Binding{on_change = on_settings_op_ref_change, user = st},
+					placeholder = "op://Vault/Item/field",
+					width       = field_w,
+					height      = 32,
+					key         = "settings-op-ref-input",
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+			))
+		} else {
+			key_status_lbl := "Saved in System Keychain" if st.settings_has_saved_key else "Not set"
+			key_status_tone := cav.Pill_Tone.Green if st.settings_has_saved_key else cav.Pill_Tone.Neutral
+			append(&priv_rows, ui.col(
+				ui.row(
+					ui.text("API Key (Stored in System Keychain)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+					ui.flex_spacer(),
+					cav.pill(cav.Pill_Props{label = key_status_lbl, tone = key_status_tone, compact = true}),
+					st = ui.Style{align_items = .Center},
+				),
+				ui.input(
+					st.settings_api_key_draft,
+					on_change   = ui.String_Binding{on_change = on_settings_api_key_change, user = st},
+					placeholder = "Paste API key (never written to SQLite)",
+					password    = true,
+					width       = field_w,
+					height      = 32,
+					key         = "settings-api-key-input",
+				),
+				ui.row(
+					cav.button(cav.Button_Props{
+						key      = "settings-save-key-btn",
+						label    = "Save key",
+						icon     = .Check,
+						variant  = .Primary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_save_key, st),
+					}),
+					cav.button(cav.Button_Props{
+						key      = "settings-clear-key-btn",
+						label    = "Remove",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_clear_key, st),
+					}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+			))
+		}
+
+		if active_prov == .Direct_OpenAI {
+			append(&priv_rows, ui.col(
+				ui.text("Custom Base URL (Optional)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.input(
+					st.settings.custom_base_url,
+					on_change   = ui.String_Binding{on_change = on_settings_base_url_change, user = st},
+					placeholder = "https://api.openai.com/v1 or http://127.0.0.1:11434/v1",
+					width       = field_w,
+					height      = 32,
+					key         = "settings-base-url-input",
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+			))
+			append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+				title            = "Allow local loopback",
+				subtitle         = "Permit plain HTTP strictly to 127.0.0.1, localhost, or [::1] for local models.",
+				show_top_divider = true,
+				trailing         = cav.toggle_switch(cav.Switch_Props{
+					key       = "settings-loopback-sw",
+					on        = st.settings.allow_local_endpoint,
+					compact   = true,
+					on_change = ui.Bool_Binding{on_change = on_settings_loopback_sw, user = st},
+				}),
+			}))
+		}
+	}
+
+	conn_children := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+	append(&conn_children, cav.button(cav.Button_Props{
+		key      = "settings-test-conn-btn",
+		label    = "Testing..." if st.settings_conn_testing else "Test connection",
+		icon     = .Sparkles,
+		variant  = .Secondary,
+		size     = .Compact,
+		on_click = ui.call(on_settings_test_conn, st),
+	}))
+	if len(st.settings_conn_status) > 0 {
+		conn_tone := cav.Pill_Tone.Neutral
+		if ok_val, has_ok := st.settings_conn_ok.?; has_ok {
+			conn_tone = .Green if ok_val else .Coral
+		}
+		append(&conn_children, cav.pill(cav.Pill_Props{label = st.settings_conn_status, tone = conn_tone, compact = true}))
+	}
+	append(&priv_rows, ui.row(..conn_children[:], st = ui.Style{gap = f32(8), padding_top = f32(8), align_items = .Center}))
 
 	opt_in_notes := 0
 	for n in st.notes {
@@ -364,6 +628,11 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		opt_in_notes,
 		opt_in_vault,
 	)
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title            = "Ask Avocado Scope",
+		subtitle         = ctx_line,
+		show_top_divider = true,
+	}))
 
 	prof_summary := make([dynamic]string, 0, len(st.profiles), context.temp_allocator)
 	for pr in st.profiles {
@@ -431,37 +700,16 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				title    = "Private on This Device",
 				subtitle = "Encrypted local vault on this device, unlocked via System Keychain or 1Password (op://). Notes and Offer Vault items stay OFF by default.",
 			},
-			cav.settings_row(cav.Settings_Row_Props{
-				title    = "Credential Vault",
-				trailing = cav.segmented_tabs(cav.Segmented_Tabs_Props{
-					key       = "settings-vault-seg",
-					options   = vault_opts[:],
-					active    = 1 if st.settings.vault_mode == "1password" else 0,
-					on_change = ui.Int_Binding{on_change = on_settings_vault_seg, user = st},
-					height    = 30,
-					min_tab_w = 104,
-					max_width = 248,
-				}),
-			}),
-			cav.settings_row(cav.Settings_Row_Props{
-				title            = "AI Engine",
-				show_top_divider = true,
-				trailing         = ui.select(cur_engine, engine_opts[:], on_change = ui.String_Binding{on_change = on_settings_engine_select, user = st}, width = 188, key = "settings-engine-select"),
-			}),
-			cav.settings_row(cav.Settings_Row_Props{
-				title            = "Ask Avocado Scope",
-				subtitle         = ctx_line,
-				show_top_divider = true,
-			}),
+			..priv_rows[:],
 		),
 		st = ui.Style{gap = f32(12), padding_right = f32(6), align_items = .Stretch},
 	)
 
-	body := ui.scroll(body_inner, size = {508, 430}, key = "settings-modal-scroll")
+	body := ui.scroll(body_inner, size = {508, 460}, key = "settings-modal-scroll")
 
 	return cav.modal_sheet(
 		st.settings_modal_open,
-		"Ask Avocado · Private & Local",
+		"Private & Local",
 		body,
 		footer = ui.row(
 			ui.text("Private local vault protected on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
@@ -556,6 +804,7 @@ build_shortcuts_modal :: proc(st: ^App_State) -> ui.Node {
 
 build_command_palette :: proc(st: ^App_State) -> ui.Node {
 	actions := make([dynamic]ui.Palette_Action, 0, 16 + len(st.roles) + len(st.profiles), context.temp_allocator)
+	append(&actions, ui.Palette_Action{title = "Ask Avocado", category = "Assistant", shortcut = "", icon = .Sparkles})
 	append(&actions, ui.Palette_Action{title = "Switch to List View", category = "View", shortcut = "L", icon = .List})
 	append(&actions, ui.Palette_Action{title = "Switch to Board View", category = "View", shortcut = "B", icon = .Columns})
 	append(&actions, ui.Palette_Action{title = "Toggle Light / Dark Theme", category = "Appearance", shortcut = "", icon = .Sun})
@@ -601,27 +850,32 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 		idx := res.invoked_idx
 		switch idx {
 		case 0:
+			st.ask_drawer_open = true
+			st.settings_modal_open = false
+		case 1:
 			st.view = .Workbench
 			app_state_recompute_visible_roles(st)
-		case 1:
+		case 2:
 			st.view = .Kanban
 			app_state_recompute_visible_roles(st)
-		case 2:
+		case 3:
 			st.settings.dark_theme = !st.settings.dark_theme
 			app_state_apply_theme_and_motion(st)
 			app_state_persist_settings(st)
-		case 3:
-			st.view = .Resumes
 		case 4:
-			st.view = .Offers
+			st.view = .Resumes
 		case 5:
-			st.settings_modal_open = true
+			st.view = .Offers
 		case 6:
-			st.shortcuts_modal_open = true
+			st.settings_modal_open = true
+			st.ask_drawer_open = false
+			app_state_refresh_saved_key_status(st)
 		case 7:
+			st.shortcuts_modal_open = true
+		case 8:
 			st.view = .Workbench
 			st.detail_tab = .Notes
-		case 8:
+		case 9:
 			st.view = .Workbench
 			st.detail_tab = .Offer
 		case:

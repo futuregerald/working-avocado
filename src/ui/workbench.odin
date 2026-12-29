@@ -11,6 +11,7 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 	p := th.palette
 
 	process_pending_file_pick(st)
+	app_state_poll_ai(st, fc)
 
 	clear(&st.prev_text_area_ids)
 	for tid in st.curr_text_area_ids {
@@ -77,6 +78,7 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 		main_body,
 		build_filter_popover(st),
 		build_dock_stage_popover(st),
+		build_ask_drawer(st),
 		build_settings_modal(st),
 		build_shortcuts_modal(st),
 		build_command_palette(st),

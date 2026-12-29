@@ -1,5 +1,6 @@
 package main
 
+import "core:crypto"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
@@ -7,8 +8,10 @@ import "core:strings"
 import jatelo "jatelo:."
 import cav "jatelo:cavendish"
 import "jatelo:db"
+import jnet "jatelo:net"
 import "jatelo:platform"
 import "jatelo:ui"
+import "./sec"
 import store "./store"
 import "./sys"
 import wa_ui "./ui"
@@ -20,10 +23,25 @@ g_store: ^store.Store
 g_state: wa_ui.App_State
 
 @(private="file")
+g_cipher: sec.Cipher
+
+@(private="file")
+g_demo_secrets: sec.Mock_Secret_Store
+
+@(private="file")
+g_use_demo_secrets: bool
+
+@(private="file")
 g_db_path: string
 
 @(private="file")
 g_demo_mode: bool
+
+@(private="file")
+g_open_ask_on_start: bool
+
+@(private="file")
+g_open_settings_on_start: bool
 
 @(private="file")
 g_dark_override: Maybe(bool)
@@ -42,11 +60,20 @@ parse_env_dim :: proc(name: string, fallback: i32) -> i32 {
 }
 
 @(private="file")
+has_nonempty_env :: proc(name: string) -> bool {
+	return len(strings.trim_space(os.get_env(name, context.temp_allocator))) > 0
+}
+
+@(private="file")
 parse_cli_args :: proc() {
 	for i := 1; i < len(os.args); i += 1 {
 		arg := os.args[i]
 		if arg == "--demo" {
 			g_demo_mode = true
+		} else if arg == "--open-ask" {
+			g_open_ask_on_start = true
+		} else if arg == "--open-settings" {
+			g_open_settings_on_start = true
 		} else if strings.has_prefix(arg, "--db=") {
 			if len(g_db_path) > 0 {
 				delete(g_db_path)
@@ -65,19 +92,39 @@ parse_cli_args :: proc() {
 }
 
 @(private="file")
+ai_wake_cb :: proc(user: rawptr) {
+	_ = user
+	if b := jatelo.active_bundle(); b != nil {
+		_ = jatelo.wake_app(b)
+	}
+}
+
+@(private="file")
 app_init :: proc() {
 	if g_dark_override != nil {
 		g_state.settings.dark_theme = g_dark_override.?
 	}
 	wa_ui.app_state_apply_theme_and_motion(&g_state)
+	g_state.ai_session.wake_cb = ai_wake_cb
+	if g_open_ask_on_start {
+		g_state.ask_drawer_open = true
+	} else if g_open_settings_on_start {
+		g_state.settings_modal_open = true
+	}
 }
 
 @(private="file")
 app_destroy :: proc() {
+	g_state.ai_session.wake_cb = nil
 	wa_ui.app_state_destroy(&g_state)
 	if g_store != nil {
 		store.close_store(g_store)
 		g_store = nil
+	}
+	sec.cipher_destroy(&g_cipher)
+	if g_use_demo_secrets {
+		sec.mock_secret_store_destroy(&g_demo_secrets)
+		g_use_demo_secrets = false
 	}
 	if len(g_db_path) > 0 {
 		delete(g_db_path)
@@ -115,13 +162,44 @@ main :: proc() {
 		g_db_path = joined
 	}
 
-	s, err := store.open_store(g_db_path)
+	bypass_keychain := g_demo_mode || has_nonempty_env("JATELO_SMOKE_FRAMES") || has_nonempty_env("JATELO_BENCH_FRAMES")
+	secrets: sec.Secret_Store
+	cipher_ptr: ^sec.Cipher = nil
+
+	if bypass_keychain {
+		sec.mock_secret_store_init(&g_demo_secrets)
+		g_use_demo_secrets = true
+		secrets = sec.mock_secret_store_as_store(&g_demo_secrets)
+		ephem_key: [sec.MASTER_KEY_BYTES]u8
+		crypto.rand_bytes(ephem_key[:])
+		if sec.cipher_init_from_key(&g_cipher, ephem_key[:]) == .None {
+			cipher_ptr = &g_cipher
+		}
+		crypto.zero_explicit(&ephem_key, len(ephem_key))
+	} else {
+		secrets = sec.production_secret_store()
+		cerr := sec.cipher_init_or_create(&g_cipher, secrets)
+		if cerr == .None {
+			cipher_ptr = &g_cipher
+		} else {
+			fmt.eprintln("warning: System Keychain unavailable; local database encryption paused for this session")
+		}
+	}
+
+	s, err := store.open_store(g_db_path, nil, context.allocator, cipher_ptr)
 	if !db.error_ok(err) {
 		e := err
 		fmt.eprintf("failed to open database %s: %s\n", g_db_path, db.error_msg(&e))
 		os.exit(1)
 	}
 	g_store = s
+
+	if store.is_encrypted(g_store) {
+		_, merr := store.migrate_encrypt_plaintext(g_store)
+		if !db.error_ok(merr) {
+			fmt.eprintln("warning: legacy plaintext encryption migration did not complete")
+		}
+	}
 
 	if g_demo_mode {
 		existing, perr := store.list_profiles(g_store, context.temp_allocator)
@@ -130,7 +208,15 @@ main :: proc() {
 		}
 	}
 
-	wa_ui.app_state_init(&g_state, g_store, sys.production_platform_ops(), g_dark_override)
+	wa_ui.app_state_init(
+		&g_state,
+		g_store,
+		sys.production_platform_ops(),
+		g_dark_override,
+		context.allocator,
+		secrets,
+		jnet.default_transport(),
+	)
 
 	init_dark := g_state.settings.dark_theme
 	win_w := parse_env_dim("JATELO_WIDTH", 1440)
