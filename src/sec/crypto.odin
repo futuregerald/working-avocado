@@ -2,6 +2,7 @@ package sec
 
 import "core:crypto"
 import "core:crypto/chacha20poly1305"
+import "core:crypto/hkdf"
 import "core:encoding/base64"
 import "core:fmt"
 import "core:mem"
@@ -75,6 +76,17 @@ cipher_destroy :: proc(c: ^Cipher) {
 	}
 	crypto.zero_explicit(&c.key, len(c.key))
 	c.initialized = false
+}
+
+cipher_derive_subkey :: proc(c: ^Cipher, salt: []u8, info: string, out_key: []u8) -> Sec_Error {
+	if c == nil || !c.initialized {
+		return .Crypto_Failed
+	}
+	if len(out_key) == 0 || len(salt) == 0 || len(info) == 0 {
+		return .Invalid_Input
+	}
+	hkdf.extract_and_expand(.SHA256, salt, c.key[:], transmute([]u8)info, out_key)
+	return .None
 }
 
 is_encrypted_value :: proc(s: string) -> bool {
