@@ -66,7 +66,6 @@ when ODIN_ARCH == .amd64 {
 
 @(default_calling_convention="c")
 foreign appkit_lib {
-	NSApp                         : objc.id
 	NSWindowWillCloseNotification : objc.id
 }
 
@@ -211,7 +210,8 @@ darwin_webview_gui_available :: proc() -> bool {
 	if len(os.get_env("JATELO_BENCH_FRAMES", context.temp_allocator)) > 0 {
 		return false
 	}
-	return NSApp != nil
+	ns_app_cls := wv_cls("NSApplication")
+	return ns_app_cls != nil && wv_msg_id(ns_app_cls, wv_sel("sharedApplication")) != nil
 }
 
 @(private="file")
