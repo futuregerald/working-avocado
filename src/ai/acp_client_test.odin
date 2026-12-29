@@ -75,6 +75,11 @@ test_acp_framing_and_parsing :: proc(t: ^testing.T) {
 	m5 := acp_parse_line(`{"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{}}`, context.temp_allocator)
 	testing.expect_value(t, m5.kind, ACP_Message_Kind.Server_Request)
 	testing.expect_value(t, m5.id, i64(9))
+	testing.expect_value(t, m5.id_raw, "9")
+
+	m5s := acp_parse_line(`{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{}}`, context.temp_allocator)
+	testing.expect_value(t, m5s.kind, ACP_Message_Kind.Server_Request)
+	testing.expect_value(t, m5s.id_raw, `"perm-1"`)
 
 	m6 := acp_parse_line(`{not valid json`, context.temp_allocator)
 	testing.expect_value(t, m6.kind, ACP_Message_Kind.Invalid)
@@ -205,5 +210,23 @@ test_acp_live_mock_child_streaming_cancel_and_missing_bin :: proc(t: ^testing.T)
 	)
 	testing.expect(t, col_miss.got_err)
 	testing.expect(t, len(col_miss.err_msg) > 0)
+
+	early_argv := [2]string{mock_bin, "--early-exit"}
+	col_early: ACP_Test_Collector
+	defer destroy_acp_collector(&col_early)
+	cancel_early := false
+	early_start := time.tick_now()
+	acp_run_prompt(
+		Inference_Config{provider = .ACP_Custom, timeout_ms = 5000},
+		Prompt_Request{messages = msgs[:]},
+		&cancel_early,
+		acp_test_sink,
+		&col_early,
+		early_argv[:],
+	)
+	early_ms := time.duration_milliseconds(time.tick_since(early_start))
+	testing.expect(t, col_early.got_err)
+	testing.expect(t, strings.contains(col_early.err_msg, "mock acp early crash"))
+	testing.expectf(t, early_ms < 1000.0, "expected fast early-exit detection, took %.1f ms", early_ms)
 	_ = thread.yield
 }

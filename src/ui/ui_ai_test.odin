@@ -174,9 +174,16 @@ test_ask_avocado_drawer_stream_privacy_and_profile_isolation :: proc(t: ^testing
 	jatelo.test_app_advance_ms(&ta, 16)
 	testing.expect_value(t, len(st.ask_messages), 0)
 
+	testing.expect(t, jatelo.test_app_click(&ta, "ask-prompt-input"))
+	jatelo.test_app_advance_ms(&ta, 16)
 	jatelo.test_app_press_key(&ta, .Escape)
 	for _ in 0 ..< 14 { jatelo.test_app_advance_ms(&ta, 16) }
 	testing.expect(t, !st.ask_drawer_open)
+
+	prev_role := st.selected_role_id
+	jatelo.test_app_press_key(&ta, .J)
+	jatelo.test_app_advance_ms(&ta, 16)
+	testing.expect(t, st.selected_role_id != prev_role)
 }
 
 @(test)
@@ -348,6 +355,13 @@ test_private_local_settings_keychain_op_loopback_and_health_check :: proc(t: ^te
 	for _ in 0 ..< 6 { jatelo.test_app_advance_ms(&ta, 16) }
 	testing.expect_value(t, st.settings.vault_mode, "1password")
 
+	pasted_bad_secret := strings.concatenate({"sk-", "ant-", "accidental-paste-into-op-ref"}, context.temp_allocator)
+	set_owned_str(&st.settings.op_secret_ref, pasted_bad_secret, st.allocator)
+	app_state_persist_settings(&st)
+	loaded_bad, lb_err := store.load_settings(s, context.temp_allocator)
+	testing.expect(t, db.error_ok(lb_err))
+	testing.expect(t, !strings.contains(loaded_bad.op_secret_ref, pasted_bad_secret))
+
 	set_owned_str(&st.settings.op_secret_ref, "op://Private/Anthropic/credential", st.allocator)
 	app_state_persist_settings(&st)
 	loaded_s, lerr := store.load_settings(s, context.temp_allocator)
@@ -355,13 +369,18 @@ test_private_local_settings_keychain_op_loopback_and_health_check :: proc(t: ^te
 	testing.expect_value(t, loaded_s.op_secret_ref, "op://Private/Anthropic/credential")
 
 	set_owned_str(&st.settings.ai_engine, "OpenAI / Local", st.allocator)
+	set_owned_str(&st.settings.vault_mode, "keychain", st.allocator)
+	set_owned_str(&st.settings.custom_base_url, "https://api.openai.com/v1", st.allocator)
+	st.settings.allow_local_endpoint = true
+	_, e_pub_nokey, _ := app_state_resolve_ai_config(&st, context.temp_allocator)
+	testing.expect_value(t, e_pub_nokey, sec.Sec_Error.Not_Found)
+
 	set_owned_str(&st.settings.custom_base_url, "http://127.0.0.1:11434/v1", st.allocator)
 	st.settings.allow_local_endpoint = false
 	_, e_blocked, _ := app_state_resolve_ai_config(&st, context.temp_allocator)
 	testing.expect(t, e_blocked != .None)
 
 	st.settings.allow_local_endpoint = true
-	set_owned_str(&st.settings.vault_mode, "keychain", st.allocator)
 	cfg_local, e_ok, _ := app_state_resolve_ai_config(&st, context.temp_allocator)
 	testing.expect_value(t, e_ok, sec.Sec_Error.None)
 	ai.destroy_inference_config(&cfg_local, context.temp_allocator)

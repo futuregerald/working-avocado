@@ -65,6 +65,16 @@ session_init :: proc(s: ^Async_Session, allocator := context.allocator) {
 	}
 }
 
+session_set_wake :: proc(s: ^Async_Session, cb: proc(user: rawptr), user: rawptr = nil) {
+	if s == nil {
+		return
+	}
+	sync.mutex_lock(&s.mu)
+	s.wake_cb = cb
+	s.wake_user = user
+	sync.mutex_unlock(&s.mu)
+}
+
 @(private="file")
 join_worker_if_any :: proc(s: ^Async_Session) {
 	sync.mutex_lock(&s.mu)

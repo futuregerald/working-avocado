@@ -84,8 +84,13 @@ test_encrypted_store_roundtrip_and_zero_raw_disk_leakage :: proc(t: ^testing.T) 
 	})
 	testing.expect(t, db.error_ok(rerr))
 
-	_, nerr := create_note(s, pid, rid, can_note_body, false)
+	nid, nerr := create_note(s, pid, rid, can_note_body, false)
 	testing.expect(t, db.error_ok(nerr))
+	can_note_updated := "CANARY_UPDATED_ROLE_NOTE_SECRET_9108"
+	testing.expect(t, db.error_ok(update_note_body(s, pid, nid, can_note_updated)))
+	can_resume_updated_fp := "/tmp/canary_resume_updated_9109.pdf"
+	can_resume_updated_bt := "CANARY_RESUME_UPDATED_SECRET_9110"
+	testing.expect(t, db.error_ok(upsert_primary_resume(s, pid, .Paste, can_resume_updated_fp, can_resume_updated_bt)))
 	testing.expect(t, db.error_ok(upsert_cover_letter(s, pid, rid, can_letter_body, true)))
 	testing.expect(t, db.error_ok(upsert_offer(s, pid, rid, model.Offer_Details{
 		base_salary = 300000,
@@ -101,8 +106,8 @@ test_encrypted_store_roundtrip_and_zero_raw_disk_leakage :: proc(t: ^testing.T) 
 
 	res, has_res, grerr := get_primary_resume(s, pid, context.allocator)
 	testing.expect(t, db.error_ok(grerr) && has_res)
-	testing.expect_value(t, res.file_path, can_resume_path)
-	testing.expect_value(t, res.body_text, can_resume_body)
+	testing.expect_value(t, res.file_path, can_resume_updated_fp)
+	testing.expect_value(t, res.body_text, can_resume_updated_bt)
 	model.destroy_resume_record(&res)
 
 	cl, has_cl, gclerr := get_cover_letter(s, pid, rid, context.allocator)
@@ -112,9 +117,13 @@ test_encrypted_store_roundtrip_and_zero_raw_disk_leakage :: proc(t: ^testing.T) 
 
 	notes, gnerr := list_notes(s, pid, rid, context.allocator)
 	testing.expect(t, db.error_ok(gnerr) && len(notes) == 1)
-	testing.expect_value(t, notes[0].body, can_note_body)
+	testing.expect_value(t, notes[0].body, can_note_updated)
 	model.destroy_role_note(&notes[0])
 	delete(notes)
+
+	fts_note_cnt, _, fts_cerr := db.query_one(int, s.conn, "SELECT COUNT(*) FROM roles_fts WHERE notes_text != ''")
+	testing.expect(t, db.error_ok(fts_cerr))
+	testing.expect_value(t, fts_note_cnt, 0)
 
 	off, has_off, goerr := get_offer(s, pid, rid, context.allocator)
 	testing.expect(t, db.error_ok(goerr) && has_off)
@@ -133,8 +142,11 @@ test_encrypted_store_roundtrip_and_zero_raw_disk_leakage :: proc(t: ^testing.T) 
 	canaries := [?]string{
 		can_resume_path,
 		can_resume_body,
+		can_resume_updated_fp,
+		can_resume_updated_bt,
 		can_letter_body,
 		can_note_body,
+		can_note_updated,
 		can_offer_notes,
 		can_vault_path,
 		can_vault_body,
@@ -152,15 +164,17 @@ test_legacy_plaintext_migration_and_tamper_detection :: proc(t: ^testing.T) {
 
 	legacy_note := "LEGACY_PLAINTEXT_NOTE_CANARY_5512"
 	legacy_letter := "LEGACY_PLAINTEXT_LETTER_CANARY_5513"
+	legacy_resume_fp := "/tmp/legacy_resume_canary_5517.pdf"
 	legacy_resume := "LEGACY_PLAINTEXT_RESUME_CANARY_5514"
 	legacy_offer := "LEGACY_PLAINTEXT_OFFER_CANARY_5515"
+	legacy_vault_fp := "/tmp/legacy_vault_canary_5518.pdf"
 	legacy_vault := "LEGACY_PLAINTEXT_VAULT_CANARY_5516"
 
 	s_plain, err0 := open_store(db_path)
 	testing.expect(t, db.error_ok(err0))
 	testing.expect(t, !is_encrypted(s_plain))
 
-	pid, perr := create_profile(s_plain, "Legacy User", "Eng", "legacy@example.com", "legacy-u", "/tmp/leg.pdf", legacy_resume, .Paste)
+	pid, perr := create_profile(s_plain, "Legacy User", "Eng", "legacy@example.com", "legacy-u", legacy_resume_fp, legacy_resume, .Paste)
 	testing.expect(t, db.error_ok(perr))
 	rid, rerr := create_role(s_plain, pid, model.Role{slug = "r1", company = "OldCo", title = "EM", fit_score = 88})
 	testing.expect(t, db.error_ok(rerr))
@@ -168,7 +182,7 @@ test_legacy_plaintext_migration_and_tamper_detection :: proc(t: ^testing.T) {
 	testing.expect(t, db.error_ok(nerr))
 	testing.expect(t, db.error_ok(upsert_cover_letter(s_plain, pid, rid, legacy_letter, true)))
 	testing.expect(t, db.error_ok(upsert_offer(s_plain, pid, rid, model.Offer_Details{base_salary = 250000, notes = legacy_offer})))
-	_, verr := create_vault_item(s_plain, pid, rid, model.Offer_Vault_Item{kind = .Text, title = "Offer", content = legacy_vault})
+	_, verr := create_vault_item(s_plain, pid, rid, model.Offer_Vault_Item{kind = .File, title = "Offer", file_path = legacy_vault_fp, content = legacy_vault})
 	testing.expect(t, db.error_ok(verr))
 	close_store(s_plain)
 
@@ -188,15 +202,66 @@ test_legacy_plaintext_migration_and_tamper_detection :: proc(t: ^testing.T) {
 	testing.expect(t, db.error_ok(merr))
 	testing.expect(t, migrated >= 5)
 
+	canaries := [?]string{legacy_note, legacy_letter, legacy_resume_fp, legacy_resume, legacy_offer, legacy_vault_fp, legacy_vault}
+	assert_file_has_no_canary(t, db_path, canaries[:])
+
+	fts_post, _, fts_err := db.query_one(int, s_enc.conn, "SELECT COUNT(*) FROM roles_fts WHERE notes_text != ''")
+	testing.expect(t, db.error_ok(fts_err))
+	testing.expect_value(t, fts_post, 0)
+
 	notes_post, npo_err := list_notes(s_enc, pid, rid, context.allocator)
 	testing.expect(t, db.error_ok(npo_err) && len(notes_post) == 1)
 	testing.expect_value(t, notes_post[0].body, legacy_note)
 	model.destroy_role_note(&notes_post[0])
 	delete(notes_post)
 
+	res_post, has_rp, rp_err := get_primary_resume(s_enc, pid, context.allocator)
+	testing.expect(t, db.error_ok(rp_err) && has_rp)
+	testing.expect_value(t, res_post.file_path, legacy_resume_fp)
+	testing.expect_value(t, res_post.body_text, legacy_resume)
+	model.destroy_resume_record(&res_post)
+
+	cl_post, has_clp, clp_err := get_cover_letter(s_enc, pid, rid, context.allocator)
+	testing.expect(t, db.error_ok(clp_err) && has_clp)
+	testing.expect_value(t, cl_post.body, legacy_letter)
+	model.destroy_cover_letter(&cl_post)
+
+	off_post, has_op, op_err := get_offer(s_enc, pid, rid, context.allocator)
+	testing.expect(t, db.error_ok(op_err) && has_op)
+	testing.expect_value(t, off_post.notes, legacy_offer)
+	model.destroy_offer_details(&off_post)
+
+	v_post, vp_err := list_vault_items(s_enc, pid, rid, context.allocator)
+	testing.expect(t, db.error_ok(vp_err) && len(v_post) == 1)
+	testing.expect_value(t, v_post[0].file_path, legacy_vault_fp)
+	testing.expect_value(t, v_post[0].content, legacy_vault)
+	model.destroy_offer_vault_item(&v_post[0])
+	delete(v_post)
+
+	has_enc, he_err := has_encrypted_rows(s_enc)
+	testing.expect(t, db.error_ok(he_err) && has_enc)
+
+	nid2, n2err := create_note(s_enc, pid, rid, "valid second note", false)
+	testing.expect(t, db.error_ok(n2err))
+	_, t_err := db.exec(s_enc.conn, "UPDATE role_notes SET body = 'downgraded plaintext' WHERE id = ?", db.arg(nid2))
+	testing.expect(t, db.error_ok(t_err))
+	bad_mid_notes, mid_err := list_notes(s_enc, pid, rid, context.allocator)
+	testing.expect(t, !db.error_ok(mid_err))
+	testing.expect_value(t, len(bad_mid_notes), 0)
+
+	_, del_n2 := db.exec(s_enc.conn, "DELETE FROM role_notes WHERE id = ?", db.arg(nid2))
+	testing.expect(t, db.error_ok(del_n2))
+
+	vid2, v2err := create_vault_item(s_enc, pid, rid, model.Offer_Vault_Item{kind = .Text, title = "Second", content = "valid vault 2"})
+	testing.expect(t, db.error_ok(v2err))
+	_, vt_err := db.exec(s_enc.conn, "UPDATE offer_vault_items SET content = 'downgraded vault' WHERE id = ?", db.arg(vid2))
+	testing.expect(t, db.error_ok(vt_err))
+	bad_mid_vault, vmid_err := list_vault_items(s_enc, pid, rid, context.allocator)
+	testing.expect(t, !db.error_ok(vmid_err))
+	testing.expect_value(t, len(bad_mid_vault), 0)
+
 	close_store(s_enc)
 
-	canaries := [?]string{legacy_note, legacy_letter, legacy_resume, legacy_offer, legacy_vault}
 	assert_file_has_no_canary(t, db_path, canaries[:])
 
 	wrong_cipher := make_test_cipher(0x99)
@@ -208,6 +273,10 @@ test_legacy_plaintext_migration_and_tamper_detection :: proc(t: ^testing.T) {
 	bad_notes, bad_err := list_notes(s_wrong, pid, rid, context.allocator)
 	testing.expect(t, !db.error_ok(bad_err))
 	testing.expect_value(t, len(bad_notes), 0)
+
+	bad_resumes, rbad_err := list_resumes(s_wrong, pid, context.allocator)
+	testing.expect(t, !db.error_ok(rbad_err))
+	testing.expect_value(t, len(bad_resumes), 0)
 }
 
 @(test)
@@ -218,11 +287,32 @@ test_settings_rejects_secret_keys_and_persists_ai_prefs :: proc(t: ^testing.T) {
 	testing.expect(t, db.error_ok(err))
 	defer close_store(s)
 
-	bad_keys := [?]string{"api_key", "anthropic_api_key", "openai_api_key", "gemini_api_key", "master_key", "secret"}
+	bad_keys := [?]string{
+		"api_key",
+		"anthropic_api_key",
+		"openai_api_key",
+		"gemini_api_key",
+		"master_key",
+		"secret",
+		"api-key-anthropic",
+		"db-master-key-v1",
+		"auth_token",
+	}
 	for bk in bad_keys {
 		serr := save_setting(s, bk, "should-not-persist")
 		testing.expectf(t, !db.error_ok(serr), "expected save_setting to reject key %q", bk)
 	}
+
+	fake_tok := strings.concatenate({"sk-", "ant-", "pasted-secret-1234567890"}, context.temp_allocator)
+	testing.expect(t, !db.error_ok(save_setting(s, "op_secret_ref", fake_tok)))
+	testing.expect(t, !db.error_ok(save_setting(s, "op_secret_ref", "not-an-op-uri")))
+	testing.expect(t, !db.error_ok(save_setting(s, "ai_model", fake_tok)))
+
+	testing.expect(t, db.error_ok(save_setting(s, "ai_engine", "api-anthropic")))
+	legacy_loaded, ll_err := load_settings(s, context.allocator)
+	testing.expect(t, db.error_ok(ll_err))
+	testing.expect_value(t, legacy_loaded.provider_mode, "direct")
+	model.destroy_settings(&legacy_loaded)
 
 	st := model.default_settings(context.allocator)
 	defer model.destroy_settings(&st)

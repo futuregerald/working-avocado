@@ -222,6 +222,53 @@ test_direct_openai_local_and_gemini_and_error_redaction :: proc(t: ^testing.T) {
 	testing.expect(t, col_err.got_err)
 	testing.expect(t, !strings.contains(col_err.err_msg, err_secret))
 	testing.expect(t, strings.contains(col_err.err_msg, "[REDACTED]"))
+
+	pad385 := strings.repeat("x", 385, context.temp_allocator)
+	straddle_secret := "CUSTOM_STRADDLE_SECRET_998877665544"
+	jnet.mock_on(
+		&mt,
+		.Post,
+		"https://api.anthropic.com/v1/messages",
+		status_code = 401,
+		body = strings.concatenate({pad385, straddle_secret, " tail"}, context.temp_allocator),
+	)
+	col_strad: Direct_Collector
+	defer destroy_direct_collector(&col_strad)
+	direct_run_prompt(
+		Inference_Config{provider = .Direct_Anthropic, api_key = straddle_secret},
+		Prompt_Request{messages = msgs[:]},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		direct_test_sink,
+		&col_strad,
+		pub_dns_resolver,
+		nil,
+	)
+	testing.expect(t, col_strad.got_err)
+	testing.expect(t, !strings.contains(col_strad.err_msg, "CUSTOM_STRADDLE"))
+
+	jnet.mock_on(
+		&mt,
+		.Post,
+		"http://127.0.0.1:11434/v1/chat/completions",
+		status_code = 200,
+		body = `{"choices":[{"message":{"role":"assistant","tool_calls":null,"content":"OK after null tool_calls"}}]}`,
+	)
+	col_null_tc: Direct_Collector
+	defer destroy_direct_collector(&col_null_tc)
+	direct_run_prompt(
+		Inference_Config{provider = .Direct_OpenAI, api_key = oai_key, base_url = "http://127.0.0.1:11434/v1", allow_local_loopback = true},
+		Prompt_Request{messages = msgs[:]},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		direct_test_sink,
+		&col_null_tc,
+		pub_dns_resolver,
+		nil,
+	)
+	testing.expect(t, col_null_tc.got_done)
+	testing.expect(t, !col_null_tc.got_err)
+	testing.expect_value(t, strings.concatenate(col_null_tc.deltas[:], context.temp_allocator), "OK after null tool_calls")
 }
 
 @(test)

@@ -111,6 +111,7 @@ encrypt_col :: proc(
 decrypt_col :: proc(
 	cipher: ^sec.Cipher,
 	stored: string,
+	enc_version: int,
 	profile_id: i64,
 	table: string,
 	column: string,
@@ -118,6 +119,9 @@ decrypt_col :: proc(
 ) -> (string, db.Error) {
 	if len(stored) == 0 {
 		return "", {}
+	}
+	if enc_version >= 1 && !sec.is_encrypted_value(stored) {
+		return "", db.make_error(.IO_Failed, "encrypted database field missing authentication envelope")
 	}
 	if !sec.is_encrypted_value(stored) {
 		return strings.clone(stored, allocator), {}
@@ -130,6 +134,40 @@ decrypt_col :: proc(
 		return "", db.make_error(.IO_Failed, "failed to authenticate encrypted database field")
 	}
 	return pt, {}
+}
+
+has_encrypted_rows :: proc(s: ^Store) -> (bool, db.Error) {
+	if s == nil || s.conn == nil {
+		return false, db.make_error(.Closed, "store is closed")
+	}
+	queries := [5]string{
+		"SELECT 1 FROM resumes WHERE enc_version >= 1 OR file_path LIKE 'waenc1:%' OR body_text LIKE 'waenc1:%' LIMIT 1",
+		"SELECT 1 FROM cover_letters WHERE enc_version >= 1 OR body LIKE 'waenc1:%' LIMIT 1",
+		"SELECT 1 FROM role_notes WHERE enc_version >= 1 OR body LIKE 'waenc1:%' LIMIT 1",
+		"SELECT 1 FROM offer_details WHERE enc_version >= 1 OR notes LIKE 'waenc1:%' LIMIT 1",
+		"SELECT 1 FROM offer_vault_items WHERE enc_version >= 1 OR file_path LIKE 'waenc1:%' OR content LIKE 'waenc1:%' LIMIT 1",
+	}
+	for q in queries {
+		_, found, err := db.query_one(int, s.conn, q)
+		if !db.error_ok(err) {
+			return false, err
+		}
+		if found {
+			return true, {}
+		}
+	}
+	return false, {}
+}
+
+has_any_data :: proc(s: ^Store) -> (bool, db.Error) {
+	if s == nil || s.conn == nil {
+		return false, db.make_error(.Closed, "store is closed")
+	}
+	_, found, err := db.query_one(int, s.conn, "SELECT 1 FROM profiles LIMIT 1")
+	if !db.error_ok(err) {
+		return false, err
+	}
+	return found, {}
 }
 
 @(private="file")
@@ -171,8 +209,9 @@ Mig_Vault_Row :: struct {
 
 @(private="file")
 Migrate_Enc_Ctx :: struct {
-	cipher:   ^sec.Cipher,
-	migrated: int,
+	cipher:      ^sec.Cipher,
+	migrated:    int,
+	scrubbed_fts: bool,
 }
 
 migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
@@ -199,13 +238,13 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 		defer db.free_rows(Mig_Resume_Row, res_rows, context.temp_allocator)
 		for row in res_rows {
 			efp := row.file_path
-			if len(efp) > 0 && !sec.is_encrypted_value(efp) {
+			if len(efp) > 0 {
 				enc_v, _, e1 := encrypt_col(p.cipher, efp, row.profile_id, "resumes", "file_path", context.temp_allocator)
 				if !db.error_ok(e1) { return e1 }
 				efp = enc_v
 			}
 			ebt := row.body_text
-			if len(ebt) > 0 && !sec.is_encrypted_value(ebt) {
+			if len(ebt) > 0 {
 				enc_v, _, e2 := encrypt_col(p.cipher, ebt, row.profile_id, "resumes", "body_text", context.temp_allocator)
 				if !db.error_ok(e2) { return e2 }
 				ebt = enc_v
@@ -234,7 +273,7 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 		defer db.free_rows(Mig_Letter_Row, cl_rows, context.temp_allocator)
 		for row in cl_rows {
 			eb := row.body
-			if len(eb) > 0 && !sec.is_encrypted_value(eb) {
+			if len(eb) > 0 {
 				enc_v, _, e1 := encrypt_col(p.cipher, eb, row.profile_id, "cover_letters", "body", context.temp_allocator)
 				if !db.error_ok(e1) { return e1 }
 				eb = enc_v
@@ -262,7 +301,7 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 		defer db.free_rows(Mig_Note_Row, note_rows, context.temp_allocator)
 		for row in note_rows {
 			eb := row.body
-			if len(eb) > 0 && !sec.is_encrypted_value(eb) {
+			if len(eb) > 0 {
 				enc_v, _, e1 := encrypt_col(p.cipher, eb, row.profile_id, "role_notes", "body", context.temp_allocator)
 				if !db.error_ok(e1) { return e1 }
 				eb = enc_v
@@ -290,7 +329,7 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 		defer db.free_rows(Mig_Offer_Row, off_rows, context.temp_allocator)
 		for row in off_rows {
 			en := row.notes
-			if len(en) > 0 && !sec.is_encrypted_value(en) {
+			if len(en) > 0 {
 				enc_v, _, e1 := encrypt_col(p.cipher, en, row.profile_id, "offer_details", "notes", context.temp_allocator)
 				if !db.error_ok(e1) { return e1 }
 				en = enc_v
@@ -318,13 +357,13 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 		defer db.free_rows(Mig_Vault_Row, v_rows, context.temp_allocator)
 		for row in v_rows {
 			efp := row.file_path
-			if len(efp) > 0 && !sec.is_encrypted_value(efp) {
+			if len(efp) > 0 {
 				enc_v, _, e1 := encrypt_col(p.cipher, efp, row.profile_id, "offer_vault_items", "file_path", context.temp_allocator)
 				if !db.error_ok(e1) { return e1 }
 				efp = enc_v
 			}
 			ect := row.content
-			if len(ect) > 0 && !sec.is_encrypted_value(ect) {
+			if len(ect) > 0 {
 				enc_v, _, e2 := encrypt_col(p.cipher, ect, row.profile_id, "offer_vault_items", "content", context.temp_allocator)
 				if !db.error_ok(e2) { return e2 }
 				ect = enc_v
@@ -341,7 +380,12 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 			p.migrated += 1
 		}
 
-		if p.migrated > 0 {
+		_, has_fts_notes, fts_qerr := db.query_one(int, c, "SELECT 1 FROM roles_fts WHERE notes_text != '' LIMIT 1")
+		if !db.error_ok(fts_qerr) {
+			return fts_qerr
+		}
+		if p.migrated > 0 || has_fts_notes {
+			p.scrubbed_fts = true
 			role_ids, rid_err := db.query(i64, c, "SELECT id FROM roles", allocator = context.temp_allocator)
 			if !db.error_ok(rid_err) {
 				return rid_err
@@ -358,10 +402,10 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 		return {}
 	})
 	if !db.error_ok(tx_err) {
-		return ctx.migrated, tx_err
+		return 0, tx_err
 	}
 
-	if ctx.migrated > 0 && s.db_path != ":memory:" {
+	if (ctx.migrated > 0 || ctx.scrubbed_fts) && s.db_path != ":memory:" {
 		if verr := db.exec_ddl(s.conn, "VACUUM;"); !db.error_ok(verr) {
 			return ctx.migrated, verr
 		}
@@ -407,22 +451,37 @@ Setting_Row :: struct {
 @(private="file")
 is_forbidden_setting_key :: proc(key: string) -> bool {
 	lower := strings.to_lower(strings.trim_space(key), context.temp_allocator)
-	if lower == "op_secret_ref" {
+	norm, _ := strings.replace_all(lower, "-", "_", context.temp_allocator)
+	if norm == "op_secret_ref" {
 		return false
 	}
-	switch lower {
-	case "api_key", "anthropic_api_key", "openai_api_key", "gemini_api_key", "master_key", "secret", "password", "token":
-		return true
-	}
-	if strings.contains(lower, "api_key") ||
-		strings.contains(lower, "master_key") ||
-		strings.contains(lower, "secret_key") ||
-		strings.contains(lower, "private_key") ||
-		strings.contains(lower, "password") ||
-		strings.contains(lower, "access_token") {
+	if strings.contains(norm, "api_key") ||
+		strings.contains(norm, "master_key") ||
+		strings.contains(norm, "secret") ||
+		strings.contains(norm, "private_key") ||
+		strings.contains(norm, "password") ||
+		strings.contains(norm, "token") {
 		return true
 	}
 	return false
+}
+
+@(private="file")
+is_direct_engine_value :: proc(eng: string) -> bool {
+	switch strings.trim_space(eng) {
+	case "api-anthropic", "api-openai", "api-gemini", "Anthropic", "OpenAI / Local", "Google Gemini":
+		return true
+	}
+	return false
+}
+
+@(private="file")
+setting_value_looks_like_secret :: proc(val: string) -> bool {
+	if len(val) == 0 {
+		return false
+	}
+	red := sec.redact_text(val, nil, context.temp_allocator)
+	return red != val
 }
 
 @(private="file")
@@ -447,6 +506,7 @@ load_settings :: proc(s: ^Store, allocator := context.allocator) -> (model.App_S
 	}
 	defer db.free_rows(Setting_Row, rows, context.temp_allocator)
 
+	saw_provider_mode := false
 	for r in rows {
 		switch r.key {
 		case "theme":
@@ -472,6 +532,7 @@ load_settings :: proc(s: ^Store, allocator := context.allocator) -> (model.App_S
 		case "provider_mode":
 			if len(r.value) > 0 {
 				replace_owned_setting(&out.provider_mode, r.value, allocator)
+				saw_provider_mode = true
 			}
 		case "ai_model":
 			replace_owned_setting(&out.ai_model, r.value, allocator)
@@ -485,6 +546,9 @@ load_settings :: proc(s: ^Store, allocator := context.allocator) -> (model.App_S
 			replace_owned_setting(&out.op_secret_ref, r.value, allocator)
 		}
 	}
+	if !saw_provider_mode && is_direct_engine_value(out.ai_engine) {
+		replace_owned_setting(&out.provider_mode, "direct", allocator)
+	}
 	return out, {}
 }
 
@@ -494,6 +558,17 @@ save_setting :: proc(s: ^Store, key: string, value: string) -> db.Error {
 	}
 	if is_forbidden_setting_key(key) {
 		return db.make_error(.Invalid_Arg, "secret values cannot be stored in app_settings")
+	}
+	if setting_value_looks_like_secret(value) {
+		return db.make_error(.Invalid_Arg, "value appears to contain secret credentials")
+	}
+	if strings.to_lower(strings.trim_space(key), context.temp_allocator) == "op_secret_ref" {
+		trimmed_ref := strings.trim_space(value)
+		if len(trimmed_ref) > 0 {
+			if _, perr := sec.parse_op_uri(trimmed_ref, context.temp_allocator); perr != .None {
+				return db.make_error(.Invalid_Arg, "op_secret_ref must be empty or a valid op://Vault/Item/field URI")
+			}
+		}
 	}
 	_, err := db.exec(
 		s.conn,
@@ -517,7 +592,7 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 	ctx := Save_Settings_Ctx{settings = settings}
 	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Save_Settings_Ctx)u
-		pairs := [13][2]string{
+		pairs := [12][2]string{
 			{"theme", "dark" if p.settings.dark_theme else "light"},
 			{"reduced_motion", "1" if p.settings.reduced_motion else "0"},
 			{"active_profile_id", fmt.tprintf("%d", p.settings.active_profile_id)},
@@ -530,7 +605,6 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 			{"custom_acp_cmd", p.settings.custom_acp_cmd},
 			{"custom_base_url", p.settings.custom_base_url},
 			{"allow_local_endpoint", "1" if p.settings.allow_local_endpoint else "0"},
-			{"op_secret_ref", p.settings.op_secret_ref},
 		}
 		for kv in pairs {
 			_, err := db.exec(
@@ -542,6 +616,23 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 			)
 			if !db.error_ok(err) {
 				return err
+			}
+		}
+		trimmed_ref := strings.trim_space(p.settings.op_secret_ref)
+		ref_ok := len(trimmed_ref) == 0
+		if !ref_ok {
+			_, perr := sec.parse_op_uri(trimmed_ref, context.temp_allocator)
+			ref_ok = perr == .None
+		}
+		if ref_ok {
+			_, rerr := db.exec(
+				c,
+				`INSERT INTO app_settings(key, value, updated_at) VALUES('op_secret_ref', ?, datetime('now'))
+				 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
+				db.arg(trimmed_ref),
+			)
+			if !db.error_ok(rerr) {
+				return rerr
 			}
 		}
 		return {}

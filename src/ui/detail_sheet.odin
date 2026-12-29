@@ -894,7 +894,6 @@ build_resume_editor_card :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 
 @(private="file")
 build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.Node {
-	_ = role
 	fc := ui.current_ctx()
 	th := cav.use_theme()
 	p := th.palette
@@ -904,16 +903,20 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 
 	resume_card := build_resume_editor_card(st, inner_w)
 
+	prof, pok := active_profile(st)
+	is_drafting_this_role := st.letter_generating && role != nil && pok &&
+		prof.id == st.letter_target_profile_id && role.id == st.letter_target_role_id
+
 	register_text_area_id(st, fc, "cover-letter-area")
 	letter_hdr_actions := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
 	append(&letter_hdr_actions, ui.text("Cover Letter", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}))
 	append(&letter_hdr_actions, cav.pill(cav.Pill_Props{
-		label   = "Drafting" if st.letter_generating else ("Saved" if (st.has_cover_letter && st.cover_letter.saved) else "Draft"),
-		tone    = .Yellow if st.letter_generating else (.Green if (st.has_cover_letter && st.cover_letter.saved) else .Neutral),
+		label   = "Drafting" if is_drafting_this_role else ("Saved" if (st.has_cover_letter && st.cover_letter.saved) else "Draft"),
+		tone    = .Yellow if is_drafting_this_role else (.Green if (st.has_cover_letter && st.cover_letter.saved) else .Neutral),
 		compact = true,
 	}))
 	append(&letter_hdr_actions, ui.flex_spacer())
-	if st.letter_generating {
+	if is_drafting_this_role {
 		append(&letter_hdr_actions, cav.button(cav.Button_Props{
 			key      = "letter-cancel-btn",
 			label    = "Cancel",

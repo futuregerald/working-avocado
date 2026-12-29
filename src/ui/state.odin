@@ -823,8 +823,10 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		if st.palette_open {
 			st.shortcuts_modal_open = false
 			st.settings_modal_open = false
+			st.ask_drawer_open = false
 			st.filter_popover_open = false
 			st.dock_stage_pop_open = false
+			sec.wipe_string(&st.settings_api_key_draft, st.allocator)
 		}
 		if fc.sctx.widgets != nil {
 			scene.widget_request_frame_at(&fc.sctx, 1)
@@ -842,6 +844,7 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 			st.shortcuts_modal_open = false
 		} else if st.settings_modal_open {
 			st.settings_modal_open = false
+			sec.wipe_string(&st.settings_api_key_draft, st.allocator)
 		} else if st.ask_drawer_open {
 			st.ask_drawer_open = false
 		} else if st.filter_popover_open {
@@ -1115,7 +1118,11 @@ app_state_resolve_ai_config :: proc(st: ^App_State, allocator := context.temp_al
 			ai.destroy_inference_config(&cfg, allocator)
 			return {}, .Invalid_Input, gm
 		}
-		if cfg.allow_local_loopback {
+		if cfg.allow_local_loopback && ai.is_loopback_endpoint_url(
+			cfg.base_url,
+			st.ai_session.dns_resolver,
+			st.ai_session.dns_resolver_user,
+		) {
 			allow_empty_key = true
 		}
 	}
@@ -1206,11 +1213,16 @@ app_state_cancel_ai :: proc(st: ^App_State) {
 	ai.session_cancel(&st.ai_session)
 	st.ask_busy = false
 	if st.letter_generating {
-		if !st.letter_received_delta && len(st.letter_prev_draft) > 0 {
+		prof, pok := active_profile(st)
+		role, rok := selected_role(st)
+		still_matches := pok && rok && prof.id == st.letter_target_profile_id && role.id == st.letter_target_role_id
+		if still_matches && !st.letter_received_delta && len(st.letter_prev_draft) > 0 {
 			set_owned_str(&st.cover_letter_draft, st.letter_prev_draft, st.allocator)
 		}
 		st.letter_generating = false
 		st.letter_received_delta = false
+		st.letter_target_role_id = 0
+		st.letter_target_profile_id = 0
 		set_owned_str(&st.letter_prev_draft, "", st.allocator)
 	}
 	if st.settings_conn_testing {
@@ -1228,6 +1240,9 @@ app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
 	trimmed := strings.trim_space(prompt)
 	if len(trimmed) == 0 {
 		return
+	}
+	if st.ai_active_purpose != .None {
+		app_state_cancel_ai(st)
 	}
 	cfg, cerr, cmsg := app_state_resolve_ai_config(st, context.temp_allocator)
 	if cerr != .None {
@@ -1270,6 +1285,9 @@ app_state_draft_cover_letter_ai :: proc(st: ^App_State) {
 	if !pok || !rok {
 		return
 	}
+	if st.ai_active_purpose != .None {
+		app_state_cancel_ai(st)
+	}
 	cfg, cerr, cmsg := app_state_resolve_ai_config(st, context.temp_allocator)
 	if cerr != .None {
 		show_toast(st, "Configure AI in Private & Local", cmsg, .Warning)
@@ -1278,7 +1296,7 @@ app_state_draft_cover_letter_ai :: proc(st: ^App_State) {
 	defer ai.destroy_inference_config(&cfg, context.temp_allocator)
 
 	built := app_state_build_role_context(st, .Cover_Letter, context.temp_allocator)
-	user_msg := fmt.tprintf("Draft a tailored, concise cover letter for the %s role at %s.", role.title, role.company)
+	user_msg := "Draft a tailored, concise cover letter for the role described inside the untrusted_role_data block."
 	msgs := [1]ai.Chat_Message{{role = .User, content = user_msg}}
 
 	set_owned_str(&st.letter_prev_draft, st.cover_letter_draft, st.allocator)
@@ -1305,6 +1323,9 @@ app_state_draft_cover_letter_ai :: proc(st: ^App_State) {
 app_state_test_ai_connection :: proc(st: ^App_State) {
 	if st == nil {
 		return
+	}
+	if st.ai_active_purpose != .None {
+		app_state_cancel_ai(st)
 	}
 	cfg, cerr, cmsg := app_state_resolve_ai_config(st, context.temp_allocator)
 	if cerr != .None {

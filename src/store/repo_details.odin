@@ -6,13 +6,14 @@ import "../model"
 
 @(private="file")
 Note_Row :: struct {
-	id:         i64,
-	profile_id: i64,
-	role_id:    i64,
-	body:       string,
-	ai_learn:   bool,
-	created_at: string,
-	updated_at: string,
+	id:          i64,
+	profile_id:  i64,
+	role_id:     i64,
+	body:        string,
+	ai_learn:    bool,
+	enc_version: int,
+	created_at:  string,
+	updated_at:  string,
 }
 
 list_notes :: proc(
@@ -27,7 +28,7 @@ list_notes :: proc(
 	rows, err := db.query(
 		Note_Row,
 		s.conn,
-		`SELECT id, profile_id, role_id, body, ai_learn, created_at, updated_at
+		`SELECT id, profile_id, role_id, body, ai_learn, enc_version, created_at, updated_at
 		 FROM role_notes WHERE profile_id = ? AND role_id = ? ORDER BY id DESC`,
 		db.arg(profile_id),
 		db.arg(role_id),
@@ -38,7 +39,7 @@ list_notes :: proc(
 	}
 	out := make([]model.Role_Note, len(rows), allocator)
 	for r, i in rows {
-		dec_body, derr := decrypt_col(s.cipher, r.body, r.profile_id, "role_notes", "body", allocator)
+		dec_body, derr := decrypt_col(s.cipher, r.body, r.enc_version, r.profile_id, "role_notes", "body", allocator)
 		if !db.error_ok(derr) {
 			for k in 0 ..< i {
 				model.destroy_role_note(&out[k], allocator)
@@ -257,12 +258,13 @@ delete_note :: proc(s: ^Store, profile_id: i64, note_id: i64) -> db.Error {
 
 @(private="file")
 Cover_Letter_Row :: struct {
-	id:         i64,
-	profile_id: i64,
-	role_id:    i64,
-	body:       string,
-	saved:      bool,
-	updated_at: string,
+	id:          i64,
+	profile_id:  i64,
+	role_id:     i64,
+	body:        string,
+	saved:       bool,
+	enc_version: int,
+	updated_at:  string,
 }
 
 get_cover_letter :: proc(
@@ -277,7 +279,7 @@ get_cover_letter :: proc(
 	row, found, err := db.query_one(
 		Cover_Letter_Row,
 		s.conn,
-		"SELECT id, profile_id, role_id, body, saved, updated_at FROM cover_letters WHERE profile_id = ? AND role_id = ?",
+		"SELECT id, profile_id, role_id, body, saved, enc_version, updated_at FROM cover_letters WHERE profile_id = ? AND role_id = ?",
 		db.arg(profile_id),
 		db.arg(role_id),
 		allocator = allocator,
@@ -285,7 +287,7 @@ get_cover_letter :: proc(
 	if !db.error_ok(err) || !found {
 		return {}, false, err
 	}
-	dec_body, derr := decrypt_col(s.cipher, row.body, row.profile_id, "cover_letters", "body", allocator)
+	dec_body, derr := decrypt_col(s.cipher, row.body, row.enc_version, row.profile_id, "cover_letters", "body", allocator)
 	if len(row.body) > 0 { delete(row.body, allocator) }
 	if !db.error_ok(derr) {
 		if len(row.updated_at) > 0 { delete(row.updated_at, allocator) }
@@ -381,14 +383,15 @@ list_cover_letter_role_ids :: proc(
 
 @(private="file")
 Resume_Row :: struct {
-	id:         i64,
-	profile_id: i64,
-	label:      string,
-	mode:       string,
-	file_path:  string,
-	body_text:  string,
-	is_primary: bool,
-	updated_at: string,
+	id:          i64,
+	profile_id:  i64,
+	label:       string,
+	mode:        string,
+	file_path:   string,
+	body_text:   string,
+	is_primary:  bool,
+	enc_version: int,
+	updated_at:  string,
 }
 
 list_resumes :: proc(s: ^Store, profile_id: i64, allocator := context.allocator) -> ([]model.Resume_Record, db.Error) {
@@ -398,7 +401,7 @@ list_resumes :: proc(s: ^Store, profile_id: i64, allocator := context.allocator)
 	rows, err := db.query(
 		Resume_Row,
 		s.conn,
-		"SELECT id, profile_id, label, mode, file_path, body_text, is_primary, updated_at FROM resumes WHERE profile_id = ? ORDER BY is_primary DESC, id ASC",
+		"SELECT id, profile_id, label, mode, file_path, body_text, is_primary, enc_version, updated_at FROM resumes WHERE profile_id = ? ORDER BY is_primary DESC, id ASC",
 		db.arg(profile_id),
 		allocator = allocator,
 	)
@@ -407,8 +410,8 @@ list_resumes :: proc(s: ^Store, profile_id: i64, allocator := context.allocator)
 	}
 	out := make([]model.Resume_Record, len(rows), allocator)
 	for r, i in rows {
-		dec_fp, e1 := decrypt_col(s.cipher, r.file_path, r.profile_id, "resumes", "file_path", allocator)
-		dec_bt, e2 := decrypt_col(s.cipher, r.body_text, r.profile_id, "resumes", "body_text", allocator)
+		dec_fp, e1 := decrypt_col(s.cipher, r.file_path, r.enc_version, r.profile_id, "resumes", "file_path", allocator)
+		dec_bt, e2 := decrypt_col(s.cipher, r.body_text, r.enc_version, r.profile_id, "resumes", "body_text", allocator)
 		if !db.error_ok(e1) || !db.error_ok(e2) {
 			if len(dec_fp) > 0 { delete(dec_fp, allocator) }
 			if len(dec_bt) > 0 { delete(dec_bt, allocator) }
@@ -456,15 +459,15 @@ get_primary_resume :: proc(
 	row, found, err := db.query_one(
 		Resume_Row,
 		s.conn,
-		"SELECT id, profile_id, label, mode, file_path, body_text, is_primary, updated_at FROM resumes WHERE profile_id = ? AND is_primary = 1 LIMIT 1",
+		"SELECT id, profile_id, label, mode, file_path, body_text, is_primary, enc_version, updated_at FROM resumes WHERE profile_id = ? AND is_primary = 1 LIMIT 1",
 		db.arg(profile_id),
 		allocator = allocator,
 	)
 	if !db.error_ok(err) || !found {
 		return {}, false, err
 	}
-	dec_fp, e1 := decrypt_col(s.cipher, row.file_path, row.profile_id, "resumes", "file_path", allocator)
-	dec_bt, e2 := decrypt_col(s.cipher, row.body_text, row.profile_id, "resumes", "body_text", allocator)
+	dec_fp, e1 := decrypt_col(s.cipher, row.file_path, row.enc_version, row.profile_id, "resumes", "file_path", allocator)
+	dec_bt, e2 := decrypt_col(s.cipher, row.body_text, row.enc_version, row.profile_id, "resumes", "body_text", allocator)
 	m := model.resume_mode_from_label(row.mode)
 	if len(row.mode) > 0 { delete(row.mode, allocator) }
 	if len(row.file_path) > 0 { delete(row.file_path, allocator) }
@@ -671,6 +674,7 @@ Offer_Row :: struct {
 	deadline:     string,
 	benefits:     string,
 	notes:        string,
+	enc_version:  int,
 	updated_at:   string,
 }
 
@@ -686,7 +690,7 @@ get_offer :: proc(
 	row, found, err := db.query_one(
 		Offer_Row,
 		s.conn,
-		`SELECT id, profile_id, role_id, base_salary, annual_bonus, equity, sign_on, deadline, benefits, notes, updated_at
+		`SELECT id, profile_id, role_id, base_salary, annual_bonus, equity, sign_on, deadline, benefits, notes, enc_version, updated_at
 		 FROM offer_details WHERE profile_id = ? AND role_id = ?`,
 		db.arg(profile_id),
 		db.arg(role_id),
@@ -695,7 +699,7 @@ get_offer :: proc(
 	if !db.error_ok(err) || !found {
 		return {}, false, err
 	}
-	dec_notes, derr := decrypt_col(s.cipher, row.notes, row.profile_id, "offer_details", "notes", allocator)
+	dec_notes, derr := decrypt_col(s.cipher, row.notes, row.enc_version, row.profile_id, "offer_details", "notes", allocator)
 	if len(row.notes) > 0 { delete(row.notes, allocator) }
 	if !db.error_ok(derr) {
 		if len(row.equity) > 0 { delete(row.equity, allocator) }
@@ -862,17 +866,18 @@ list_offer_summaries :: proc(
 
 @(private="file")
 Vault_Row :: struct {
-	id:         i64,
-	profile_id: i64,
-	role_id:    i64,
-	kind:       string,
-	title:      string,
-	category:   string,
-	meta:       string,
-	file_path:  string,
-	content:    string,
-	ai_learn:   bool,
-	created_at: string,
+	id:          i64,
+	profile_id:  i64,
+	role_id:     i64,
+	kind:        string,
+	title:       string,
+	category:    string,
+	meta:        string,
+	file_path:   string,
+	content:     string,
+	ai_learn:    bool,
+	enc_version: int,
+	created_at:  string,
 }
 
 list_vault_items :: proc(
@@ -887,7 +892,7 @@ list_vault_items :: proc(
 	rows, err := db.query(
 		Vault_Row,
 		s.conn,
-		`SELECT id, profile_id, role_id, kind, title, category, meta, file_path, content, ai_learn, created_at
+		`SELECT id, profile_id, role_id, kind, title, category, meta, file_path, content, ai_learn, enc_version, created_at
 		 FROM offer_vault_items WHERE profile_id = ? AND role_id = ? ORDER BY id DESC`,
 		db.arg(profile_id),
 		db.arg(role_id),
@@ -898,8 +903,8 @@ list_vault_items :: proc(
 	}
 	out := make([]model.Offer_Vault_Item, len(rows), allocator)
 	for r, i in rows {
-		dec_fp, e1 := decrypt_col(s.cipher, r.file_path, r.profile_id, "offer_vault_items", "file_path", allocator)
-		dec_ct, e2 := decrypt_col(s.cipher, r.content, r.profile_id, "offer_vault_items", "content", allocator)
+		dec_fp, e1 := decrypt_col(s.cipher, r.file_path, r.enc_version, r.profile_id, "offer_vault_items", "file_path", allocator)
+		dec_ct, e2 := decrypt_col(s.cipher, r.content, r.enc_version, r.profile_id, "offer_vault_items", "content", allocator)
 		if !db.error_ok(e1) || !db.error_ok(e2) {
 			if len(dec_fp) > 0 { delete(dec_fp, allocator) }
 			if len(dec_ct) > 0 { delete(dec_ct, allocator) }

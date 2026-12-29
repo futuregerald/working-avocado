@@ -63,6 +63,11 @@ matches_ci_at :: proc(s: string, pos: int, needle_lower: string) -> bool {
 }
 
 @(private="file")
+is_bearer_token_char :: proc(c: u8) -> bool {
+	return is_token_char(c) || c == '+' || c == '/' || c == '=' || c == ':'
+}
+
+@(private="file")
 scrub_bearer_tokens :: proc(input: string, allocator: mem.Allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, len(input) + 16, allocator)
@@ -79,7 +84,7 @@ scrub_bearer_tokens :: proc(input: string, allocator: mem.Allocator) -> string {
 					j += 1
 				}
 				tok_start := j
-				for j < n && is_token_char(input[j]) {
+				for j < n && is_bearer_token_char(input[j]) {
 					j += 1
 				}
 				if j > tok_start {
@@ -147,6 +152,10 @@ scrub_header_values :: proc(input: string, allocator: mem.Allocator) -> string {
 				}
 				if after < n && input[after] == '"' {
 					strings.write_byte(&sb, '"')
+					after += 1
+				}
+			} else if h == "cookie" || h == "set-cookie" {
+				for after < n && input[after] != '\n' && input[after] != '\r' {
 					after += 1
 				}
 			} else {

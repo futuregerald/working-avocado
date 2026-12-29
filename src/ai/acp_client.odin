@@ -26,6 +26,7 @@ ACP_Message_Kind :: enum u8 {
 ACP_Parsed_Message :: struct {
 	kind:       ACP_Message_Kind,
 	id:         i64,
+	id_raw:     string,
 	session_id: string,
 	method:     string,
 	text:       string,
@@ -167,9 +168,22 @@ acp_encode_notification :: proc(method: string, params_json: string, allocator :
 }
 
 @(private="file")
-acp_encode_method_not_supported :: proc(id: i64, allocator := context.temp_allocator) -> string {
-	id_str := fmt.tprintf("%d", id)
+acp_encode_method_not_supported :: proc(id_raw: string, id_fallback: i64, allocator := context.temp_allocator) -> string {
+	id_str := id_raw if len(id_raw) > 0 else fmt.tprintf("%d", id_fallback)
 	return strings.concatenate({`{"jsonrpc":"2.0","id":`, id_str, `,"error":{"code":-32601,"message":"Method not supported"}}` + "\n"}, allocator)
+}
+
+@(private="file")
+json_read_nullable_string :: proc(sc: ^jnet.JSON_Scanner, allocator: mem.Allocator) -> (string, bool) {
+	b, ok := jnet.json_peek_byte(sc)
+	if !ok {
+		return "", false
+	}
+	if b == '"' {
+		return jnet.json_read_string(sc, allocator)
+	}
+	_ = jnet.json_skip_value(sc)
+	return "", false
 }
 
 @(private="file")
@@ -206,11 +220,11 @@ parse_acp_update_obj :: proc(sc: ^jnet.JSON_Scanner, out: ^ACP_Parsed_Message, a
 		}
 		switch key {
 		case "sessionUpdate":
-			if v, ok2 := jnet.json_read_string(sc, context.temp_allocator); ok2 {
+			if v, ok2 := json_read_nullable_string(sc, context.temp_allocator); ok2 {
 				update_kind = v
 			}
 		case "text", "delta":
-			if v, ok2 := jnet.json_read_string(sc, allocator); ok2 {
+			if v, ok2 := json_read_nullable_string(sc, allocator); ok2 {
 				text_val = v
 			}
 		case "content":
@@ -222,7 +236,7 @@ parse_acp_update_obj :: proc(sc: ^jnet.JSON_Scanner, out: ^ACP_Parsed_Message, a
 						ck, cok := jnet.json_object_next(sc, &cfirst, context.temp_allocator)
 						if !cok { break }
 						if ck == "text" {
-							if v, ok2 := jnet.json_read_string(sc, allocator); ok2 {
+							if v, ok2 := json_read_nullable_string(sc, allocator); ok2 {
 								text_val = v
 							}
 						} else {
@@ -238,11 +252,11 @@ parse_acp_update_obj :: proc(sc: ^jnet.JSON_Scanner, out: ^ACP_Parsed_Message, a
 				_ = jnet.json_skip_value(sc)
 			}
 		case "toolCallId", "id":
-			if v, ok2 := jnet.json_read_string(sc, allocator); ok2 {
+			if v, ok2 := json_read_nullable_string(sc, allocator); ok2 {
 				tc_id = v
 			}
 		case "title", "name":
-			if v, ok2 := jnet.json_read_string(sc, allocator); ok2 {
+			if v, ok2 := json_read_nullable_string(sc, allocator); ok2 {
 				tc_name = v
 			}
 		case "rawInput", "arguments", "input":
@@ -293,15 +307,24 @@ acp_parse_line :: proc(line: string, allocator := context.temp_allocator) -> ACP
 		}
 		switch key {
 		case "id":
-			if v, ok2 := jnet.json_read_i64(&sc); ok2 {
-				out.id = v
-				has_id = true
+			b, pb_ok := jnet.json_peek_byte(&sc)
+			if pb_ok && (b == '-' || (b >= '0' && b <= '9')) {
+				if v, ok2 := jnet.json_read_i64(&sc); ok2 {
+					out.id = v
+					out.id_raw = fmt.aprintf("%d", v, allocator = allocator)
+					has_id = true
+				}
+			} else if pb_ok && b == '"' {
+				if raw_id, rok := json_capture_raw_value(&sc, allocator); rok {
+					out.id_raw = raw_id
+					has_id = true
+				}
 			} else {
 				_ = jnet.json_skip_value(&sc)
 				has_id = true
 			}
 		case "method":
-			if v, ok2 := jnet.json_read_string(&sc, allocator); ok2 {
+			if v, ok2 := json_read_nullable_string(&sc, allocator); ok2 {
 				out.method = v
 				has_method = true
 			}
@@ -314,7 +337,7 @@ acp_parse_line :: proc(line: string, allocator := context.temp_allocator) -> ACP
 					ek, eok := jnet.json_object_next(&sc, &efirst, context.temp_allocator)
 					if !eok { break }
 					if ek == "message" {
-						if mv, mok := jnet.json_read_string(&sc, allocator); mok {
+						if mv, mok := json_read_nullable_string(&sc, allocator); mok {
 							out.err_msg = mv
 						}
 					} else {
@@ -333,11 +356,11 @@ acp_parse_line :: proc(line: string, allocator := context.temp_allocator) -> ACP
 					rk, rok := jnet.json_object_next(&sc, &rfirst, context.temp_allocator)
 					if !rok { break }
 					if rk == "sessionId" {
-						if sv, sok := jnet.json_read_string(&sc, allocator); sok {
+						if sv, sok := json_read_nullable_string(&sc, allocator); sok {
 							out.session_id = sv
 						}
 					} else if rk == "stopReason" {
-						if sr, srok := jnet.json_read_string(&sc, allocator); srok {
+						if sr, srok := json_read_nullable_string(&sc, allocator); srok {
 							out.text = sr
 						}
 					} else {
@@ -355,7 +378,7 @@ acp_parse_line :: proc(line: string, allocator := context.temp_allocator) -> ACP
 					pk, pok := jnet.json_object_next(&sc, &pfirst, context.temp_allocator)
 					if !pok { break }
 					if pk == "sessionId" {
-						if sv, sok := jnet.json_read_string(&sc, allocator); sok {
+						if sv, sok := json_read_nullable_string(&sc, allocator); sok {
 							out.session_id = sv
 						}
 					} else if pk == "update" {
@@ -449,6 +472,7 @@ ACP_Session_Pipes :: struct {
 	out_eof:     bool,
 	err_eof:     bool,
 	in_closed:   bool,
+	reaped:      bool,
 }
 
 @(private="file")
@@ -517,8 +541,11 @@ acp_close_and_reap :: proc(sp: ^ACP_Session_Pipes) {
 		_ = os.close(sp.in_w)
 		sp.in_closed = true
 	}
-	if _, werr := os.process_wait(sp.proc_handle, 250 * time.Millisecond); werr != nil {
-		stop_child_process(sp.proc_handle)
+	if !sp.reaped {
+		if _, werr := os.process_wait(sp.proc_handle, 250 * time.Millisecond); werr != nil {
+			stop_child_process(sp.proc_handle)
+		}
+		sp.reaped = true
 	}
 	if sp.out_r != nil {
 		_ = os.close(sp.out_r)
@@ -618,6 +645,31 @@ acp_read_next_line :: proc(
 		}
 
 		if !did_io {
+			if !sp.reaped {
+				if _, werr := os.process_wait(sp.proc_handle, 0); werr == nil {
+					sp.reaped = true
+					for !sp.out_eof {
+						has, herr := os.pipe_has_data(sp.out_r)
+						if herr != nil || !has {
+							sp.out_eof = true
+							break
+						}
+						n, rerr := os.read(sp.out_r, tmp[:])
+						if n > 0 && len(sp.line_buf) + n <= ACP_MAX_LINE_BYTES {
+							append(&sp.line_buf, ..tmp[:n])
+						}
+						if rerr != nil || n == 0 {
+							sp.out_eof = true
+						}
+					}
+					for !sp.err_eof {
+						if !acp_drain_stderr_nonblock(sp) {
+							break
+						}
+					}
+					continue
+				}
+			}
 			time.sleep(2 * time.Millisecond)
 		}
 	}
@@ -693,7 +745,7 @@ acp_run_prompt :: proc(
 		}
 		msg := acp_parse_line(line, context.temp_allocator)
 		if msg.kind == .Server_Request {
-			_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id, context.temp_allocator))
+			_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id_raw, msg.id, context.temp_allocator))
 		} else if msg.kind == .Error && msg.id == 1 {
 			sink(sink_user, Stream_Event{kind = .Error, err_msg = acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key)})
 			return
@@ -734,7 +786,7 @@ acp_run_prompt :: proc(
 		}
 		msg := acp_parse_line(line, context.temp_allocator)
 		if msg.kind == .Server_Request {
-			_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id, context.temp_allocator))
+			_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id_raw, msg.id, context.temp_allocator))
 		} else if msg.kind == .Error && msg.id == 2 {
 			sink(sink_user, Stream_Event{kind = .Error, err_msg = acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key)})
 			return
@@ -785,7 +837,7 @@ acp_run_prompt :: proc(
 		msg := acp_parse_line(line, context.temp_allocator)
 		#partial switch msg.kind {
 		case .Server_Request:
-			_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id, context.temp_allocator))
+			_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id_raw, msg.id, context.temp_allocator))
 		case .Update_Delta:
 			if len(msg.text) > 0 {
 				sink(sink_user, Stream_Event{kind = .Delta, text = msg.text})
@@ -846,7 +898,7 @@ acp_test_connection :: proc(
 		}
 		msg := acp_parse_line(line, context.temp_allocator)
 		if msg.kind == .Server_Request {
-			_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id, context.temp_allocator))
+			_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id_raw, msg.id, context.temp_allocator))
 		} else if msg.kind == .Error && msg.id == 1 {
 			return false, acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key, allocator)
 		} else if msg.kind == .Result && msg.id == 1 {

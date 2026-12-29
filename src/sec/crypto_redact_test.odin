@@ -139,4 +139,12 @@ test_redactor_headers_and_tokens :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(red, op_secret))
 	testing.expect(t, strings.contains(red, "[REDACTED]"))
 	testing.expect(t, strings.contains(red, "request_id=req_12345"))
+
+	multi_cookie := "Cookie: a=1; session=supersecretcookie99; theme=dark\nAuthorization: Bearer abc+/def==:tail99\nSafe: ok"
+	red_mc := redact_text(multi_cookie, nil, context.allocator)
+	defer delete(red_mc)
+	testing.expect(t, !strings.contains(red_mc, "supersecretcookie99"))
+	testing.expect(t, !strings.contains(red_mc, "tail99"))
+	testing.expect(t, !strings.contains(red_mc, "abc+/def"))
+	testing.expect(t, strings.contains(red_mc, "Safe: ok"))
 }

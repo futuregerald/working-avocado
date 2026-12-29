@@ -96,7 +96,8 @@ is_blocked_ip :: proc(addr: net.Address, allow_loopback: bool) -> (blocked: bool
 			}
 		}
 		if is_v4_mapped && bytes[10] == 0xff && bytes[11] == 0xff {
-			return check_ip4(net.IP4_Address{bytes[12], bytes[13], bytes[14], bytes[15]}, allow_loopback)
+			blocked_v4, _ := check_ip4(net.IP4_Address{bytes[12], bytes[13], bytes[14], bytes[15]}, false)
+			return blocked_v4, false
 		}
 
 		is_v4_compat := true
@@ -107,11 +108,14 @@ is_blocked_ip :: proc(addr: net.Address, allow_loopback: bool) -> (blocked: bool
 			}
 		}
 		if is_v4_compat {
-			return check_ip4(net.IP4_Address{bytes[12], bytes[13], bytes[14], bytes[15]}, allow_loopback)
+			return true, false
 		}
 
 		is_nat64_wk := bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b
 		if is_nat64_wk {
+			if bytes[4] == 0x00 && bytes[5] == 0x01 {
+				return true, false
+			}
 			zeros_mid := true
 			for i in 4 ..< 12 {
 				if bytes[i] != 0 {
@@ -120,11 +124,10 @@ is_blocked_ip :: proc(addr: net.Address, allow_loopback: bool) -> (blocked: bool
 				}
 			}
 			if zeros_mid {
-				return check_ip4(net.IP4_Address{bytes[12], bytes[13], bytes[14], bytes[15]}, allow_loopback)
+				blocked_v4, _ := check_ip4(net.IP4_Address{bytes[12], bytes[13], bytes[14], bytes[15]}, false)
+				return blocked_v4, false
 			}
-			if bytes[4] == 0x00 && bytes[5] == 0x01 {
-				return check_ip4(net.IP4_Address{bytes[12], bytes[13], bytes[14], bytes[15]}, allow_loopback)
-			}
+			return true, false
 		}
 
 		if (bytes[0] & 0xfe) == 0xfc {
@@ -140,7 +143,7 @@ is_blocked_ip :: proc(addr: net.Address, allow_loopback: bool) -> (blocked: bool
 			return true, false
 		}
 		if bytes[0] == 0x20 && bytes[1] == 0x02 {
-			return check_ip4(net.IP4_Address{bytes[2], bytes[3], bytes[4], bytes[5]}, allow_loopback)
+			return true, false
 		}
 		cat := net.classify_address(addr)
 		if cat != .Global_Unicast {
@@ -324,4 +327,52 @@ validate_endpoint_url :: proc(
 		}
 	}
 	return .None, ""
+}
+
+is_loopback_endpoint_url :: proc(
+	raw_url: string,
+	resolver: DNS_Resolver_Proc = nil,
+	resolver_user: rawptr = nil,
+) -> bool {
+	trimmed := strings.trim_space(raw_url)
+	if len(trimmed) == 0 {
+		return false
+	}
+	ge, _ := validate_endpoint_url(trimmed, true, resolver, resolver_user)
+	if ge != .None {
+		return false
+	}
+	parsed, perr, _ := jnet.parse_url(trimmed)
+	if perr != .None || len(parsed.host) == 0 {
+		return false
+	}
+	host := strings.to_lower(parsed.host, context.temp_allocator)
+	unwrapped := host
+	if strings.has_prefix(host, "[") && strings.has_suffix(host, "]") && len(host) > 2 {
+		unwrapped = host[1:len(host) - 1]
+	}
+	if addr := net.parse_address(unwrapped); addr != nil {
+		blocked, is_loop := is_blocked_ip(addr, true)
+		return !blocked && is_loop
+	}
+	if host != "localhost" {
+		return false
+	}
+	addrs: []net.Address
+	ok: bool
+	if resolver != nil {
+		addrs, ok = resolver(resolver_user, host, context.temp_allocator)
+	} else {
+		addrs, ok = os_resolve_host_ips(host, context.temp_allocator)
+	}
+	if !ok || len(addrs) == 0 {
+		return false
+	}
+	for a in addrs {
+		blocked, is_loop := is_blocked_ip(a, true)
+		if blocked || !is_loop {
+			return false
+		}
+	}
+	return true
 }

@@ -41,6 +41,9 @@ on_open_settings :: proc(user: rawptr) {
 on_open_shortcuts :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	st.shortcuts_modal_open = true
+	st.ask_drawer_open = false
+	st.settings_modal_open = false
+	st.palette_open = false
 }
 
 @(private="file")

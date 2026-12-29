@@ -131,7 +131,7 @@ sync_role_fts_locked :: proc(conn: ^db.DB, role_id: i64, omit_notes := false) ->
 		FTS_Source_Row,
 		conn,
 		`SELECT r.company, r.title, r.why_fits, r.vibe_text, r.full_jd_mandate,
-		        CASE WHEN ? = 1 THEN '' ELSE COALESCE((SELECT GROUP_CONCAT(n.body, ' ') FROM role_notes n WHERE n.profile_id = r.profile_id AND n.role_id = r.id), '') END AS notes_text
+		        CASE WHEN ? = 1 THEN '' ELSE COALESCE((SELECT GROUP_CONCAT(n.body, ' ') FROM role_notes n WHERE n.profile_id = r.profile_id AND n.role_id = r.id AND n.enc_version = 0 AND n.body NOT LIKE 'waenc1:%'), '') END AS notes_text
 		 FROM roles r WHERE r.id = ?`,
 		db.arg(omit_notes),
 		db.arg(role_id),

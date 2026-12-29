@@ -35,14 +35,42 @@ default_model_for_provider :: proc(p: Provider_Kind) -> string {
 }
 
 @(private="file")
-redact_direct_err :: proc(raw: string, api_key: string, allocator := context.temp_allocator) -> string {
+truncate_utf8 :: proc(s: string, max_bytes: int) -> string {
+	if len(s) <= max_bytes {
+		return s
+	}
+	end := max_bytes
+	for end > 0 && (s[end] & 0xC0) == 0x80 {
+		end -= 1
+	}
+	return s[:end]
+}
+
+@(private="file")
+redact_direct_err :: proc(raw: string, api_key: string, max_bytes: int = 400, allocator := context.temp_allocator) -> string {
+	bounded := truncate_utf8(raw, 4096)
 	extras: [1]string
 	slice: []string = nil
 	if len(api_key) > 0 {
 		extras[0] = api_key
 		slice = extras[:]
 	}
-	return sec.redact_text(raw, slice, allocator)
+	redacted := sec.redact_text(bounded, slice, context.temp_allocator)
+	clipped := truncate_utf8(redacted, max_bytes)
+	return strings.clone(clipped, allocator)
+}
+
+@(private="file")
+read_nullable_json_str :: proc(sc: ^jnet.JSON_Scanner, allocator: mem.Allocator) -> (string, bool) {
+	b, ok := jnet.json_peek_byte(sc)
+	if !ok {
+		return "", false
+	}
+	if b == '"' {
+		return jnet.json_read_string(sc, allocator)
+	}
+	_ = jnet.json_skip_value(sc)
+	return "", false
 }
 
 @(private="file")
@@ -284,14 +312,22 @@ parse_anthropic_json_payload :: proc(payload: string, sink: Event_Sink_Proc, sin
 @(private="file")
 parse_openai_tool_calls_array :: proc(sc: ^jnet.JSON_Scanner, sink: Event_Sink_Proc, sink_user: rawptr) -> bool {
 	emitted := false
-	if !jnet.json_expect_byte(sc, '[') {
+	b0, ok0 := jnet.json_peek_byte(sc)
+	if !ok0 || b0 != '[' {
 		_ = jnet.json_skip_value(sc)
+		return false
+	}
+	if !jnet.json_expect_byte(sc, '[') {
 		return false
 	}
 	afirst := true
 	for jnet.json_array_next(sc, &afirst) {
-		if !jnet.json_expect_byte(sc, '{') {
+		b_el, ok_el := jnet.json_peek_byte(sc)
+		if !ok_el || b_el != '{' {
 			_ = jnet.json_skip_value(sc)
+			continue
+		}
+		if !jnet.json_expect_byte(sc, '{') {
 			continue
 		}
 		tc_id := ""
@@ -303,7 +339,7 @@ parse_openai_tool_calls_array :: proc(sc: ^jnet.JSON_Scanner, sink: Event_Sink_P
 			if !tok { break }
 			switch tk {
 			case "id":
-				if v, vok := jnet.json_read_string(sc, context.temp_allocator); vok { tc_id = v }
+				if v, vok := read_nullable_json_str(sc, context.temp_allocator); vok { tc_id = v }
 			case "function":
 				b, pb_ok := jnet.json_peek_byte(sc)
 				if pb_ok && b == '{' && jnet.json_expect_byte(sc, '{') {
@@ -312,9 +348,9 @@ parse_openai_tool_calls_array :: proc(sc: ^jnet.JSON_Scanner, sink: Event_Sink_P
 						fk, fok := jnet.json_object_next(sc, &ffirst, context.temp_allocator)
 						if !fok { break }
 						if fk == "name" {
-							if v, vok := jnet.json_read_string(sc, context.temp_allocator); vok { fn_name = v }
+							if v, vok := read_nullable_json_str(sc, context.temp_allocator); vok { fn_name = v }
 						} else if fk == "arguments" {
-							if v, vok := jnet.json_read_string(sc, context.temp_allocator); vok { fn_args = v }
+							if v, vok := read_nullable_json_str(sc, context.temp_allocator); vok { fn_args = v }
 						} else {
 							_ = jnet.json_skip_value(sc)
 						}
@@ -708,19 +744,15 @@ direct_run_prompt :: proc(
 		raw_err := resp.error_msg if len(resp.error_msg) > 0 else "Network request failed"
 		sink(sink_user, Stream_Event{
 			kind    = .Error,
-			err_msg = redact_direct_err(raw_err, cfg.api_key, context.temp_allocator),
+			err_msg = redact_direct_err(raw_err, cfg.api_key, 400, context.temp_allocator),
 		})
 		return
 	}
 	if resp.status_code < 200 || resp.status_code >= 300 {
-		snippet := string(resp.body)
-		if len(snippet) > 400 {
-			snippet = snippet[:400]
-		}
-		raw_err := fmt.tprintf("HTTP %d: %s", resp.status_code, snippet)
+		raw_err := fmt.tprintf("HTTP %d: %s", resp.status_code, string(resp.body))
 		sink(sink_user, Stream_Event{
 			kind    = .Error,
-			err_msg = redact_direct_err(raw_err, cfg.api_key, context.temp_allocator),
+			err_msg = redact_direct_err(raw_err, cfg.api_key, 400, context.temp_allocator),
 		})
 		return
 	}
@@ -785,15 +817,11 @@ direct_test_connection :: proc(
 	}
 	if resp.error != .None {
 		raw_err := resp.error_msg if len(resp.error_msg) > 0 else "Network connection failed"
-		return false, redact_direct_err(raw_err, cfg.api_key, allocator)
+		return false, redact_direct_err(raw_err, cfg.api_key, 200, allocator)
 	}
 	if resp.status_code < 200 || resp.status_code >= 300 {
-		snippet := string(resp.body)
-		if len(snippet) > 200 {
-			snippet = snippet[:200]
-		}
-		raw_err := fmt.tprintf("HTTP %d: %s", resp.status_code, snippet)
-		return false, redact_direct_err(raw_err, cfg.api_key, allocator)
+		raw_err := fmt.tprintf("HTTP %d: %s", resp.status_code, string(resp.body))
+		return false, redact_direct_err(raw_err, cfg.api_key, 200, allocator)
 	}
 	return true, strings.clone(fmt.tprintf("Connected to %s", provider_display_name(cfg.provider)), allocator)
 }

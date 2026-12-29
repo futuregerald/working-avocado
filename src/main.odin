@@ -11,6 +11,7 @@ import "jatelo:db"
 import jnet "jatelo:net"
 import "jatelo:platform"
 import "jatelo:ui"
+import "./ai"
 import "./sec"
 import store "./store"
 import "./sys"
@@ -105,7 +106,7 @@ app_init :: proc() {
 		g_state.settings.dark_theme = g_dark_override.?
 	}
 	wa_ui.app_state_apply_theme_and_motion(&g_state)
-	g_state.ai_session.wake_cb = ai_wake_cb
+	ai.session_set_wake(&g_state.ai_session, ai_wake_cb, nil)
 	if g_open_ask_on_start {
 		g_state.ask_drawer_open = true
 	} else if g_open_settings_on_start {
@@ -115,7 +116,7 @@ app_init :: proc() {
 
 @(private="file")
 app_destroy :: proc() {
-	g_state.ai_session.wake_cb = nil
+	ai.session_set_wake(&g_state.ai_session, nil, nil)
 	wa_ui.app_state_destroy(&g_state)
 	if g_store != nil {
 		store.close_store(g_store)
@@ -147,22 +148,27 @@ main :: proc() {
 		g_dark_override = false
 	}
 
+	bypass_keychain := g_demo_mode || has_nonempty_env("JATELO_SMOKE_FRAMES") || has_nonempty_env("JATELO_BENCH_FRAMES")
+
 	if len(g_db_path) == 0 {
-		dir, ok := sys.default_app_data_dir()
-		if !ok {
-			fmt.eprintln("failed to resolve private app data directory; pass --db=<path> or check WORKING_AVOCADO_DATA_DIR")
-			os.exit(1)
+		if bypass_keychain {
+			g_db_path = strings.clone(":memory:")
+		} else {
+			dir, ok := sys.default_app_data_dir()
+			if !ok {
+				fmt.eprintln("failed to resolve private app data directory; pass --db=<path> or check WORKING_AVOCADO_DATA_DIR")
+				os.exit(1)
+			}
+			defer delete(dir)
+			joined, jerr := os.join_path([]string{dir, "working-avocado.db"}, context.allocator)
+			if jerr != nil || len(joined) == 0 {
+				fmt.eprintln("failed to construct database path inside private app data directory")
+				os.exit(1)
+			}
+			g_db_path = joined
 		}
-		defer delete(dir)
-		joined, jerr := os.join_path([]string{dir, "working-avocado.db"}, context.allocator)
-		if jerr != nil || len(joined) == 0 {
-			fmt.eprintln("failed to construct database path inside private app data directory")
-			os.exit(1)
-		}
-		g_db_path = joined
 	}
 
-	bypass_keychain := g_demo_mode || has_nonempty_env("JATELO_SMOKE_FRAMES") || has_nonempty_env("JATELO_BENCH_FRAMES")
 	secrets: sec.Secret_Store
 	cipher_ptr: ^sec.Cipher = nil
 
@@ -194,10 +200,29 @@ main :: proc() {
 	}
 	g_store = s
 
+	if !bypass_keychain && cipher_ptr == nil {
+		has_enc, he_err := store.has_encrypted_rows(g_store)
+		if !db.error_ok(he_err) || has_enc {
+			fmt.eprintln("error: System Keychain is locked or unavailable and this database contains encrypted records; unlock System Keychain before opening")
+			store.close_store(g_store)
+			g_store = nil
+			os.exit(1)
+		}
+	}
+
 	if store.is_encrypted(g_store) {
-		_, merr := store.migrate_encrypt_plaintext(g_store)
-		if !db.error_ok(merr) {
-			fmt.eprintln("warning: legacy plaintext encryption migration did not complete")
+		allow_migrate := true
+		if bypass_keychain && g_db_path != ":memory:" {
+			has_existing, hex_err := store.has_any_data(g_store)
+			if !db.error_ok(hex_err) || has_existing {
+				allow_migrate = false
+			}
+		}
+		if allow_migrate {
+			_, merr := store.migrate_encrypt_plaintext(g_store)
+			if !db.error_ok(merr) {
+				fmt.eprintln("warning: legacy plaintext encryption migration did not complete")
+			}
 		}
 	}
 

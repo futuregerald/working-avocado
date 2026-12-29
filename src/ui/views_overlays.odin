@@ -271,6 +271,7 @@ build_offers_view :: proc(st: ^App_State) -> ui.Node {
 on_close_settings :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	st.settings_modal_open = false
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
 }
 
 @(private="file")
@@ -292,6 +293,7 @@ on_settings_reduced_sw :: proc(val: bool, user: rawptr) {
 @(private="file")
 on_settings_vault_seg :: proc(idx: int, user: rawptr) {
 	st := cast(^App_State)user
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
 	set_owned_str(&st.settings.vault_mode, "1password" if idx == 1 else "keychain", st.allocator)
 	app_state_refresh_saved_key_status(st)
 	app_state_persist_settings(st)
@@ -300,6 +302,7 @@ on_settings_vault_seg :: proc(idx: int, user: rawptr) {
 @(private="file")
 on_settings_provider_mode_seg :: proc(idx: int, user: rawptr) {
 	st := cast(^App_State)user
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
 	if idx == 1 {
 		set_owned_str(&st.settings.provider_mode, "direct", st.allocator)
 		cur_prov := app_state_active_provider(st)
@@ -322,6 +325,7 @@ on_settings_provider_mode_seg :: proc(idx: int, user: rawptr) {
 @(private="file")
 on_settings_engine_select :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
 	set_owned_str(&st.settings.ai_engine, val, st.allocator)
 	st.settings_conn_ok = nil
 	set_owned_str(&st.settings_conn_status, "", st.allocator)
@@ -356,7 +360,14 @@ on_settings_clear_key :: proc(user: rawptr) {
 on_settings_op_ref_change :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	set_owned_str(&st.settings.op_secret_ref, val, st.allocator)
-	app_state_persist_settings(st)
+	trimmed := strings.trim_space(val)
+	if len(trimmed) == 0 {
+		app_state_persist_settings(st)
+		return
+	}
+	if _, perr := sec.parse_op_uri(trimmed, context.temp_allocator); perr == .None {
+		app_state_persist_settings(st)
+	}
 }
 
 @(private="file")
@@ -428,15 +439,16 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	acp_opts := [3]string{"Claude Code (ACP)", "Antigravity (ACP)", "Custom ACP"}
 	direct_opts := [3]string{"Anthropic", "OpenAI / Local", "Google Gemini"}
 
-	is_direct := st.settings.provider_mode == "direct"
 	active_prov := app_state_active_provider(st)
+	is_direct := !ai.provider_is_acp(active_prov)
 	cur_engine := ai.provider_display_name(active_prov)
 	engine_opts := direct_opts[:] if is_direct else acp_opts[:]
 	field_w := f32(468)
 
 	is_db_enc := store.is_encrypted(st.db_store)
-	enc_label := "Encrypted · XChaCha20-Poly1305" if is_db_enc else "Unencrypted (in-memory/demo)"
-	enc_tone := cav.Pill_Tone.Green if is_db_enc else cav.Pill_Tone.Neutral
+	is_mem_db := st.db_store == nil || st.db_store.db_path == ":memory:"
+	enc_label := "Encrypted · XChaCha20-Poly1305" if is_db_enc else ("Unencrypted (in-memory)" if is_mem_db else "Unencrypted (Keychain unavailable)")
+	enc_tone := cav.Pill_Tone.Green if is_db_enc else (cav.Pill_Tone.Neutral if is_mem_db else cav.Pill_Tone.Coral)
 
 	priv_rows := make([dynamic]ui.Node, 0, 12, context.temp_allocator)
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
@@ -600,14 +612,25 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		size     = .Compact,
 		on_click = ui.call(on_settings_test_conn, st),
 	}))
-	if len(st.settings_conn_status) > 0 {
-		conn_tone := cav.Pill_Tone.Neutral
-		if ok_val, has_ok := st.settings_conn_ok.?; has_ok {
-			conn_tone = .Green if ok_val else .Coral
-		}
-		append(&conn_children, cav.pill(cav.Pill_Props{label = st.settings_conn_status, tone = conn_tone, compact = true}))
+	if st.settings_conn_testing {
+		append(&conn_children, cav.pill(cav.Pill_Props{label = "Testing", tone = .Neutral, compact = true}))
+	} else if ok_val, has_ok := st.settings_conn_ok.?; has_ok {
+		append(&conn_children, cav.pill(cav.Pill_Props{
+			label   = "Connected" if ok_val else "Failed",
+			tone    = .Green if ok_val else .Coral,
+			compact = true,
+		}))
 	}
-	append(&priv_rows, ui.row(..conn_children[:], st = ui.Style{gap = f32(8), padding_top = f32(8), align_items = .Center}))
+	conn_block := make([dynamic]ui.Node, 0, 2, context.temp_allocator)
+	append(&conn_block, ui.row(..conn_children[:], st = ui.Style{gap = f32(8), align_items = .Center}))
+	if len(st.settings_conn_status) > 0 {
+		detail_col := p.fg2
+		if ok_val, has_ok := st.settings_conn_ok.?; has_ok && !ok_val {
+			detail_col = p.coral
+		}
+		append(&conn_block, ui.text(st.settings_conn_status, wrap = true, st = ui.Style{font_size = 11.5, color = detail_col}))
+	}
+	append(&priv_rows, ui.col(..conn_block[:], st = ui.Style{gap = f32(6), padding_top = f32(8), width = field_w, align_items = .Stretch}))
 
 	opt_in_notes := 0
 	for n in st.notes {

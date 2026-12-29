@@ -87,6 +87,17 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		0, 1,
 	)
 
+	if !st.ask_drawer_open && fc.sctx.widgets != nil {
+		mst := scene.widget_get(&fc.sctx, rid, .Dialog)
+		if mst.open {
+			mst.open = false
+			if fc.sctx.widgets.focused_id != 0 {
+				scene.widget_focus(&fc.sctx, 0)
+			}
+			scene.widget_set(&fc.sctx, rid, mst)
+		}
+	}
+
 	if !st.ask_drawer_open && scrim_p <= 0.01 && drawer_p <= 0.01 {
 		return scene.spacer(0)
 	}
@@ -97,6 +108,11 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	inner_w := drawer_w - 32
 
 	if st.ask_drawer_open && fc.sctx.widgets != nil {
+		mst := scene.widget_get(&fc.sctx, rid, .Dialog)
+		was_open := mst.open
+		if !mst.open {
+			mst.open = true
+		}
 		zst := scene.widget_get(&fc.sctx, panel_zone_id, .Click_Zone)
 		drawer_rect := zst.last_rect
 		if drawer_rect.w <= 0 || drawer_rect.h <= 0 {
@@ -104,14 +120,19 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		}
 		fc.sctx.widgets.modal_rect = drawer_rect
 		scene.widget_stamp_overlay_rect(fc.sctx.widgets, render.Rect{0, 0, fb_w, fb_h})
-		if fc.sctx.input != nil && zst.last_rect.w > 0 {
+		if was_open && fc.sctx.input != nil && zst.last_rect.w > 0 {
 			if fc.sctx.input.mouse_pressed[.Left] || fc.sctx.input.mouse_pressed_raw[.Left] {
 				if !render.rect_contains_point(zst.last_rect, fc.sctx.input.mouse_pos) {
 					st.ask_drawer_open = false
+					mst.open = false
+					if fc.sctx.widgets.focused_id != 0 {
+						scene.widget_focus(&fc.sctx, 0)
+					}
 					scene.widget_request_frame_at(&fc.sctx, 1)
 				}
 			}
 		}
+		scene.widget_set(&fc.sctx, rid, mst)
 	}
 
 	if st.ask_drawer_open && fc.sctx.a11y != nil {

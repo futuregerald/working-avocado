@@ -91,6 +91,14 @@ handle_line :: proc(line: string) {
 }
 
 main :: proc() {
+	for i := 1; i < len(os.args); i += 1 {
+		if os.args[i] == "--early-exit" {
+			err_msg := "mock acp early crash on stderr\n"
+			_, _ = os.write(os.stderr, transmute([]u8)err_msg)
+			os.exit(1)
+		}
+	}
+
 	line_buf := make([dynamic]u8, 0, 4096)
 	defer delete(line_buf)
 	tmp: [4096]u8
