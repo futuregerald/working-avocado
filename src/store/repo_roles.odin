@@ -827,6 +827,113 @@ Upsert_Disc_Role_Ctx :: struct {
 	inserted_new: bool,
 }
 
+@(private="package")
+upsert_discovered_role_locked :: proc(
+	c: ^db.DB,
+	profile_id: i64,
+	r: model.Role,
+	canon_url: string,
+	omit_notes: bool,
+) -> (i64, bool, db.Error) {
+	existing_id: i64
+	found := false
+	if len(canon_url) > 0 {
+		eid, ok, qerr := db.query_one(
+			i64,
+			c,
+			"SELECT id FROM roles WHERE profile_id = ? AND apply_url = ? LIMIT 1",
+			db.arg(profile_id),
+			db.arg(canon_url),
+		)
+		if !db.error_ok(qerr) {
+			return 0, false, qerr
+		}
+		if ok {
+			existing_id = eid
+			found = true
+		}
+	}
+	if !found {
+		eid, ok, qerr := db.query_one(
+			i64,
+			c,
+			"SELECT id FROM roles WHERE profile_id = ? AND LOWER(company) = LOWER(?) AND LOWER(title) = LOWER(?) LIMIT 1",
+			db.arg(profile_id),
+			db.arg(strings.trim_space(r.company)),
+			db.arg(strings.trim_space(r.title)),
+		)
+		if !db.error_ok(qerr) {
+			return 0, false, qerr
+		}
+		if ok {
+			existing_id = eid
+			found = true
+		}
+	}
+	if found {
+		return existing_id, false, {}
+	}
+
+	eff_slug := r.slug
+	if len(eff_slug) == 0 {
+		eff_slug = make_slug(fmt.tprintf("%s-%s", r.company, r.title), context.temp_allocator)
+	}
+	eff_age := r.age_label if len(r.age_label) > 0 else "Today"
+	res, ierr := db.exec(
+		c,
+		`INSERT INTO roles(
+			profile_id, slug, company, title, comp_display, pay_max_k,
+			location, work_mode, fit_score, fit_tier, age_label, age_days,
+			stage, stage_note, source, org_note, apply_url, why_fits,
+			vibe_source, vibe_text, stretch_note, full_jd_mandate,
+			full_jd_responsibilities, full_jd_requirements, full_jd_benefits,
+			feedback, is_new, sort_order, created_at, updated_at
+		) VALUES(
+			?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?,
+			?, ?, ?,
+			?, 1, ?, datetime('now'), datetime('now')
+		)`,
+		db.arg(profile_id),
+		db.arg(eff_slug),
+		db.arg(strings.trim_space(r.company)),
+		db.arg(strings.trim_space(r.title)),
+		db.arg(r.comp_display),
+		db.arg(r.pay_max_k),
+		db.arg(r.location),
+		db.arg(model.work_mode_label(r.work_mode)),
+		db.arg(r.fit_score),
+		db.arg(model.fit_tier_label(r.fit_tier)),
+		db.arg(eff_age),
+		db.arg(r.age_days),
+		db.arg(model.stage_label(r.stage)),
+		db.arg(r.stage_note),
+		db.arg(r.source),
+		db.arg(r.org_note),
+		db.arg(canon_url),
+		db.arg(r.why_fits),
+		db.arg(r.vibe_source),
+		db.arg(r.vibe_text),
+		db.arg(r.stretch_note),
+		db.arg(r.full_jd_mandate),
+		db.arg(r.full_jd_responsibilities),
+		db.arg(r.full_jd_requirements),
+		db.arg(r.full_jd_benefits),
+		db.arg(model.feedback_label(r.feedback)),
+		db.arg(r.sort_order),
+	)
+	if !db.error_ok(ierr) {
+		return 0, false, ierr
+	}
+	out_id := res.last_insert_rowid
+	if ferr := sync_role_fts_locked(c, out_id, omit_notes); !db.error_ok(ferr) {
+		return 0, false, ferr
+	}
+	return out_id, true, {}
+}
+
 upsert_discovered_role :: proc(
 	s: ^Store,
 	profile_id: i64,
@@ -847,104 +954,10 @@ upsert_discovered_role :: proc(
 	}
 	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Upsert_Disc_Role_Ctx)u
-		r := p.role
-		existing_id: i64
-		found := false
-		if len(p.canon_url) > 0 {
-			eid, ok, qerr := db.query_one(
-				i64,
-				c,
-				"SELECT id FROM roles WHERE profile_id = ? AND apply_url = ? LIMIT 1",
-				db.arg(p.profile_id),
-				db.arg(p.canon_url),
-			)
-			if !db.error_ok(qerr) {
-				return qerr
-			}
-			if ok {
-				existing_id = eid
-				found = true
-			}
-		}
-		if !found {
-			eid, ok, qerr := db.query_one(
-				i64,
-				c,
-				"SELECT id FROM roles WHERE profile_id = ? AND LOWER(company) = LOWER(?) AND LOWER(title) = LOWER(?) LIMIT 1",
-				db.arg(p.profile_id),
-				db.arg(strings.trim_space(r.company)),
-				db.arg(strings.trim_space(r.title)),
-			)
-			if !db.error_ok(qerr) {
-				return qerr
-			}
-			if ok {
-				existing_id = eid
-				found = true
-			}
-		}
-		if found {
-			p.out_id = existing_id
-			p.inserted_new = false
-			return {}
-		}
-
-		eff_slug := r.slug
-		if len(eff_slug) == 0 {
-			eff_slug = make_slug(fmt.tprintf("%s-%s", r.company, r.title), context.temp_allocator)
-		}
-		eff_age := r.age_label if len(r.age_label) > 0 else "Today"
-		res, ierr := db.exec(
-			c,
-			`INSERT INTO roles(
-				profile_id, slug, company, title, comp_display, pay_max_k,
-				location, work_mode, fit_score, fit_tier, age_label, age_days,
-				stage, stage_note, source, org_note, apply_url, why_fits,
-				vibe_source, vibe_text, stretch_note, full_jd_mandate,
-				full_jd_responsibilities, full_jd_requirements, full_jd_benefits,
-				feedback, is_new, sort_order, created_at, updated_at
-			) VALUES(
-				?, ?, ?, ?, ?, ?,
-				?, ?, ?, ?, ?, ?,
-				?, ?, ?, ?, ?, ?,
-				?, ?, ?, ?,
-				?, ?, ?,
-				?, 1, ?, datetime('now'), datetime('now')
-			)`,
-			db.arg(p.profile_id),
-			db.arg(eff_slug),
-			db.arg(strings.trim_space(r.company)),
-			db.arg(strings.trim_space(r.title)),
-			db.arg(r.comp_display),
-			db.arg(r.pay_max_k),
-			db.arg(r.location),
-			db.arg(model.work_mode_label(r.work_mode)),
-			db.arg(r.fit_score),
-			db.arg(model.fit_tier_label(r.fit_tier)),
-			db.arg(eff_age),
-			db.arg(r.age_days),
-			db.arg(model.stage_label(r.stage)),
-			db.arg(r.stage_note),
-			db.arg(r.source),
-			db.arg(r.org_note),
-			db.arg(p.canon_url),
-			db.arg(r.why_fits),
-			db.arg(r.vibe_source),
-			db.arg(r.vibe_text),
-			db.arg(r.stretch_note),
-			db.arg(r.full_jd_mandate),
-			db.arg(r.full_jd_responsibilities),
-			db.arg(r.full_jd_requirements),
-			db.arg(r.full_jd_benefits),
-			db.arg(model.feedback_label(r.feedback)),
-			db.arg(r.sort_order),
-		)
-		if !db.error_ok(ierr) {
-			return ierr
-		}
-		p.out_id = res.last_insert_rowid
-		p.inserted_new = true
-		return sync_role_fts_locked(c, p.out_id, p.omit_notes)
+		oid, ins, uerr := upsert_discovered_role_locked(c, p.profile_id, p.role, p.canon_url, p.omit_notes)
+		p.out_id = oid
+		p.inserted_new = ins
+		return uerr
 	})
 	return ctx.out_id, ctx.inserted_new, err
 }

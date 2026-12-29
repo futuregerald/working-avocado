@@ -9,6 +9,8 @@ import "core:strconv"
 import "core:strings"
 import "../model"
 
+UNVERIFIED_VIBE_TEXT :: "Unverified public culture footprint"
+
 Role_Score_Result :: struct {
 	fit_score:            int,
 	fit_tier:             model.Fit_Tier,
@@ -205,8 +207,10 @@ rebuild_taste_profile :: proc(
 	feedback: []model.Feedback_Signal,
 	opted_in_texts: []string,
 	allocator := context.allocator,
+	resume_fingerprint: string = "",
 ) -> (taste: model.Profile_Taste, resume_changed: bool) {
-	new_hash := compute_resume_hash(resume_text, allocator)
+	hash_input := resume_fingerprint if len(strings.trim_space(resume_fingerprint)) > 0 else resume_text
+	new_hash := compute_resume_hash(hash_input, allocator)
 	resume_changed = new_hash != base.resume_hash
 
 	net_weights := make(map[string]int, 64, context.temp_allocator)
@@ -527,15 +531,18 @@ score_role_with_ctx :: proc(
 		append(&gaps, "Limited title and resume skill overlap with this mandate")
 	}
 
-	vibe_verified := len(strings.trim_space(role.vibe_text)) > 0 || len(strings.trim_space(role.vibe_source)) > 0
+	trimmed_vibe_src := strings.trim_space(role.vibe_source)
+	trimmed_vibe_txt := strings.trim_space(role.vibe_text)
+	is_sentinel_vibe := len(trimmed_vibe_src) == 0 && strings.equal_fold(trimmed_vibe_txt, UNVERIFIED_VIBE_TEXT)
+	vibe_verified := len(trimmed_vibe_src) > 0 || (len(trimmed_vibe_txt) > 0 && !is_sentinel_vibe)
 	vibe_signals := ""
 	if vibe_verified {
-		vibe_signals = role.vibe_text if len(strings.trim_space(role.vibe_text)) > 0 else role.vibe_source
+		vibe_signals = trimmed_vibe_txt if len(trimmed_vibe_txt) > 0 else trimmed_vibe_src
 	} else {
 		if score > 84 {
 			score = 84
 		}
-		vibe_signals = "Unverified public culture footprint"
+		vibe_signals = UNVERIFIED_VIBE_TEXT
 	}
 
 	score = clamp(score, 15, 98)

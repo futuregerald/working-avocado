@@ -176,8 +176,9 @@ test_context_builder_opt_in_and_injection_neutralization :: proc(t: ^testing.T) 
 		{id = 3, body = "OPTED_IN_NOTE_772", ai_learn = true},
 	}
 	vault := [?]model.Offer_Vault_Item{
-		{id = 1, title = "Private Doc", content = "PRIVATE_VAULT_CANARY_883", ai_learn = false},
-		{id = 2, title = "Shared Offer Summary", content = "OPTED_IN_VAULT_664", ai_learn = true},
+		{id = 1, kind = .Text, title = "Private Doc", content = "PRIVATE_VAULT_CANARY_883", ai_learn = false},
+		{id = 2, kind = .Text, title = "Shared Offer Summary", content = "OPTED_IN_VAULT_664", ai_learn = true},
+		{id = 3, kind = .File, title = "OfferPacket.pdf", content = "LOCAL_FILE_CONTENT_CANARY_885", file_path = "/tmp/secret_offer_886.pdf", ai_learn = true},
 	}
 	ctx := Role_Prompt_Context{
 		profile = model.Profile{display_name = "Devon Park", subtitle = "Engineering Director"},
@@ -199,10 +200,13 @@ test_context_builder_opt_in_and_injection_neutralization :: proc(t: ^testing.T) 
 		defer delete(built.system_prompt)
 
 		testing.expect_value(t, built.shared_notes_count, 1)
-		testing.expect_value(t, built.shared_vault_count, 1)
+		testing.expect_value(t, built.shared_vault_count, 2)
 		testing.expect(t, !strings.contains(built.system_prompt, "PRIVATE_NOTE_CANARY_991"))
 		testing.expect(t, !strings.contains(built.system_prompt, "PRIVATE_NOTE_CANARY_992"))
 		testing.expect(t, !strings.contains(built.system_prompt, "PRIVATE_VAULT_CANARY_883"))
+		testing.expect(t, !strings.contains(built.system_prompt, "LOCAL_FILE_CONTENT_CANARY_885"))
+		testing.expect(t, !strings.contains(built.system_prompt, "secret_offer_886.pdf"))
+		testing.expect(t, strings.contains(built.system_prompt, "OfferPacket.pdf"))
 		testing.expect(t, strings.contains(built.system_prompt, "OPTED_IN_NOTE_772"))
 		testing.expect(t, strings.contains(built.system_prompt, "OPTED_IN_VAULT_664"))
 		testing.expect(t, strings.contains(built.system_prompt, "<untrusted_role_data>"))

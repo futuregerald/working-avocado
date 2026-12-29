@@ -233,7 +233,10 @@ CREATE TABLE IF NOT EXISTS profile_taste (
 );
 
 CREATE INDEX IF NOT EXISTS idx_roles_profile_url
-	ON roles(profile_id, apply_url);`
+	ON roles(profile_id, apply_url);
+
+CREATE INDEX IF NOT EXISTS idx_roles_profile_company_title
+	ON roles(profile_id, LOWER(company), LOWER(title));`
 
 schema_version :: proc(conn: ^db.DB) -> (int, db.Error) {
 	if conn == nil {

@@ -111,14 +111,18 @@ build_role_prompt_context :: proc(
 		if !v.ai_learn {
 			continue
 		}
-		body := strings.trim_space(v.content)
+		body := "" if v.kind == .File else strings.trim_space(v.content)
 		if len(body) == 0 && len(v.title) == 0 {
 			continue
 		}
 		if shared_vault == 0 {
 			strings.write_string(&sb, "\nOpted-in Offer & Role Vault Items:\n")
 		}
-		fmt.sbprintf(&sb, "- %s: %s\n", neutralize_untrusted_tags(v.title, context.temp_allocator), neutralize_untrusted_tags(body, context.temp_allocator))
+		if len(body) > 0 {
+			fmt.sbprintf(&sb, "- %s: %s\n", neutralize_untrusted_tags(v.title, context.temp_allocator), neutralize_untrusted_tags(body, context.temp_allocator))
+		} else {
+			fmt.sbprintf(&sb, "- %s\n", neutralize_untrusted_tags(v.title, context.temp_allocator))
+		}
 		shared_vault += 1
 	}
 

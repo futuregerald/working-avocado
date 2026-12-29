@@ -162,8 +162,10 @@ on_save_resume_paste :: proc(user: rawptr) {
 	}
 	if db.error_ok(store.upsert_primary_resume(st.db_store, prof.id, .Paste, st.primary_resume.file_path, st.resume_paste_draft)) {
 		app_state_reload_roles(st)
-		app_state_recompute_taste_and_rescore(st, true)
-		show_toast(st, "Resume text saved locally", "", .Success)
+		changed := app_state_recompute_taste_and_rescore(st, true)
+		if !changed {
+			show_toast(st, "Resume text saved locally", "", .Success)
+		}
 	}
 }
 
@@ -817,9 +819,12 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		prefill_name := prof.display_name if has_prof else "Candidate"
 		prefill_email := prof.email if (has_prof && len(prof.email) > 0) else "saved-on-device@example.com"
 		resume_file := st.primary_resume.file_path if len(st.primary_resume.file_path) > 0 else "No resume file linked yet"
-		shown_url := st.webview_state.current_url if len(st.webview_state.current_url) > 0 else (role.apply_url if len(role.apply_url) > 0 else "No application URL saved")
-		url_max_w := max(f32(120), inner_w - (360 if inner_w >= 580 else 220))
-		wv_avail := st.webview_state.available
+		url_valid := sys.validate_webview_url(role.apply_url)
+		show_live_url := st.webview_visible && len(st.webview_last_url) > 0 && st.webview_last_url == role.apply_url && len(st.webview_state.current_url) > 0
+		shown_url := st.webview_state.current_url if show_live_url else (role.apply_url if len(role.apply_url) > 0 else "No application URL saved")
+		compact_toolbar := inner_w < 640
+		url_max_w := max(f32(120), inner_w - (250 if compact_toolbar else 440))
+		wv_avail := st.webview_state.available && url_valid
 
 		viewport_inner: ui.Node
 		if wv_avail {
@@ -828,6 +833,19 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 				padding      = scene.pad(14),
 				min_height   = 340,
 				bg           = p.surface,
+				radius       = 10,
+				border_width = 1,
+				border_color = p.line,
+				cross_align  = .Stretch,
+			)
+		} else if !url_valid {
+			viewport_inner = scene.col(
+				ui.text("HTTPS employer link required for embedded browser", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
+				ui.text("This role does not have a verified public HTTPS application URL. Only public HTTPS job portals can load inside the embedded view.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
+				spacing      = 6,
+				padding      = scene.pad(16),
+				min_height   = 340,
+				bg           = p.bg_subtle,
 				radius       = 10,
 				border_width = 1,
 				border_color = p.line,
@@ -898,7 +916,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 			border_color = p.line,
 			cross_align  = .Center,
 		))
-		if inner_w >= 580 {
+		if !compact_toolbar {
 			append(&toolbar_items, ui.flex_spacer())
 			append(&toolbar_items, popout_btn)
 		}
@@ -913,7 +931,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 			on_click = ui.call(on_mark_applied, st),
 		}))
 		append(&action_row_items, ui.flex_spacer())
-		if inner_w >= 580 {
+		if !compact_toolbar {
 			append(&action_row_items, ui.text("HTTPS-only embedded view · your profile stays on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}))
 		} else {
 			append(&action_row_items, popout_btn)

@@ -7,6 +7,8 @@ import "core:sync"
 import "core:thread"
 import "../model"
 
+MAX_DISCOVERED_SOURCES_PER_HUNT :: 32
+
 Runner_Status :: enum u8 {
 	Idle,
 	Hunting,
@@ -334,7 +336,14 @@ execute_hunt_job :: proc(job: ^Runner_Job) -> Hunt_Batch_Result {
 			err_msg   = strings.clone(err_msg, alloc) if (!ok && len(err_msg) > 0) else "",
 		})
 
+		if !ok {
+			continue
+		}
+
 		for ns in disc_srcs {
+			if len(srcs_out) >= MAX_DISCOVERED_SOURCES_PER_HUNT {
+				break
+			}
 			sk := fmt.tprintf("%s:%s", model.job_source_kind_label(ns.kind), strings.to_lower(strings.trim_space(ns.slug_or_url), context.temp_allocator))
 			if seen_srcs[sk] {
 				continue
@@ -607,8 +616,7 @@ runner_start_fetch_jd :: proc(
 	return launch_runner_job(r, job, .Fetching_JD)
 }
 
-runner_poll_hunt :: proc(r: ^Async_Runner, allocator := context.allocator) -> (Hunt_Batch_Result, bool) {
-	_ = allocator
+runner_poll_hunt :: proc(r: ^Async_Runner) -> (Hunt_Batch_Result, bool) {
 	if r == nil {
 		return {}, false
 	}
@@ -623,8 +631,7 @@ runner_poll_hunt :: proc(r: ^Async_Runner, allocator := context.allocator) -> (H
 	return out, true
 }
 
-runner_poll_jd :: proc(r: ^Async_Runner, allocator := context.allocator) -> (JD_Fetch_Outcome, bool) {
-	_ = allocator
+runner_poll_jd :: proc(r: ^Async_Runner) -> (JD_Fetch_Outcome, bool) {
 	if r == nil {
 		return {}, false
 	}

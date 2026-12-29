@@ -59,26 +59,12 @@ list_job_sources :: proc(
 	return out, {}
 }
 
-@(private="file")
-Upsert_Job_Source_Ctx :: struct {
-	profile_id:   i64,
-	kind_lbl:     string,
-	slug_or_url:  string,
-	label:        string,
-	enabled:      bool,
-	auto_disc:    bool,
-	out_id:       i64,
-	inserted_new: bool,
-}
-
-upsert_job_source :: proc(
-	s: ^Store,
+@(private="package")
+upsert_job_source_locked :: proc(
+	c: ^db.DB,
 	profile_id: i64,
 	src: model.Job_Source,
 ) -> (i64, bool, db.Error) {
-	if s == nil || s.conn == nil {
-		return 0, false, db.make_error(.Closed, "store is closed")
-	}
 	trimmed := strings.trim_space(src.slug_or_url)
 	if len(trimmed) == 0 {
 		return 0, false, db.make_error(.Invalid_Arg, "job source slug_or_url cannot be empty")
@@ -93,61 +79,231 @@ upsert_job_source :: proc(
 	if len(lbl) == 0 {
 		lbl = norm
 	}
+	kind_lbl := model.job_source_kind_label(src.kind)
+	existing_id, found, qerr := db.query_one(
+		i64,
+		c,
+		"SELECT id FROM job_sources WHERE profile_id = ? AND kind = ? AND slug_or_url = ?",
+		db.arg(profile_id),
+		db.arg(kind_lbl),
+		db.arg(norm),
+	)
+	if !db.error_ok(qerr) {
+		return 0, false, qerr
+	}
+	if found {
+		if len(lbl) > 0 {
+			_, uerr := db.exec(
+				c,
+				"UPDATE job_sources SET label = CASE WHEN label = '' THEN ? ELSE label END WHERE id = ? AND profile_id = ?",
+				db.arg(lbl),
+				db.arg(existing_id),
+				db.arg(profile_id),
+			)
+			if !db.error_ok(uerr) {
+				return 0, false, uerr
+			}
+		}
+		return existing_id, false, {}
+	}
+	res, ierr := db.exec(
+		c,
+		`INSERT INTO job_sources(profile_id, kind, slug_or_url, label, enabled, auto_discovered, last_checked_at, last_error, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, '', '', datetime('now'))`,
+		db.arg(profile_id),
+		db.arg(kind_lbl),
+		db.arg(norm),
+		db.arg(lbl),
+		db.arg(src.enabled),
+		db.arg(src.auto_discovered),
+	)
+	if !db.error_ok(ierr) {
+		return 0, false, ierr
+	}
+	return res.last_insert_rowid, true, {}
+}
+
+@(private="file")
+Upsert_Job_Source_Ctx :: struct {
+	profile_id:   i64,
+	src:          model.Job_Source,
+	out_id:       i64,
+	inserted_new: bool,
+}
+
+upsert_job_source :: proc(
+	s: ^Store,
+	profile_id: i64,
+	src: model.Job_Source,
+) -> (i64, bool, db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, false, db.make_error(.Closed, "store is closed")
+	}
+	if len(strings.trim_space(src.slug_or_url)) == 0 {
+		return 0, false, db.make_error(.Invalid_Arg, "job source slug_or_url cannot be empty")
+	}
 	ctx := Upsert_Job_Source_Ctx{
-		profile_id  = profile_id,
-		kind_lbl    = model.job_source_kind_label(src.kind),
-		slug_or_url = norm,
-		label       = lbl,
-		enabled     = src.enabled,
-		auto_disc   = src.auto_discovered,
+		profile_id = profile_id,
+		src        = src,
 	}
 	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Upsert_Job_Source_Ctx)u
-		existing_id, found, qerr := db.query_one(
-			i64,
-			c,
-			"SELECT id FROM job_sources WHERE profile_id = ? AND kind = ? AND slug_or_url = ?",
-			db.arg(p.profile_id),
-			db.arg(p.kind_lbl),
-			db.arg(p.slug_or_url),
-		)
-		if !db.error_ok(qerr) {
-			return qerr
-		}
-		if found {
-			p.out_id = existing_id
-			p.inserted_new = false
-			if len(p.label) > 0 {
-				_, uerr := db.exec(
-					c,
-					"UPDATE job_sources SET label = CASE WHEN label = '' THEN ? ELSE label END WHERE id = ? AND profile_id = ?",
-					db.arg(p.label),
-					db.arg(existing_id),
-					db.arg(p.profile_id),
-				)
-				return uerr
-			}
-			return {}
-		}
-		res, ierr := db.exec(
-			c,
-			`INSERT INTO job_sources(profile_id, kind, slug_or_url, label, enabled, auto_discovered, last_checked_at, last_error, created_at)
-			 VALUES(?, ?, ?, ?, ?, ?, '', '', datetime('now'))`,
-			db.arg(p.profile_id),
-			db.arg(p.kind_lbl),
-			db.arg(p.slug_or_url),
-			db.arg(p.label),
-			db.arg(p.enabled),
-			db.arg(p.auto_disc),
-		)
-		if !db.error_ok(ierr) {
-			return ierr
-		}
-		p.out_id = res.last_insert_rowid
-		p.inserted_new = true
-		return {}
+		oid, ins, uerr := upsert_job_source_locked(c, p.profile_id, p.src)
+		p.out_id = oid
+		p.inserted_new = ins
+		return uerr
 	})
 	return ctx.out_id, ctx.inserted_new, err
+}
+
+Source_Status_Update :: struct {
+	source_id:  i64,
+	last_error: string,
+}
+
+@(private="file")
+Apply_Hunt_Batch_Ctx :: struct {
+	profile_id:         i64,
+	source_updates:     []Source_Status_Update,
+	discovered_sources: []model.Job_Source,
+	roles:              []model.Role,
+	omit_notes:         bool,
+	new_roles:          int,
+	new_sources:        int,
+}
+
+apply_hunt_batch :: proc(
+	s: ^Store,
+	profile_id: i64,
+	source_updates: []Source_Status_Update,
+	discovered_sources: []model.Job_Source,
+	roles: []model.Role,
+) -> (new_roles: int, new_sources: int, err: db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, 0, db.make_error(.Closed, "store is closed")
+	}
+	ctx := Apply_Hunt_Batch_Ctx{
+		profile_id         = profile_id,
+		source_updates     = source_updates,
+		discovered_sources = discovered_sources,
+		roles              = roles,
+		omit_notes         = is_encrypted(s),
+	}
+	tx_err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Apply_Hunt_Batch_Ctx)u
+		for su in p.source_updates {
+			if su.source_id <= 0 {
+				continue
+			}
+			_, uerr := db.exec(
+				c,
+				"UPDATE job_sources SET last_checked_at = datetime('now'), last_error = ? WHERE id = ? AND profile_id = ?",
+				db.arg(su.last_error),
+				db.arg(su.source_id),
+				db.arg(p.profile_id),
+			)
+			if !db.error_ok(uerr) {
+				return uerr
+			}
+		}
+		for ns in p.discovered_sources {
+			if len(strings.trim_space(ns.slug_or_url)) == 0 {
+				continue
+			}
+			_, ins, serr := upsert_job_source_locked(c, p.profile_id, ns)
+			if !db.error_ok(serr) {
+				return serr
+			}
+			if ins {
+				p.new_sources += 1
+			}
+		}
+		for r in p.roles {
+			if len(strings.trim_space(r.company)) == 0 || len(strings.trim_space(r.title)) == 0 {
+				continue
+			}
+			canon := model.canonicalize_job_url(r.apply_url, context.temp_allocator)
+			_, ins, rerr := upsert_discovered_role_locked(c, p.profile_id, r, canon, p.omit_notes)
+			if !db.error_ok(rerr) {
+				return rerr
+			}
+			if ins {
+				p.new_roles += 1
+			}
+		}
+		return {}
+	})
+	return ctx.new_roles, ctx.new_sources, tx_err
+}
+
+@(private="file")
+Apply_JD_Refresh_Ctx :: struct {
+	profile_id:         i64,
+	role_id:            i64,
+	mandate:            string,
+	responsibilities:   string,
+	requirements:       string,
+	benefits:           string,
+	discovered_sources: []model.Job_Source,
+	omit_notes:         bool,
+}
+
+apply_jd_refresh_batch :: proc(
+	s: ^Store,
+	profile_id: i64,
+	role_id: i64,
+	mandate: string,
+	responsibilities: string,
+	requirements: string,
+	benefits: string,
+	discovered_sources: []model.Job_Source,
+) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	ctx := Apply_JD_Refresh_Ctx{
+		profile_id         = profile_id,
+		role_id            = role_id,
+		mandate            = mandate,
+		responsibilities   = responsibilities,
+		requirements       = requirements,
+		benefits           = benefits,
+		discovered_sources = discovered_sources,
+		omit_notes         = is_encrypted(s),
+	}
+	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Apply_JD_Refresh_Ctx)u
+		res, uerr := db.exec(
+			c,
+			`UPDATE roles
+			 SET full_jd_mandate = ?, full_jd_responsibilities = ?, full_jd_requirements = ?, full_jd_benefits = ?, updated_at = datetime('now')
+			 WHERE id = ? AND profile_id = ?`,
+			db.arg(p.mandate),
+			db.arg(p.responsibilities),
+			db.arg(p.requirements),
+			db.arg(p.benefits),
+			db.arg(p.role_id),
+			db.arg(p.profile_id),
+		)
+		if !db.error_ok(uerr) {
+			return uerr
+		}
+		if res.rows_affected == 0 {
+			return db.make_error(.Not_Found, "role not found in profile")
+		}
+		if ferr := sync_role_fts_locked(c, p.role_id, p.omit_notes); !db.error_ok(ferr) {
+			return ferr
+		}
+		for ns in p.discovered_sources {
+			if len(strings.trim_space(ns.slug_or_url)) == 0 {
+				continue
+			}
+			if _, _, serr := upsert_job_source_locked(c, p.profile_id, ns); !db.error_ok(serr) {
+				return serr
+			}
+		}
+		return {}
+	})
 }
 
 set_job_source_enabled :: proc(s: ^Store, profile_id: i64, source_id: i64, enabled: bool) -> db.Error {
@@ -389,7 +545,7 @@ list_opted_in_learning_texts :: proc(
 	vault_rows, verr := db.query(
 		Opted_Vault_Row,
 		s.conn,
-		"SELECT title, content, enc_version FROM offer_vault_items WHERE profile_id = ? AND ai_learn = 1 ORDER BY id ASC",
+		"SELECT title, CASE WHEN kind = 'file' THEN '' ELSE content END AS content, enc_version FROM offer_vault_items WHERE profile_id = ? AND ai_learn = 1 ORDER BY id ASC",
 		db.arg(profile_id),
 		allocator = context.temp_allocator,
 	)
@@ -400,10 +556,14 @@ list_opted_in_learning_texts :: proc(
 	defer db.free_rows(Opted_Vault_Row, vault_rows, context.temp_allocator)
 
 	for r in vault_rows {
-		dec_ct, derr := decrypt_col(s.cipher, r.content, r.enc_version, profile_id, "offer_vault_items", "content", context.temp_allocator)
-		if !db.error_ok(derr) {
-			free_out(&out, allocator)
-			return nil, derr
+		dec_ct := ""
+		if len(r.content) > 0 {
+			d, derr := decrypt_col(s.cipher, r.content, r.enc_version, profile_id, "offer_vault_items", "content", context.temp_allocator)
+			if !db.error_ok(derr) {
+				free_out(&out, allocator)
+				return nil, derr
+			}
+			dec_ct = d
 		}
 		t_title := strings.trim_space(r.title)
 		t_ct := strings.trim_space(dec_ct)
@@ -416,5 +576,9 @@ list_opted_in_learning_texts :: proc(
 		}
 	}
 
+	if len(out) == 0 {
+		delete(out)
+		return nil, {}
+	}
 	return out[:], {}
 }

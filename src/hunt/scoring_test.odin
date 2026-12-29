@@ -63,7 +63,13 @@ test_scoring_industry_agnostic_solid_fit_and_stretch :: proc(t: ^testing.T) {
 	res_unv := score_role(unverified, eng_resume, "Engineering Director", eng_taste)
 	defer destroy_role_score_result(&res_unv)
 	testing.expect(t, res_unv.fit_score <= 84)
-	testing.expect(t, strings.contains(res_unv.company_vibe_signals, "Unverified public culture footprint"))
+	testing.expect(t, strings.contains(res_unv.company_vibe_signals, UNVERIFIED_VIBE_TEXT))
+
+	unverified_rescore := unverified
+	unverified_rescore.vibe_text = res_unv.company_vibe_signals
+	res_unv2 := score_role(unverified_rescore, eng_resume, "Engineering Director", eng_taste)
+	defer destroy_role_score_result(&res_unv2)
+	testing.expect(t, res_unv2.fit_score <= 84)
 
 	stretch_role := model.Role{
 		company         = "CasinoNet",

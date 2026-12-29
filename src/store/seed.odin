@@ -280,13 +280,13 @@ seed_demo_profiles :: proc(s: ^Store) -> db.Error {
 			sources := [3]Seed_Source{
 				{kind = "ashby", slug_or_url = "northstar-cloud", label = "Northstar Cloud (Ashby)"},
 				{kind = "greenhouse", slug_or_url = "vela-systems", label = "Vela Systems (Greenhouse)"},
-				{kind = "hn_algolia", slug_or_url = "Who is hiring remote", label = "HN Who is Hiring"},
+				{kind = "hn_algolia", slug_or_url = "who is hiring remote", label = "HN Who is Hiring"},
 			}
 			if ps.slug != "devon" {
 				sources = [3]Seed_Source{
 					{kind = "ashby", slug_or_url = "linden-studio", label = "Linden Studio (Ashby)"},
 					{kind = "lever", slug_or_url = "harbor-design", label = "Harbor Design (Lever)"},
-					{kind = "hn_algolia", slug_or_url = "Who is hiring remote operations", label = "HN Remote Operations"},
+					{kind = "hn_algolia", slug_or_url = "who is hiring remote operations", label = "HN Remote Operations"},
 				}
 			}
 			for src in sources {

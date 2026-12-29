@@ -204,7 +204,7 @@ parse_ashby_json :: proc(
 				work_mode                = wm,
 				comp_display             = strings.clone(comp_disp, allocator) if len(comp_disp) > 0 else "",
 				pay_max_k                = pay_k,
-				apply_url                = canonicalize_job_url(job_url, allocator),
+				apply_url                = sanitize_discovered_https_url(job_url, allocator),
 				source_label             = strings.clone("Ashby", allocator),
 				age_label                = strings.clone("Today", allocator),
 				full_jd_mandate          = strings.clone(jd.mandate, allocator),
@@ -284,7 +284,7 @@ parse_greenhouse_json :: proc(
 				work_mode                = wm,
 				comp_display             = strings.clone(jd.comp_display, allocator),
 				pay_max_k                = jd.pay_max_k,
-				apply_url                = canonicalize_job_url(job_url, allocator),
+				apply_url                = sanitize_discovered_https_url(job_url, allocator),
 				source_label             = strings.clone("Greenhouse", allocator),
 				age_label                = strings.clone("Today", allocator),
 				full_jd_mandate          = strings.clone(jd.mandate, allocator),
@@ -453,7 +453,8 @@ parse_hn_algolia_json :: proc(
 				continue
 			}
 
-			hit_srcs := discover_sources_from_html(raw, "", context.temp_allocator)
+			decoded_raw := decode_html_entities(raw, context.temp_allocator)
+			hit_srcs := discover_sources_from_html(decoded_raw, "", context.temp_allocator)
 			for hs in hit_srcs {
 				key := fmt.tprintf("%s:%s", model.job_source_kind_label(hs.kind), hs.slug_or_url)
 				if !seen_src[key] {
@@ -501,7 +502,7 @@ parse_hn_algolia_json :: proc(
 				work_mode                = infer_work_mode(header_line),
 				comp_display             = strings.clone(jd.comp_display, allocator),
 				pay_max_k                = jd.pay_max_k,
-				apply_url                = canonicalize_job_url(apply_url, allocator),
+				apply_url                = sanitize_discovered_https_url(apply_url, allocator),
 				source_label             = strings.clone("HN Who is Hiring", allocator),
 				age_label                = strings.clone("Today", allocator),
 				vibe_source              = strings.clone("HN hiring thread", allocator),
@@ -535,7 +536,8 @@ fetch_ashby_board :: proc(
 	comp := label if len(strings.trim_space(label)) > 0 else humanize_slug(clean, context.temp_allocator)
 	roles, ok := parse_ashby_json(res.body, comp, allocator)
 	if !ok {
-		return roles, strings.clone("Invalid Ashby JSON response", allocator), false
+		destroy_discovered_roles(roles, allocator)
+		return nil, strings.clone("Invalid Ashby JSON response", allocator), false
 	}
 	return roles, "", true
 }
@@ -559,7 +561,8 @@ fetch_greenhouse_board :: proc(
 	comp := label if len(strings.trim_space(label)) > 0 else humanize_slug(clean, context.temp_allocator)
 	roles, ok := parse_greenhouse_json(res.body, comp, allocator)
 	if !ok {
-		return roles, strings.clone("Invalid Greenhouse JSON response", allocator), false
+		destroy_discovered_roles(roles, allocator)
+		return nil, strings.clone("Invalid Greenhouse JSON response", allocator), false
 	}
 	return roles, "", true
 }
@@ -583,7 +586,8 @@ fetch_lever_board :: proc(
 	comp := label if len(strings.trim_space(label)) > 0 else humanize_slug(clean, context.temp_allocator)
 	roles, ok := parse_lever_json(res.body, comp, allocator)
 	if !ok {
-		return roles, strings.clone("Invalid Lever JSON response", allocator), false
+		destroy_discovered_roles(roles, allocator)
+		return nil, strings.clone("Invalid Lever JSON response", allocator), false
 	}
 	return roles, "", true
 }
@@ -606,7 +610,12 @@ fetch_hn_algolia :: proc(
 	}
 	roles, srcs, ok := parse_hn_algolia_json(res.body, allocator)
 	if !ok {
-		return roles, srcs, strings.clone("Invalid HN Algolia JSON response", allocator), false
+		destroy_discovered_roles(roles, allocator)
+		for i in 0 ..< len(srcs) {
+			model.destroy_job_source(&srcs[i], allocator)
+		}
+		delete(srcs, allocator)
+		return nil, nil, strings.clone("Invalid HN Algolia JSON response", allocator), false
 	}
 	return roles, srcs, "", true
 }

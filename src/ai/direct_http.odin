@@ -86,7 +86,7 @@ safe_json_object_literal :: proc(raw: string) -> string {
 }
 
 @(private="file")
-build_anthropic_body :: proc(model: string, req: Prompt_Request, allocator := context.temp_allocator) -> string {
+build_anthropic_body :: proc(model: string, req: Prompt_Request, disable_tool_choice := false, allocator := context.temp_allocator) -> string {
 	max_toks := req.max_tokens if req.max_tokens > 0 else 2048
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, len(req.system_prompt) + 512, allocator)
@@ -178,13 +178,16 @@ build_anthropic_body :: proc(model: string, req: Prompt_Request, allocator := co
 			strings.write_byte(&sb, '}')
 		}
 		strings.write_byte(&sb, ']')
+		if disable_tool_choice {
+			strings.write_string(&sb, `,"tool_choice":{"type":"none"}`)
+		}
 	}
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
 
 @(private="file")
-build_openai_body :: proc(model: string, req: Prompt_Request, allocator := context.temp_allocator) -> string {
+build_openai_body :: proc(model: string, req: Prompt_Request, disable_tool_choice := false, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, len(req.system_prompt) + 512, allocator)
 	strings.write_string(&sb, `{"model":`)
@@ -248,13 +251,16 @@ build_openai_body :: proc(model: string, req: Prompt_Request, allocator := conte
 			strings.write_string(&sb, `}}`)
 		}
 		strings.write_byte(&sb, ']')
+		if disable_tool_choice {
+			strings.write_string(&sb, `,"tool_choice":"none"`)
+		}
 	}
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
 
 @(private="file")
-build_gemini_body :: proc(req: Prompt_Request, allocator := context.temp_allocator) -> string {
+build_gemini_body :: proc(req: Prompt_Request, disable_tool_choice := false, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, len(req.system_prompt) + 512, allocator)
 	strings.write_byte(&sb, '{')
@@ -343,6 +349,9 @@ build_gemini_body :: proc(req: Prompt_Request, allocator := context.temp_allocat
 			strings.write_byte(&sb, '}')
 		}
 		strings.write_string(&sb, `]}]`)
+		if disable_tool_choice {
+			strings.write_string(&sb, `,"toolConfig":{"functionCallingConfig":{"mode":"NONE"}}`)
+		}
 	}
 	if req.max_tokens > 0 {
 		fmt.sbprintf(&sb, `,"generationConfig":{"maxOutputTokens":%d}`, req.max_tokens)
@@ -787,6 +796,9 @@ direct_send :: proc(
 	return eff_t.send(eff_t.user, req, cancel_flag, allocator)
 }
 
+MAX_TOOL_CALLS_PER_ROUND :: 8
+MAX_TOTAL_TOOL_CALLS     :: 16
+
 @(private="file")
 Round_Capture :: struct {
 	text_sb:    strings.Builder,
@@ -935,27 +947,29 @@ direct_run_prompt_with_tools :: proc(
 		})
 	}
 
+	total_tool_calls := 0
 	for round := 0; round <= eff_rounds; round += 1 {
 		if cancel_flag != nil && sync.atomic_load(cancel_flag) {
 			sink(sink_user, Stream_Event{kind = .Done})
 			return
 		}
 
+		is_final_synth := tool_executor.execute != nil && round >= eff_rounds
 		cur_req := Prompt_Request{
 			system_prompt = req.system_prompt,
 			messages      = history[:],
-			tools         = req.tools if (round < eff_rounds || tool_executor.execute == nil) else nil,
+			tools         = req.tools,
 			max_tokens    = req.max_tokens,
 		}
 
 		body_str := ""
 		switch cfg.provider {
 		case .Direct_Anthropic:
-			body_str = build_anthropic_body(model, cur_req, context.temp_allocator)
+			body_str = build_anthropic_body(model, cur_req, is_final_synth, context.temp_allocator)
 		case .Direct_OpenAI:
-			body_str = build_openai_body(model, cur_req, context.temp_allocator)
+			body_str = build_openai_body(model, cur_req, is_final_synth, context.temp_allocator)
 		case .Direct_Gemini:
-			body_str = build_gemini_body(cur_req, context.temp_allocator)
+			body_str = build_gemini_body(cur_req, is_final_synth, context.temp_allocator)
 		case .ACP_Claude, .ACP_Antigravity, .ACP_Custom:
 			return
 		}
@@ -1044,11 +1058,23 @@ direct_run_prompt_with_tools :: proc(
 			tool_calls = tcs_slice,
 		})
 
-		for tc in tcs_slice {
+		for tc, tc_idx in tcs_slice {
 			if cancel_flag != nil && sync.atomic_load(cancel_flag) {
 				sink(sink_user, Stream_Event{kind = .Done})
 				return
 			}
+			if tc_idx >= MAX_TOOL_CALLS_PER_ROUND || total_tool_calls >= MAX_TOTAL_TOOL_CALLS {
+				wrapped := wrap_untrusted_web_data("Tool call skipped: per-turn or session tool limit reached", tc.name, context.allocator)
+				append(&history, Chat_Message{
+					role          = .Tool,
+					content       = wrapped,
+					tool_call_id  = strings.clone(tc.id, context.allocator),
+					tool_name     = strings.clone(tc.name, context.allocator),
+					tool_is_error = true,
+				})
+				continue
+			}
+			total_tool_calls += 1
 			tr := tool_executor.execute(tool_executor.user, tc, cancel_flag, context.allocator)
 			wrapped := wrap_untrusted_web_data(tr.content, tc.name, context.allocator)
 			call_id := tr.tool_call_id if len(tr.tool_call_id) > 0 else tc.id

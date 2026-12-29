@@ -119,7 +119,7 @@ test_find_roles_and_refresh_jd_end_to_end :: proc(t: ^testing.T) {
 	jnet.mock_on(
 		&mt,
 		.Get,
-		"https://hn.algolia.com/api/v1/search_by_date?query=Who%20is%20hiring%20remote&tags=(comment,story)&hitsPerPage=30",
+		"https://hn.algolia.com/api/v1/search_by_date?query=who%20is%20hiring%20remote&tags=(comment,story)&hitsPerPage=30",
 		200,
 		`{"hits":[{"objectID":"77","comment_text":"Birch Cloud | Director Platform | Remote | $295k | https://jobs.lever.co/birch-cloud/role-1"}]}`,
 	)
@@ -290,6 +290,26 @@ test_embedded_webview_lifecycle_clipping_and_overlay_hiding :: proc(t: ^testing.
 	st.detail_tab = .Notes
 	step_frames(&ta, 3)
 	testing.expect(t, !mv.visible)
+
+	st.detail_tab = .Overview
+	st.overview_sub = .In_App_Browser
+	step_frames(&ta, 4)
+	testing.expect(t, mv.visible)
+
+	other_prof_id := st.profiles[1].id
+	app_state_select_profile(&st, other_prof_id)
+	step_frames(&ta, 3)
+	testing.expect(t, !mv.visible)
+	testing.expect_value(t, st.overview_sub, Overview_Sub_View.Summary)
+	testing.expect_value(t, st.webview_last_url, "")
+	testing.expect_value(t, st.webview_state.current_url, "")
+
+	st.overview_sub = .In_App_Browser
+	if cur_r, ok_r := selected_role(&st); ok_r {
+		set_owned_str(&cur_r.apply_url, "http://insecure.example.com/job", st.allocator)
+	}
+	step_frames(&ta, 3)
+	testing.expect(t, !mv.visible)
 }
 
 @(test)
@@ -332,7 +352,7 @@ test_feedback_resume_diff_and_ai_learn_revocation_canary :: proc(t: ^testing.T) 
 	app_state_recompute_taste_and_rescore(&st, true)
 	testing.expect(t, st.profile_taste.resume_hash != orig_hash)
 
-	tmp_resume := fmt.tprintf("/tmp/wa-test-resume-%d.txt", os.get_pid())
+	tmp_resume := fmt.tprintf("/tmp/wa-test-resume-secretpath9988-%d.txt", os.get_pid())
 	_ = os.write_entire_file(tmp_resume, transmute([]u8)string("Staff Rust Kernel Engineer distributed storage"))
 	defer _ = os.remove(tmp_resume)
 	hash_before_file := strings.clone(st.profile_taste.resume_hash, context.temp_allocator)
@@ -340,6 +360,10 @@ test_feedback_resume_diff_and_ai_learn_revocation_canary :: proc(t: ^testing.T) 
 	sys.file_pick_deliver(&st.file_pick, tmp_resume, true)
 	process_pending_file_pick(&st)
 	testing.expect(t, st.profile_taste.resume_hash != hash_before_file)
+	testing.expect(t, strings.contains(st.toast_title, "re-scored"))
+	for r in st.roles {
+		testing.expect(t, !strings.contains(strings.to_lower(r.why_fits, context.temp_allocator), "secretpath9988"))
+	}
 }
 
 @(private="file")

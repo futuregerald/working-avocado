@@ -44,9 +44,24 @@ canonicalize_job_url :: proc(raw_url: string, allocator := context.temp_allocato
 	return model.canonicalize_job_url(raw_url, allocator)
 }
 
+sanitize_discovered_https_url :: proc(raw_url: string, allocator := context.allocator) -> string {
+	trimmed := strings.trim_space(raw_url)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	gerr, _, _, _ := ai.validate_web_fetch_url_static(trimmed)
+	if gerr != .None {
+		return ""
+	}
+	return canonicalize_job_url(trimmed, allocator)
+}
+
 validate_board_slug :: proc(slug: string) -> bool {
 	trimmed := strings.trim_space(slug)
 	if len(trimmed) == 0 || len(trimmed) > 80 {
+		return false
+	}
+	if trimmed == "." || trimmed[0] == '.' || trimmed[len(trimmed) - 1] == '.' {
 		return false
 	}
 	if strings.contains(trimmed, "..") || strings.index_byte(trimmed, '/') >= 0 {
@@ -129,8 +144,18 @@ resolve_redirect_url :: proc(base_url: string, location: string, allocator := co
 	if len(loc) == 0 {
 		return ""
 	}
-	if strings.contains(loc, "://") {
-		return strings.clone(loc, allocator)
+	if scheme_sep := strings.index(loc, "://"); scheme_sep > 0 {
+		has_delim_before := false
+		for i in 0 ..< scheme_sep {
+			ch := loc[i]
+			if ch == '/' || ch == '?' || ch == '#' {
+				has_delim_before = true
+				break
+			}
+		}
+		if !has_delim_before {
+			return strings.clone(loc, allocator)
+		}
 	}
 	parsed, perr, _ := jnet.parse_url(base_url)
 	if perr != .None || len(parsed.host) == 0 {

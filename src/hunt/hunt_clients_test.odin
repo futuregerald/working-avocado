@@ -105,6 +105,18 @@ test_safe_http_get_redirects_ssrf_and_size_caps :: proc(t: ^testing.T) {
 	defer destroy_fetch_result(&res_loop)
 	testing.expect(t, !res_loop.ok)
 
+	testing.expect(t, !validate_board_slug("."))
+	testing.expect(t, !validate_board_slug(".hidden"))
+	testing.expect(t, !validate_board_slug("trailing."))
+	testing.expect_value(
+		t,
+		resolve_redirect_url("https://jobs.example.com/a/b", "/login?next=https://other.example.com/x", context.temp_allocator),
+		"https://jobs.example.com/login?next=https://other.example.com/x",
+	)
+	testing.expect_value(t, sanitize_discovered_https_url("http://evil.example.com/job", context.temp_allocator), "")
+	testing.expect_value(t, sanitize_discovered_https_url("javascript:alert(1)", context.temp_allocator), "")
+	testing.expect_value(t, sanitize_discovered_https_url("https://169.254.169.254/latest", context.temp_allocator), "")
+
 	big_body := strings.repeat("A", 2048, context.temp_allocator)
 	jnet.mock_on(&mt, .Get, "https://jobs.example.com/big", 200, big_body)
 	res_big := safe_http_get("https://jobs.example.com/big", opts)
@@ -171,7 +183,7 @@ test_ats_and_hn_clients_parse_fixtures :: proc(t: ^testing.T) {
 			{
 				"objectID": "9001",
 				"author": "founder_demo",
-				"comment_text": "Cedar Systems | Engineering Director | REMOTE (US) | $270k-$310k | Apply at https://jobs.ashbyhq.com/cedar-systems/role-7 or email hiring@example.com"
+				"comment_text": "Cedar Systems | Engineering Director | REMOTE (US) | $270k-$310k | Apply at https:&#x2F;&#x2F;jobs.ashbyhq.com&#x2F;cedar-systems&#x2F;role-7 or email hiring@example.com"
 			}
 		]
 	}`

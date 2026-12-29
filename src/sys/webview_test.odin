@@ -25,6 +25,17 @@ test_validate_webview_url_strict_https :: proc(t: ^testing.T) {
 		"https://example.com/\nnewline",
 		"https://",
 		"https://:443/path",
+		"https://127.0.0.1/admin",
+		"https://localhost/admin",
+		"https://sub.localhost/admin",
+		"https://169.254.169.254/latest/meta-data",
+		"https://10.0.0.1/internal",
+		"https://[::1]/local",
+		"https://printer.local/jobs",
+		"https://svc.internal/jobs",
+		"https://127.1/jobs",
+		"https://2130706433/jobs",
+		"https://example.com./jobs",
 	}
 	for u in blocked {
 		testing.expectf(t, !validate_webview_url(u), "expected webview URL %q to be blocked", u)

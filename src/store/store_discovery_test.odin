@@ -247,13 +247,23 @@ test_profile_taste_encryption_and_opted_in_learning_canary :: proc(t: ^testing.T
 	testing.expect(t, db.error_ok(e3))
 
 	vid_on, e4 := create_vault_item(s, pid, rid, model.Offer_Vault_Item{
-		kind      = .File,
+		kind      = .Text,
 		title     = "Shared Equity Notes",
 		content   = opted_vault,
 		file_path = vault_secret_path,
 	})
 	testing.expect(t, db.error_ok(e4))
 	testing.expect(t, db.error_ok(set_vault_item_ai_learn(s, pid, vid_on, true)))
+
+	file_content_canary := "LOCAL_FILE_PATH_CONTENT_LEAK_7708"
+	vid_file_on, e4f := create_vault_item(s, pid, rid, model.Offer_Vault_Item{
+		kind      = .File,
+		title     = "OfferPDF",
+		content   = file_content_canary,
+		file_path = vault_secret_path,
+	})
+	testing.expect(t, db.error_ok(e4f))
+	testing.expect(t, db.error_ok(set_vault_item_ai_learn(s, pid, vid_file_on, true)))
 
 	texts, terr := list_opted_in_learning_texts(s, pid)
 	testing.expect(t, db.error_ok(terr))
@@ -267,6 +277,7 @@ test_profile_taste_encryption_and_opted_in_learning_canary :: proc(t: ^testing.T
 	testing.expect(t, !strings.contains(joined, canary_note))
 	testing.expect(t, !strings.contains(joined, canary_vault))
 	testing.expect(t, !strings.contains(joined, vault_secret_path))
+	testing.expect(t, !strings.contains(joined, file_content_canary))
 
 	taste_boost_canary := "CANARY_TASTE_BOOST_TOKEN_7706"
 	taste_pen_canary := "CANARY_TASTE_PENALTY_TOKEN_7707"
@@ -409,4 +420,49 @@ test_discovery_role_upsert_jd_fts_and_feedback_idempotency :: proc(t: ^testing.T
 	testing.expect_value(t, sigs[0].role_id, id1)
 	testing.expect_value(t, sigs[0].kind, model.Feedback_Kind.Pass)
 	testing.expect_value(t, sigs[0].reason, "Too much travel")
+
+	empty_texts, et_err := list_opted_in_learning_texts(s, pid_b)
+	testing.expect(t, db.error_ok(et_err))
+	testing.expect(t, empty_texts == nil)
+}
+
+@(test)
+test_delete_profile_cascades_and_plaintext_taste_migration :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s_plain, err := open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer close_store(s_plain)
+
+	pid, perr := create_profile(s_plain, "Cascade User", "Staff Eng")
+	testing.expect(t, db.error_ok(perr))
+	_, _, serr := upsert_job_source(s_plain, pid, model.Job_Source{kind = .Ashby, slug_or_url = "acme-co", label = "Acme", enabled = true})
+	testing.expect(t, db.error_ok(serr))
+	testing.expect(t, db.error_ok(upsert_profile_taste(s_plain, pid, model.Profile_Taste{
+		profile_id        = pid,
+		learned_boosts    = "distributed:4",
+		learned_penalties = "adtech:3",
+	})))
+
+	cipher := make_disc_cipher(0x55)
+	defer sec.cipher_destroy(&cipher)
+	attach_cipher(s_plain, &cipher)
+
+	migrated, merr := migrate_encrypt_plaintext(s_plain)
+	testing.expect(t, db.error_ok(merr) && migrated >= 1)
+	has_enc, herr := has_encrypted_rows(s_plain)
+	testing.expect(t, db.error_ok(herr) && has_enc)
+
+	loaded, found, lerr := get_profile_taste(s_plain, pid)
+	testing.expect(t, db.error_ok(lerr) && found)
+	testing.expect_value(t, loaded.learned_boosts, "distributed:4")
+	model.destroy_profile_taste(&loaded)
+
+	testing.expect(t, db.error_ok(delete_profile(s_plain, pid)))
+	src_cnt, _, sc_err := db.query_one(int, s_plain.conn, "SELECT COUNT(*) FROM job_sources WHERE profile_id = ?", db.arg(pid))
+	testing.expect(t, db.error_ok(sc_err))
+	testing.expect_value(t, src_cnt, 0)
+	taste_cnt, _, tc_err := db.query_one(int, s_plain.conn, "SELECT COUNT(*) FROM profile_taste WHERE profile_id = ?", db.arg(pid))
+	testing.expect(t, db.error_ok(tc_err))
+	testing.expect_value(t, taste_cnt, 0)
 }

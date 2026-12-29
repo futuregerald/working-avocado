@@ -7,9 +7,10 @@ import "core:strings"
 import "core:unicode/utf8"
 import "../model"
 
-MAX_JD_SECTION_BYTES :: 8 * 1024
-MAX_JD_PLAIN_BYTES   :: 32 * 1024
-MAX_HTML_TAG_SCAN    :: 4096
+MAX_JD_SECTION_BYTES            :: 8 * 1024
+MAX_JD_PLAIN_BYTES              :: 32 * 1024
+MAX_HTML_TAG_SCAN               :: 4096
+MAX_DISCOVERED_SOURCES_PER_PAGE :: 16
 
 Extracted_JD :: struct {
 	title:            string,
@@ -94,7 +95,7 @@ find_case_insensitive :: proc(haystack: string, needle_lower: string, start: int
 	return -1
 }
 
-@(private="file")
+@(private="package")
 decode_html_entities :: proc(src: string, allocator := context.temp_allocator) -> string {
 	if strings.index_byte(src, '&') < 0 {
 		return strings.clone(src, allocator)
@@ -236,6 +237,7 @@ html_to_structured_text :: proc(
 	in_title := false
 	in_h1 := false
 	have_h1 := false
+	no_gt_remaining := false
 	i := 0
 	n := len(raw)
 
@@ -287,15 +289,39 @@ html_to_structured_text :: proc(
 			continue
 		}
 
+		if no_gt_remaining {
+			strings.write_byte(&sb, '<')
+			i += 1
+			continue
+		}
+
 		scan_limit := min(n, i + MAX_HTML_TAG_SCAN)
 		gt := -1
+		in_q: u8 = 0
 		for k := i + 1; k < scan_limit; k += 1 {
-			if raw[k] == '>' {
+			ch := raw[k]
+			if in_q != 0 {
+				if ch == in_q {
+					in_q = 0
+				}
+				continue
+			}
+			if ch == '"' || ch == '\'' {
+				in_q = ch
+				continue
+			}
+			if ch == '<' {
+				break
+			}
+			if ch == '>' {
 				gt = k
 				break
 			}
 		}
 		if gt < 0 {
+			if scan_limit == n && in_q == 0 && strings.index_byte(raw[i + 1:], '>') < 0 {
+				no_gt_remaining = true
+			}
 			strings.write_byte(&sb, '<')
 			i += 1
 			continue
@@ -599,7 +625,7 @@ append_unique_source :: proc(
 	label: string,
 	allocator: mem.Allocator,
 ) {
-	if len(slug_or_url) == 0 {
+	if len(slug_or_url) == 0 || len(out^) >= MAX_DISCOVERED_SOURCES_PER_PAGE {
 		return
 	}
 	key := fmt.tprintf("%s:%s", model.job_source_kind_label(kind), strings.to_lower(slug_or_url, context.temp_allocator))
@@ -651,8 +677,11 @@ discover_sources_from_html :: proc(
 	}
 
 	for pat in patterns {
+		if len(out) >= MAX_DISCOVERED_SOURCES_PER_PAGE {
+			break
+		}
 		idx := 0
-		for idx < len(lower) {
+		for idx < len(lower) && len(out) < MAX_DISCOVERED_SOURCES_PER_PAGE {
 			rel := strings.index(lower[idx:], pat.prefix)
 			if rel < 0 {
 				break
@@ -669,7 +698,7 @@ discover_sources_from_html :: proc(
 	}
 
 	href_idx := 0
-	for href_idx < len(lower) {
+	for href_idx < len(lower) && len(out) < MAX_DISCOVERED_SOURCES_PER_PAGE {
 		rel := strings.index(lower[href_idx:], "href=")
 		if rel < 0 {
 			break
@@ -699,9 +728,9 @@ discover_sources_from_html :: proc(
 			if !strings.contains(href, "://") && len(base_url) > 0 {
 				resolved = resolve_redirect_url(base_url, href, context.temp_allocator)
 			}
-			if strings.has_prefix(strings.to_lower(resolved, context.temp_allocator), "https://") {
-				canon := canonicalize_job_url(resolved, context.temp_allocator)
-				append_unique_source(&out, &seen, .Careers_URL, canon, "Careers Page", allocator)
+			safe_u := sanitize_discovered_https_url(resolved, context.temp_allocator)
+			if len(safe_u) > 0 {
+				append_unique_source(&out, &seen, .Careers_URL, safe_u, "Careers Page", allocator)
 			}
 		}
 		href_idx = val_end
@@ -770,7 +799,7 @@ fetch_rss_or_careers_source :: proc(
 					work_mode                = jd.work_mode,
 					comp_display             = strings.clone(jd.comp_display, allocator),
 					pay_max_k                = jd.pay_max_k,
-					apply_url                = canonicalize_job_url(item_url, allocator),
+					apply_url                = sanitize_discovered_https_url(item_url, allocator),
 					source_label             = strings.clone("RSS / Blog", allocator),
 					age_label                = strings.clone("Today", allocator),
 					full_jd_mandate          = strings.clone(jd.mandate, allocator),
@@ -791,7 +820,7 @@ fetch_rss_or_careers_source :: proc(
 				work_mode                = jd.work_mode,
 				comp_display             = strings.clone(jd.comp_display, allocator),
 				pay_max_k                = jd.pay_max_k,
-				apply_url                = canonicalize_job_url(res.final_url, allocator),
+				apply_url                = sanitize_discovered_https_url(res.final_url, allocator),
 				source_label             = strings.clone("Careers Page", allocator),
 				age_label                = strings.clone("Today", allocator),
 				full_jd_mandate          = strings.clone(jd.mandate, allocator),

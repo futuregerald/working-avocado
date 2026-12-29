@@ -699,7 +699,13 @@ app_state_select_profile :: proc(st: ^App_State, profile_id: i64) {
 			app_state_cancel_ai(st)
 			app_state_clear_ask_chat(st)
 			hunt.runner_cancel(&st.hunt_runner)
+			if st.webview.set_visible != nil {
+				st.webview.set_visible(st.webview.user, false)
+			}
+			st.webview_visible = false
 			set_owned_str(&st.webview_last_url, "", st.allocator)
+			set_owned_str(&st.webview_state.current_url, "", st.allocator)
+			st.overview_sub = .Summary
 			st.active_profile_idx = i
 			st.settings.active_profile_id = p.id
 			st.filter = {}
@@ -851,8 +857,10 @@ process_pending_file_pick :: proc(st: ^App_State) {
 		err := store.upsert_primary_resume(st.db_store, prof.id, .File, res.path, eff_body)
 		if db.error_ok(err) {
 			app_state_reload_roles(st)
-			app_state_recompute_taste_and_rescore(st, true)
-			show_toast(st, "Resume file linked", os.base(res.path), .Success)
+			changed := app_state_recompute_taste_and_rescore(st, true)
+			if !changed {
+				show_toast(st, "Resume file linked", os.base(res.path), .Success)
+			}
 		}
 	case .Offer_Vault:
 		role, rok := selected_role(st)
@@ -866,7 +874,7 @@ process_pending_file_pick :: proc(st: ^App_State) {
 			category  = "Attached file",
 			meta      = "Local file",
 			file_path = res.path,
-			content   = fmt.tprintf("Local file attached: %s", res.path),
+			content   = "",
 			ai_learn  = false,
 		})
 		if db.error_ok(verr) {
@@ -1561,42 +1569,45 @@ app_state_attach_window :: proc(st: ^App_State, win: platform.Window_Handle) -> 
 }
 
 @(private="file")
-effective_resume_text_for_scoring :: proc(st: ^App_State, allocator := context.temp_allocator) -> string {
+effective_resume_scoring_text :: proc(st: ^App_State) -> string {
 	if st == nil || !st.has_primary_resume {
 		return ""
 	}
-	if st.primary_resume.mode == .Paste || len(strings.trim_space(st.primary_resume.body_text)) > 0 {
-		if st.primary_resume.mode == .File && len(st.primary_resume.file_path) > 0 {
-			return strings.concatenate([]string{st.primary_resume.body_text, "\n", st.primary_resume.file_path}, allocator)
-		}
-		return strings.clone(st.primary_resume.body_text, allocator)
-	}
-	if len(st.primary_resume.file_path) > 0 {
-		fi, serr := os.stat(st.primary_resume.file_path, context.temp_allocator)
-		if serr == nil {
-			return fmt.aprintf("%s|%d|%d", st.primary_resume.file_path, fi.size, fi.modification_time._nsec, allocator = allocator)
-		}
-		return strings.clone(st.primary_resume.file_path, allocator)
-	}
-	return ""
+	return st.primary_resume.body_text
 }
 
-app_state_recompute_taste_and_rescore :: proc(st: ^App_State, show_resume_toast := false) {
+@(private="file")
+effective_resume_fingerprint :: proc(st: ^App_State, allocator := context.temp_allocator) -> string {
+	if st == nil || !st.has_primary_resume {
+		return ""
+	}
+	if st.primary_resume.mode == .File && len(st.primary_resume.file_path) > 0 {
+		fi, serr := os.stat(st.primary_resume.file_path, context.temp_allocator)
+		if serr == nil {
+			return fmt.aprintf("%s\n%s|%d|%d", st.primary_resume.body_text, st.primary_resume.file_path, fi.size, fi.modification_time._nsec, allocator = allocator)
+		}
+		return fmt.aprintf("%s\n%s", st.primary_resume.body_text, st.primary_resume.file_path, allocator = allocator)
+	}
+	return strings.clone(st.primary_resume.body_text, allocator)
+}
+
+app_state_recompute_taste_and_rescore :: proc(st: ^App_State, show_resume_toast := false) -> bool {
 	if st == nil || st.db_store == nil {
-		return
+		return false
 	}
 	prof, pok := active_profile(st)
 	if !pok {
-		return
+		return false
 	}
-	resume_txt := effective_resume_text_for_scoring(st, context.temp_allocator)
+	resume_txt := effective_resume_scoring_text(st)
+	resume_fp := effective_resume_fingerprint(st, context.temp_allocator)
 	fb_sigs, ferr := store.list_feedback_signals(st.db_store, prof.id, context.temp_allocator)
 	if !db.error_ok(ferr) {
-		fb_sigs = nil
+		return false
 	}
 	opted_texts, oerr := store.list_opted_in_learning_texts(st.db_store, prof.id, context.temp_allocator)
 	if !db.error_ok(oerr) {
-		opted_texts = nil
+		return false
 	}
 
 	base_taste := st.profile_taste if st.has_profile_taste else model.Profile_Taste{
@@ -1611,6 +1622,7 @@ app_state_recompute_taste_and_rescore :: proc(st: ^App_State, show_resume_toast 
 		fb_sigs,
 		opted_texts,
 		context.temp_allocator,
+		resume_fp,
 	)
 	_ = store.upsert_profile_taste(st.db_store, prof.id, new_taste)
 
@@ -1636,6 +1648,7 @@ app_state_recompute_taste_and_rescore :: proc(st: ^App_State, show_resume_toast 
 	if show_resume_toast && resume_changed {
 		show_toast(st, fmt.tprintf("Resume updated - re-scored %d roles", len(updates)), "", .Info)
 	}
+	return resume_changed
 }
 
 app_state_start_hunt :: proc(st: ^App_State) {
@@ -1662,7 +1675,7 @@ app_state_start_hunt :: proc(st: ^App_State) {
 		}
 		append(&existing_keys, fmt.tprintf("%s|%s", r.company, r.title))
 	}
-	resume_txt := effective_resume_text_for_scoring(st, context.temp_allocator)
+	resume_txt := effective_resume_scoring_text(st)
 	taste := st.profile_taste if st.has_profile_taste else model.Profile_Taste{
 		profile_id          = prof.id,
 		target_titles       = prof.subtitle,
@@ -1715,30 +1728,27 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 	prof, pok := active_profile(st)
 	changed := false
 
-	if batch, ok := hunt.runner_poll_hunt(&st.hunt_runner, st.allocator); ok {
+	if batch, ok := hunt.runner_poll_hunt(&st.hunt_runner); ok {
 		defer hunt.destroy_hunt_batch_result(&batch, st.allocator)
 		if pok && batch.profile_id == prof.id {
-			for so in batch.source_outcomes {
-				if so.source_id > 0 {
-					_ = store.update_job_source_status(st.db_store, prof.id, so.source_id, so.err_msg)
+			src_updates := make([]store.Source_Status_Update, len(batch.source_outcomes), context.temp_allocator)
+			for so, i in batch.source_outcomes {
+				src_updates[i] = store.Source_Status_Update{
+					source_id  = so.source_id,
+					last_error = so.err_msg,
 				}
 			}
-			new_sources := 0
-			for ns in batch.discovered_sources {
-				_, ins, serr := store.upsert_job_source(st.db_store, prof.id, ns)
-				if db.error_ok(serr) && ins {
-					new_sources += 1
-				}
-			}
-			new_roles := 0
-			for r in batch.roles {
-				_, ins, rerr := store.upsert_discovered_role(st.db_store, prof.id, r)
-				if db.error_ok(rerr) && ins {
-					new_roles += 1
-				}
-			}
+			new_roles, new_sources, berr := store.apply_hunt_batch(
+				st.db_store,
+				prof.id,
+				src_updates,
+				batch.discovered_sources,
+				batch.roles,
+			)
 			app_state_reload_roles(st)
-			if new_roles > 0 {
+			if !db.error_ok(berr) {
+				show_toast(st, "Could not save discovered roles", "", .Warning)
+			} else if new_roles > 0 {
 				sub := fmt.tprintf("Discovered %d new sources", new_sources) if new_sources > 0 else ""
 				show_toast(st, fmt.tprintf("Found %d new roles", new_roles), sub, .Success)
 			} else {
@@ -1748,11 +1758,11 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		}
 	}
 
-	if outcome, ok := hunt.runner_poll_jd(&st.hunt_runner, st.allocator); ok {
+	if outcome, ok := hunt.runner_poll_jd(&st.hunt_runner); ok {
 		defer hunt.destroy_jd_fetch_outcome(&outcome, st.allocator)
 		if pok && outcome.profile_id == prof.id {
 			if outcome.ok {
-				_ = store.update_role_full_jd(
+				if jerr := store.apply_jd_refresh_batch(
 					st.db_store,
 					prof.id,
 					outcome.role_id,
@@ -1760,12 +1770,13 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 					outcome.jd.responsibilities,
 					outcome.jd.requirements,
 					outcome.jd.benefits,
-				)
-				for ns in outcome.discovered_sources {
-					_, _, _ = store.upsert_job_source(st.db_store, prof.id, ns)
+					outcome.discovered_sources,
+				); db.error_ok(jerr) {
+					app_state_reload_roles(st)
+					show_toast(st, "Job description refreshed", "", .Success)
+				} else {
+					show_toast(st, "Could not save refreshed job description", "", .Warning)
 				}
-				app_state_reload_roles(st)
-				show_toast(st, "Job description refreshed", "", .Success)
 			} else {
 				show_toast(st, "Could not refresh job description", outcome.err_msg, .Warning)
 			}
@@ -1788,15 +1799,22 @@ sync_embedded_webview :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 	}
 
 	overlay_blocking := has_open_overlay(st, fc) || st.ask_drawer_anim_p > 0.01 || st.toast_visible
+	role, has_role := selected_role(st)
+	has_valid_url := has_role && sys.validate_webview_url(role.apply_url)
 	should_show := len(st.profiles) > 0 &&
 		st.view == .Workbench &&
 		st.detail_tab == .Overview &&
 		st.overview_sub == .In_App_Browser &&
+		has_valid_url &&
 		!overlay_blocking
 
 	if !should_show {
 		st.webview.set_visible(st.webview.user, false)
 		st.webview_visible = false
+		if !has_valid_url {
+			set_owned_str(&st.webview_last_url, "", st.allocator)
+			set_owned_str(&st.webview_state.current_url, "", st.allocator)
+		}
 		return
 	}
 
@@ -1835,9 +1853,10 @@ sync_embedded_webview :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 	}
 
 	if clipped.w < 80 || clipped.h < 80 {
+		was_visible := st.webview_visible
 		st.webview.set_visible(st.webview.user, false)
 		st.webview_visible = false
-		if fc.sctx.widgets != nil {
+		if was_visible && fc.sctx.widgets != nil {
 			scene.widget_request_frame_at(&fc.sctx, 1)
 		}
 		return
@@ -1847,11 +1866,12 @@ sync_embedded_webview :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		scene.widget_request_frame_at(&fc.sctx, 1)
 	}
 
-	if role, rok := selected_role(st); rok {
-		if len(role.apply_url) > 0 && role.apply_url != st.webview_last_url && sys.validate_webview_url(role.apply_url) {
-			if st.webview.navigate != nil && st.webview.navigate(st.webview.user, role.apply_url) {
-				set_owned_str(&st.webview_last_url, role.apply_url, st.allocator)
-			}
+	if role.apply_url != st.webview_last_url {
+		set_owned_str(&st.webview_state.current_url, "", st.allocator)
+		if st.webview.navigate != nil && st.webview.navigate(st.webview.user, role.apply_url) {
+			set_owned_str(&st.webview_last_url, role.apply_url, st.allocator)
+		} else {
+			set_owned_str(&st.webview_last_url, "", st.allocator)
 		}
 	}
 

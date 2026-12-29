@@ -329,25 +329,21 @@ validate_endpoint_url :: proc(
 	return .None, ""
 }
 
-validate_web_fetch_url :: proc(
-	raw_url: string,
-	resolver: DNS_Resolver_Proc = nil,
-	resolver_user: rawptr = nil,
-) -> (Guard_Error, string) {
+validate_web_fetch_url_static :: proc(raw_url: string) -> (Guard_Error, string, string, bool) {
 	trimmed := strings.trim_space(raw_url)
 	if len(trimmed) == 0 || len(trimmed) > 4096 {
-		return .Invalid_URL, "URL is empty or exceeds maximum length"
+		return .Invalid_URL, "URL is empty or exceeds maximum length", "", false
 	}
 	for i in 0 ..< len(trimmed) {
 		ch := trimmed[i]
 		if ch <= 0x20 || ch == 0x7f {
-			return .Invalid_URL, "URL contains invalid whitespace or control characters"
+			return .Invalid_URL, "URL contains invalid whitespace or control characters", "", false
 		}
 	}
 
 	scheme_sep := strings.index(trimmed, "://")
 	if scheme_sep <= 0 {
-		return .Scheme_Blocked, "Only HTTPS URLs are permitted"
+		return .Scheme_Blocked, "Only HTTPS URLs are permitted", "", false
 	}
 	rest := trimmed[scheme_sep + 3:]
 	auth_end := len(rest)
@@ -359,35 +355,41 @@ validate_web_fetch_url :: proc(
 		}
 	}
 	authority := rest[:auth_end]
-	if len(authority) == 0 || strings.index_byte(authority, '@') >= 0 || strings.index_byte(authority, '\\') >= 0 {
-		return .Invalid_URL, "Invalid URL authority or forbidden userinfo"
+	if len(authority) == 0 {
+		return .Invalid_URL, "Invalid URL authority or forbidden userinfo", "", false
+	}
+	for i in 0 ..< len(authority) {
+		ch := authority[i]
+		if ch == '@' || ch == '\\' || ch <= 0x20 || ch >= 0x7f {
+			return .Invalid_URL, "Invalid URL authority or forbidden userinfo", "", false
+		}
 	}
 
 	parsed, perr, _ := jnet.parse_url(trimmed)
 	if perr != .None || len(parsed.host) == 0 {
 		if perr == .Scheme_Blocked {
-			return .Scheme_Blocked, "Only HTTPS URLs are permitted"
+			return .Scheme_Blocked, "Only HTTPS URLs are permitted", "", false
 		}
-		return .Invalid_URL, "Invalid web fetch URL"
+		return .Invalid_URL, "Invalid web fetch URL", "", false
 	}
 
 	scheme := strings.to_lower(parsed.scheme, context.temp_allocator)
 	if scheme != "https" {
-		return .Scheme_Blocked, "Only HTTPS URLs are permitted for web discovery"
+		return .Scheme_Blocked, "Only HTTPS URLs are permitted for web discovery", "", false
 	}
 
 	host := strings.to_lower(parsed.host, context.temp_allocator)
 	if strings.has_suffix(host, ".") {
-		return .Invalid_URL, "Trailing dot hostnames are not permitted"
+		return .Invalid_URL, "Trailing dot hostnames are not permitted", "", false
 	}
 	if host == "localhost" ||
 		strings.has_suffix(host, ".localhost") ||
 		strings.has_suffix(host, ".local") ||
 		strings.has_suffix(host, ".internal") {
-		return .Private_IP_Blocked, "Local or internal hostnames are blocked"
+		return .Private_IP_Blocked, "Local or internal hostnames are blocked", "", false
 	}
 	if looks_like_non_canonical_ipv4(host) {
-		return .Private_IP_Blocked, "Non-canonical IPv4 hostnames are not permitted"
+		return .Private_IP_Blocked, "Non-canonical IPv4 hostnames are not permitted", "", false
 	}
 
 	unwrapped_host := host
@@ -399,10 +401,26 @@ validate_web_fetch_url :: proc(
 		blocked, is_loop := is_blocked_ip(addr, false)
 		if blocked {
 			if is_loop {
-				return .Loopback_Not_Allowed, "Loopback addresses are blocked for web discovery"
+				return .Loopback_Not_Allowed, "Loopback addresses are blocked for web discovery", "", false
 			}
-			return .Private_IP_Blocked, "Private, link-local, or reserved IP addresses are blocked"
+			return .Private_IP_Blocked, "Private, link-local, or reserved IP addresses are blocked", "", false
 		}
+		return .None, "", host, true
+	}
+
+	return .None, "", host, false
+}
+
+validate_web_fetch_url :: proc(
+	raw_url: string,
+	resolver: DNS_Resolver_Proc = nil,
+	resolver_user: rawptr = nil,
+) -> (Guard_Error, string) {
+	gerr, gmsg, host, is_literal_ip := validate_web_fetch_url_static(raw_url)
+	if gerr != .None {
+		return gerr, gmsg
+	}
+	if is_literal_ip {
 		return .None, ""
 	}
 

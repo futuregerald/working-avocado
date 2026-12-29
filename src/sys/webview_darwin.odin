@@ -84,8 +84,8 @@ Darwin_WebView :: struct {
 	window_closed:  bool,
 	available:      bool,
 	visible:        bool,
-	has_rect:       bool,
-	last_rect:      WebView_Rect,
+	has_frame:      bool,
+	last_frame:     WV_NSRect,
 	allocator:      mem.Allocator,
 }
 
@@ -227,7 +227,6 @@ wv_decide_policy_imp :: proc "c" (
 	context = runtime.default_context()
 	pool := objc_autoreleasePoolPush()
 	defer objc_autoreleasePoolPop(pool)
-	defer free_all(context.temp_allocator)
 
 	policy: c.long = 0
 	if navigation_action != nil {
@@ -343,8 +342,9 @@ darwin_wv_attach :: proc(user: rawptr, win: platform.Window_Handle) -> bool {
 	if !wv_is_main_thread() {
 		return false
 	}
-	has_wk_domain := WKErrorDomain != nil
-	_ = has_wk_domain
+	if WKErrorDomain == nil {
+		return false
+	}
 
 	ns_win := cast(objc.id)win.cocoa_window
 	content_view := wv_msg_id(ns_win, wv_sel("contentView"))
@@ -411,13 +411,6 @@ darwin_wv_sync_rect :: proc(user: rawptr, rect: WebView_Rect) {
 	if wv == nil || !wv.available || wv.window_closed || wv.web_view == nil || wv.content_view == nil {
 		return
 	}
-	if wv.has_rect &&
-		math.abs(rect.x - wv.last_rect.x) < 0.5 &&
-		math.abs(rect.y - wv.last_rect.y) < 0.5 &&
-		math.abs(rect.w - wv.last_rect.w) < 0.5 &&
-		math.abs(rect.h - wv.last_rect.h) < 0.5 {
-		return
-	}
 	pool := objc_autoreleasePoolPush()
 	defer objc_autoreleasePoolPop(pool)
 	if !wv_is_main_thread() {
@@ -434,9 +427,16 @@ darwin_wv_sync_rect :: proc(user: rawptr, rect: WebView_Rect) {
 		origin = WV_NSPoint{x = f64(rect.x), y = cocoa_y},
 		size   = WV_NSSize{w = max(f64(0), f64(rect.w)), h = max(f64(0), f64(rect.h))},
 	}
+	if wv.has_frame &&
+		math.abs(frame.origin.x - wv.last_frame.origin.x) < 0.5 &&
+		math.abs(frame.origin.y - wv.last_frame.origin.y) < 0.5 &&
+		math.abs(frame.size.w - wv.last_frame.size.w) < 0.5 &&
+		math.abs(frame.size.h - wv.last_frame.size.h) < 0.5 {
+		return
+	}
 	wv_msg_void_nsrect(wv.web_view, wv_sel("setFrame:"), frame)
-	wv.last_rect = rect
-	wv.has_rect = true
+	wv.last_frame = frame
+	wv.has_frame = true
 }
 
 @(private="file")
@@ -463,7 +463,8 @@ darwin_wv_navigate :: proc(user: rawptr, url: string) -> bool {
 	if wv == nil || !wv.available || wv.window_closed || wv.web_view == nil {
 		return false
 	}
-	if !validate_webview_url(url) {
+	trimmed := strings.trim_space(url)
+	if !validate_webview_url(trimmed) {
 		return false
 	}
 	pool := objc_autoreleasePoolPush()
@@ -471,7 +472,7 @@ darwin_wv_navigate :: proc(user: rawptr, url: string) -> bool {
 	if !wv_is_main_thread() {
 		return false
 	}
-	ns_str := wv_ns_string(url)
+	ns_str := wv_ns_string(trimmed)
 	if ns_str == nil {
 		return false
 	}

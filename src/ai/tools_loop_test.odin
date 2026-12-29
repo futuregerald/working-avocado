@@ -288,4 +288,59 @@ test_tool_loop_bounded_max_rounds :: proc(t: ^testing.T) {
 	testing.expect(t, col.got_done)
 	testing.expect_value(t, exec_st.calls, DEFAULT_MAX_TOOL_ROUNDS)
 	testing.expect(t, len(sh.captured_bodies) <= DEFAULT_MAX_TOOL_ROUNDS + 1)
+	last_body := sh.captured_bodies[len(sh.captured_bodies) - 1]
+	testing.expect(t, strings.contains(last_body, `"tools":[`))
+	testing.expect(t, strings.contains(last_body, `"tool_choice":{"type":"none"}`))
+}
+
+@(test)
+test_tool_loop_caps_per_round_tool_calls :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, 1024, context.temp_allocator)
+	strings.write_string(&sb, `{"id":"many","content":[`)
+	for i in 0 ..< 12 {
+		if i > 0 { strings.write_byte(&sb, ',') }
+		fmt.sbprintf(&sb, `{{"type":"tool_use","id":"tu_%d","name":"get_taste_profile","input":{{}}}}`, i)
+	}
+	strings.write_string(&sb, `]}`)
+
+	resps := [2]string{
+		strings.to_string(sb),
+		`{"id":"m2","content":[{"type":"text","text":"Done after capped tools."}]}`,
+	}
+	sh := Scripted_Handler_State{responses = resps[:]}
+	defer destroy_scripted_state(&sh)
+	jnet.mock_on_handler(&mt, .Post, "https://api.anthropic.com/v1/messages", scripted_http_handler, &sh)
+
+	exec_st := Mock_Exec_State{}
+	col: Loop_Collector
+	defer destroy_loop_collector(&col)
+	msgs := [1]Chat_Message{{role = .User, content = "Run tools"}}
+	fake_key := strings.concatenate({"sk-", "ant-", "cap-test-0123456789"}, context.temp_allocator)
+	cancel := false
+
+	direct_run_prompt_with_tools(
+		Inference_Config{provider = .Direct_Anthropic, api_key = fake_key, model = "claude-sonnet-4-20250514"},
+		Prompt_Request{system_prompt = "Desk", messages = msgs[:], tools = discovery_tool_defs(context.temp_allocator)},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		loop_sink,
+		&col,
+		Tool_Executor{user = &exec_st, execute = mock_tool_exec},
+		DEFAULT_MAX_TOOL_ROUNDS,
+		loop_pub_dns,
+		nil,
+	)
+
+	testing.expect(t, col.got_done && !col.got_err)
+	testing.expect_value(t, exec_st.calls, MAX_TOOL_CALLS_PER_ROUND)
+	testing.expect_value(t, len(sh.captured_bodies), 2)
+	testing.expect(t, strings.contains(sh.captured_bodies[1], `"tool_use_id":"tu_11"`))
+	testing.expect(t, strings.contains(sh.captured_bodies[1], `"is_error":true`))
 }
