@@ -293,6 +293,14 @@ on_settings_reduced_sw :: proc(val: bool, user: rawptr) {
 }
 
 @(private="file")
+on_settings_cap_60hz_sw :: proc(val: bool, user: rawptr) {
+	st := cast(^App_State)user
+	st.settings.cap_60hz = val
+	app_state_apply_theme_and_motion(st)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
 on_settings_vault_seg :: proc(idx: int, user: rawptr) {
 	st := cast(^App_State)user
 	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
@@ -919,6 +927,18 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 					on        = st.settings.reduced_motion,
 					compact   = true,
 					on_change = ui.Bool_Binding{on_change = on_settings_reduced_sw, user = st},
+				}),
+			}),
+			cav.settings_row(cav.Settings_Row_Props{
+				title            = "Cap animation rate at 60 Hz",
+				subtitle         = "Save battery on 120 Hz ProMotion displays. Off uses your monitor's native refresh rate.",
+				show_top_divider = true,
+				wrap_on_narrow   = true,
+				trailing         = cav.toggle_switch(cav.Switch_Props{
+					key       = "settings-cap-60hz-sw",
+					on        = st.settings.cap_60hz,
+					compact   = true,
+					on_change = ui.Bool_Binding{on_change = on_settings_cap_60hz_sw, user = st},
 				}),
 			}),
 		),

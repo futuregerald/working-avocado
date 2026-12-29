@@ -577,6 +577,7 @@ main :: proc() {
 		size           = {win_w, win_h},
 		tokens         = cav.tokens_dark() if init_dark else cav.tokens_light(),
 		window         = platform.Window_Config{resizable = .Enabled, live_reflow = true, min_size = {960, 640}},
+		max_fps        = 60 if g_state.settings.cap_60hz else 0,
 		init           = app_init,
 		destroy        = app_destroy,
 		on_window_open = app_on_window_open,

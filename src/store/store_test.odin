@@ -304,9 +304,15 @@ test_privacy_defaults_and_full_crud_roundtrip :: proc(t: ^testing.T) {
 		testing.expect(t, db.error_ok(toggle_prep_done(s, devon_id, preps[len(preps) - 1].id, true)))
 		free_prep(preps)
 
+		def_st, dserr := load_settings(s)
+		testing.expect(t, db.error_ok(dserr))
+		testing.expect(t, !def_st.cap_60hz)
+		model.destroy_settings(&def_st)
+
 		st := model.App_Settings{
 			dark_theme         = true,
 			reduced_motion     = true,
+			cap_60hz           = true,
 			active_profile_id  = devon_id,
 			open_resume_folder = false,
 			quote_collapsed    = true,
@@ -371,6 +377,7 @@ test_privacy_defaults_and_full_crud_roundtrip :: proc(t: ^testing.T) {
 		defer model.destroy_settings(&st2)
 		testing.expect(t, st2.dark_theme)
 		testing.expect(t, st2.reduced_motion)
+		testing.expect(t, st2.cap_60hz)
 		testing.expect_value(t, st2.active_profile_id, devon_id)
 		testing.expect(t, !st2.open_resume_folder)
 		testing.expect(t, st2.quote_collapsed)

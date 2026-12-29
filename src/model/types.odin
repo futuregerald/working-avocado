@@ -271,6 +271,7 @@ Feedback_Signal :: struct {
 App_Settings :: struct {
 	dark_theme:           bool,
 	reduced_motion:       bool,
+	cap_60hz:             bool,
 	active_profile_id:    i64,
 	open_resume_folder:   bool,
 	quote_collapsed:      bool,
@@ -440,6 +441,7 @@ default_settings :: proc(allocator := context.allocator) -> App_Settings {
 	return App_Settings{
 		dark_theme           = false,
 		reduced_motion       = false,
+		cap_60hz             = false,
 		active_profile_id    = 0,
 		open_resume_folder   = true,
 		quote_collapsed      = false,

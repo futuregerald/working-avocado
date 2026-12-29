@@ -537,6 +537,7 @@ app_state_apply_theme_and_motion :: proc(st: ^App_State) {
 	}
 	jatelo.set_theme(cav.tokens_dark() if st.settings.dark_theme else cav.tokens_light())
 	jatelo.set_reduced_motion(st.settings.reduced_motion)
+	jatelo.set_max_fps(60 if st.settings.cap_60hz else 0)
 }
 
 app_state_persist_settings :: proc(st: ^App_State) {

@@ -556,6 +556,8 @@ load_settings :: proc(s: ^Store, allocator := context.allocator) -> (model.App_S
 			out.dark_theme = r.value == "dark"
 		case "reduced_motion":
 			out.reduced_motion = r.value == "1" || r.value == "true"
+		case "cap_60hz":
+			out.cap_60hz = r.value == "1" || r.value == "true"
 		case "active_profile_id":
 			if v, ok := strconv.parse_i64(r.value); ok {
 				out.active_profile_id = v
@@ -651,9 +653,10 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 	ctx := Save_Settings_Ctx{settings = settings}
 	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Save_Settings_Ctx)u
-		pairs := [19][2]string{
+		pairs := [20][2]string{
 			{"theme", "dark" if p.settings.dark_theme else "light"},
 			{"reduced_motion", "1" if p.settings.reduced_motion else "0"},
+			{"cap_60hz", "1" if p.settings.cap_60hz else "0"},
 			{"active_profile_id", fmt.tprintf("%d", p.settings.active_profile_id)},
 			{"open_resume_folder", "1" if p.settings.open_resume_folder else "0"},
 			{"quote_collapsed", "1" if p.settings.quote_collapsed else "0"},
