@@ -43,8 +43,10 @@ if [[ "$RUN_BENCH" -eq 1 ]]; then
   odin test src/sec -collection:jatelo="$JATELO_DIR" -o:speed -define:ODIN_TEST_NAMES=test_bench_aead_1000_records
   echo "==> Running ACP 1,000-message JSON-RPC benchmark (-o:speed)"
   odin test src/ai -collection:jatelo="$JATELO_DIR" -o:speed -define:ODIN_TEST_NAMES=test_bench_acp_1000_messages
-  echo "==> Running Hunt 200-posting extract+score & 500-role taste rescore benchmarks (-o:speed)"
-  odin test src/hunt -collection:jatelo="$JATELO_DIR" -o:speed -define:ODIN_TEST_NAMES=test_bench_hunt_200_postings_extract_and_score,test_bench_taste_rescore_500_roles
+  echo "==> Running Hunt 200-posting extract+score, 500-role taste rescore & 500-role trends benchmarks (-o:speed)"
+  odin test src/hunt -collection:jatelo="$JATELO_DIR" -o:speed -define:ODIN_TEST_NAMES=test_bench_hunt_200_postings_extract_and_score,test_bench_taste_rescore_500_roles,test_bench_market_trends_500_roles
+  echo "==> Running Sync 500-role CSV & WABAK encrypted backup benchmarks (-o:speed)"
+  odin test src/sync -collection:jatelo="$JATELO_DIR" -extra-linker-flags:"$EXTRA_LINK" -o:speed -define:ODIN_TEST_NAMES=test_bench_csv_500_roles_roundtrip,test_bench_wabak_500_roles_roundtrip
   echo "==> Running SQLite 500-role benchmark (-o:speed)"
   odin test src/store -collection:jatelo="$JATELO_DIR" -define:JATELO_DB=true -extra-linker-flags:"$EXTRA_LINK" -o:speed -define:ODIN_TEST_NAMES=test_bench_sqlite_500_roles_query_and_fts
   echo "==> Running headless workbench frame benchmark (-o:speed)"
@@ -56,9 +58,9 @@ if [[ "$RUN_BENCH" -eq 1 ]]; then
   exit 0
 fi
 
-echo "==> Checking OS purity in src/model, src/store, src/hunt, src/ui"
+echo "==> Checking OS purity in src/model, src/store, src/hunt, src/sync, src/ui"
 PURE_DIRS=()
-for d in src/model src/store src/hunt src/ui; do
+for d in src/model src/store src/hunt src/sync src/ui; do
   if [[ -d "$d" ]]; then
     PURE_DIRS+=("$d")
   fi
@@ -155,6 +157,10 @@ if [[ -d src/hunt ]]; then
   echo "==> Testing src/hunt"
   odin test src/hunt -collection:jatelo="$JATELO_DIR"
 fi
+if [[ -d src/sync ]]; then
+  echo "==> Testing src/sync"
+  odin test src/sync -collection:jatelo="$JATELO_DIR" -extra-linker-flags:"$EXTRA_LINK"
+fi
 if [[ -d src/store ]]; then
   echo "==> Testing src/store"
   odin test src/store -collection:jatelo="$JATELO_DIR" -define:JATELO_DB=true -extra-linker-flags:"$EXTRA_LINK"
@@ -170,7 +176,7 @@ fi
 
 if [[ "$CROSS_OS" -eq 1 ]]; then
   TARGETS=(darwin_arm64 darwin_amd64 linux_amd64 windows_amd64)
-  for pkg in src/model src/sys src/sec src/ai src/hunt; do
+  for pkg in src/model src/sys src/sec src/ai src/hunt src/sync; do
     if [[ -d "$pkg" ]]; then
       echo "==> Checking $pkg (host + 4 targets)"
       odin check "$pkg" -no-entry-point -collection:jatelo="$JATELO_DIR"

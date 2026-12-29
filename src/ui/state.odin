@@ -18,6 +18,7 @@ import "../hunt"
 import "../model"
 import "../sec"
 import store "../store"
+import wa_sync "../sync"
 import "../sys"
 
 AI_Run_Purpose :: enum u8 {
@@ -32,6 +33,7 @@ Workspace_View :: enum u8 {
 	Kanban,
 	Resumes,
 	Offers,
+	Trends,
 }
 
 Detail_Tab :: enum u8 {
@@ -118,14 +120,20 @@ App_State :: struct {
 	letter_target_role_id:    i64,
 	letter_target_profile_id: i64,
 
-	settings_api_key_draft: string,
-	settings_has_saved_key: bool,
-	settings_conn_status:   string,
-	settings_conn_ok:       Maybe(bool),
-	settings_conn_testing:  bool,
+	settings_api_key_draft:           string,
+	settings_has_saved_key:           bool,
+	settings_conn_status:             string,
+	settings_conn_ok:                 Maybe(bool),
+	settings_conn_testing:            bool,
+	settings_backup_passphrase_draft: string,
+	settings_backup_dir_draft:        string,
+	pending_restore_backup_path:      string,
 
-	open_prep_idx:        int,
-	new_note_draft:       string,
+	open_prep_idx:           int,
+	custom_prep_form_open:   bool,
+	custom_prep_prompt_draft: string,
+	custom_prep_hint_draft:  string,
+	new_note_draft:          string,
 	new_note_ai_learn:    bool,
 	editing_note_id:      i64,
 	editing_note_draft:   string,
@@ -215,6 +223,9 @@ clear_role_composer_drafts :: proc(st: ^App_State) {
 	set_owned_str(&st.vault_body_draft, "", a)
 	st.expanded_vault_id = 0
 	st.open_prep_idx = 0
+	st.custom_prep_form_open = false
+	set_owned_str(&st.custom_prep_prompt_draft, "", a)
+	set_owned_str(&st.custom_prep_hint_draft, "", a)
 	st.dock_stage_pop_open = false
 }
 
@@ -307,6 +318,7 @@ app_state_init :: proc(
 	if dark_ov, has_ov := init_dark_override.?; has_ov {
 		st.settings.dark_theme = dark_ov
 	}
+	set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, allocator)
 
 	app_state_refresh_saved_key_status(st)
 	app_state_reload_profiles(st)
@@ -347,6 +359,9 @@ app_state_destroy :: proc(st: ^App_State) {
 	set_owned_str(&st.ask_error_text, "", a)
 	set_owned_str(&st.letter_prev_draft, "", a)
 	sec.wipe_string(&st.settings_api_key_draft, a)
+	sec.wipe_string(&st.settings_backup_passphrase_draft, a)
+	set_owned_str(&st.settings_backup_dir_draft, "", a)
+	set_owned_str(&st.pending_restore_backup_path, "", a)
 	set_owned_str(&st.settings_conn_status, "", a)
 
 	clear_profiles(st)
@@ -365,6 +380,8 @@ app_state_destroy :: proc(st: ^App_State) {
 	model.destroy_settings(&st.settings, a)
 
 	set_owned_str(&st.search_query, "", a)
+	set_owned_str(&st.custom_prep_prompt_draft, "", a)
+	set_owned_str(&st.custom_prep_hint_draft, "", a)
 	set_owned_str(&st.new_note_draft, "", a)
 	set_owned_str(&st.editing_note_draft, "", a)
 	set_owned_str(&st.resume_paste_draft, "", a)
@@ -882,7 +899,37 @@ process_pending_file_pick :: proc(st: ^App_State) {
 			app_state_reload_summaries(st)
 			show_toast(st, "Added file to Offer Vault (AI learning OFF)", base, .Success)
 		}
+	case .Import_CSV:
+		_ = app_state_import_csv_from_path(st, res.path)
+	case .Import_JSON:
+		_ = app_state_import_json_from_path(st, res.path)
+	case .Export_CSV:
+		_ = app_state_export_csv_to_path(st, res.path)
+	case .Export_JSON:
+		_ = app_state_export_json_to_path(st, res.path)
+	case .Backup_Folder:
+		resolved, ok := sys.validate_backup_folder(res.path, context.temp_allocator)
+		if !ok {
+			show_toast(st, "Invalid backup folder", "Choose an existing local folder without symlinks.", .Warning)
+			return
+		}
+		set_owned_str(&st.settings.backup_dir, resolved, st.allocator)
+		set_owned_str(&st.settings_backup_dir_draft, resolved, st.allocator)
+		app_state_persist_settings(st)
+		show_toast(st, "Backup folder updated", os.base(resolved), .Success)
+	case .Restore_Backup:
+		_ = app_state_restore_backup_from_path(st, res.path)
 	}
+}
+
+close_settings_modal :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	st.settings_modal_open = false
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+	set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
 }
 
 handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
@@ -897,11 +944,10 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		st.palette_query = {}
 		if st.palette_open {
 			st.shortcuts_modal_open = false
-			st.settings_modal_open = false
+			close_settings_modal(st)
 			st.ask_drawer_open = false
 			st.filter_popover_open = false
 			st.dock_stage_pop_open = false
-			sec.wipe_string(&st.settings_api_key_draft, st.allocator)
 		}
 		if fc.sctx.widgets != nil {
 			scene.widget_request_frame_at(&fc.sctx, 1)
@@ -918,8 +964,7 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		} else if st.shortcuts_modal_open {
 			st.shortcuts_modal_open = false
 		} else if st.settings_modal_open {
-			st.settings_modal_open = false
-			sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+			close_settings_modal(st)
 		} else if st.ask_drawer_open {
 			st.ask_drawer_open = false
 		} else if st.filter_popover_open {
@@ -1331,7 +1376,8 @@ app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
 	}
 	defer ai.destroy_inference_config(&cfg, context.temp_allocator)
 
-	built := app_state_build_role_context(st, .Ask_Avocado, context.temp_allocator)
+	prompt_mode := ai.Prompt_Mode.Interview_Prep if st.detail_tab == .Prep else ai.Prompt_Mode.Ask_Avocado
+	built := app_state_build_role_context(st, prompt_mode, context.temp_allocator)
 
 	append(&st.ask_messages, ai.Chat_Message{
 		role    = .User,
@@ -1568,7 +1614,7 @@ app_state_attach_window :: proc(st: ^App_State, win: platform.Window_Handle) -> 
 	return ok
 }
 
-@(private="file")
+@(private="package")
 effective_resume_scoring_text :: proc(st: ^App_State) -> string {
 	if st == nil || !st.has_primary_resume {
 		return ""
@@ -1721,6 +1767,331 @@ app_state_refresh_selected_jd :: proc(st: ^App_State) {
 	}
 }
 
+app_state_start_prep_research :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	prof, pok := active_profile(st)
+	role, rok := selected_role(st)
+	if !pok || !rok {
+		return
+	}
+	opts := hunt.Fetch_Options{
+		transport         = st.ai_transport,
+		dns_resolver      = st.ai_session.dns_resolver,
+		dns_resolver_user = st.ai_session.dns_resolver_user,
+	}
+	if hunt.runner_start_prep_research(
+		&st.hunt_runner,
+		prof.id,
+		role^,
+		effective_resume_scoring_text(st),
+		st.notes[:],
+		opts,
+	) {
+		show_toast(st, "Researching interview prep...", role.company, .Info)
+	}
+}
+
+app_state_start_stale_audit :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	prof, pok := active_profile(st)
+	if !pok || len(st.roles) == 0 {
+		show_toast(st, "No active roles to check", "", .Info)
+		return
+	}
+	opts := hunt.Fetch_Options{
+		transport         = st.ai_transport,
+		dns_resolver      = st.ai_session.dns_resolver,
+		dns_resolver_user = st.ai_session.dns_resolver_user,
+	}
+	if hunt.runner_start_stale_audit(&st.hunt_runner, prof.id, st.roles[:], opts) {
+		show_toast(st, fmt.tprintf("Checking %d postings for closed links...", len(st.roles)), "", .Info)
+	}
+}
+
+app_state_archive_stale_roles :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return
+	}
+	archived, err := store.archive_stale_roles(st.db_store, prof.id)
+	if !db.error_ok(err) {
+		show_toast(st, "Could not archive stale postings", "", .Warning)
+		return
+	}
+	app_state_reload_roles(st)
+	if archived > 0 {
+		show_toast(st, fmt.tprintf("Archived %d closed %s", archived, "posting" if archived == 1 else "postings"), "All private notes and offers preserved", .Success)
+	} else {
+		show_toast(st, "No flagged closed postings to archive", "", .Info)
+	}
+}
+
+@(private="file")
+utc_timestamp_tags :: proc(allocator := context.temp_allocator) -> (iso: string, slug: string) {
+	now := time.now()
+	y, mon, d := time.date(now)
+	h, m, s := time.clock_from_time(now)
+	iso = fmt.aprintf("%04d-%02d-%02d %02d:%02d UTC", y, int(mon), d, h, m, allocator = allocator)
+	slug = fmt.aprintf("%04d%02d%02d-%02d%02d%02d", y, int(mon), d, h, m, s, allocator = allocator)
+	return iso, slug
+}
+
+app_state_export_csv_to_path :: proc(st: ^App_State, target_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	dir := os.dir(target_path)
+	base := os.base(target_path)
+	if len(dir) == 0 || len(base) == 0 {
+		show_toast(st, "Invalid CSV export path", "", .Warning)
+		return false
+	}
+	notes_by_role := make(map[i64][]model.Role_Note, len(st.roles) + 1, context.temp_allocator)
+	for r in st.roles {
+		if rnotes, nerr := store.list_notes(st.db_store, prof.id, r.id, context.temp_allocator); db.error_ok(nerr) && len(rnotes) > 0 {
+			notes_by_role[r.id] = rnotes
+		}
+	}
+	csv_str := wa_sync.export_roles_csv(st.roles[:], notes_by_role, context.allocator)
+	defer {
+		mut_s := csv_str
+		sec.wipe_string(&mut_s, context.allocator)
+	}
+	final_path, wok := sys.write_private_file_atomic(dir, base, transmute([]u8)csv_str, context.temp_allocator)
+	if !wok {
+		show_toast(st, "Could not save CSV export", "Check destination folder permissions.", .Warning)
+		return false
+	}
+	show_toast(st, fmt.tprintf("Exported %d roles to CSV", len(st.roles)), os.base(final_path), .Success)
+	return true
+}
+
+app_state_import_csv_from_path :: proc(st: ^App_State, source_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	raw, rok := sys.read_regular_file_bounded(source_path, wa_sync.MAX_CSV_IMPORT_BYTES, context.allocator)
+	if !rok {
+		show_toast(st, "Could not read CSV file", "Check that it is a regular file under 16 MiB.", .Warning)
+		return false
+	}
+	defer delete(raw, context.allocator)
+
+	entries, parse_skipped, err_msg, pok_csv := wa_sync.parse_csv_roles(string(raw), context.allocator)
+	defer {
+		for i in 0 ..< len(entries) { model.destroy_csv_role_import(&entries[i], context.allocator) }
+		delete(entries, context.allocator)
+		if len(err_msg) > 0 { delete(err_msg, context.allocator) }
+	}
+	if !pok_csv {
+		show_toast(st, "CSV import failed", err_msg, .Warning)
+		return false
+	}
+	imported, dup_skipped, berr := store.import_csv_roles_batch(st.db_store, prof.id, entries)
+	if !db.error_ok(berr) {
+		show_toast(st, "Could not save imported CSV roles", "", .Warning)
+		return false
+	}
+	app_state_reload_roles(st)
+	total_skipped := parse_skipped + dup_skipped
+	show_toast(st, fmt.tprintf("Imported %d roles from CSV", imported), fmt.tprintf("%d skipped/duplicate · AI learning OFF", total_skipped), .Success)
+	return true
+}
+
+app_state_export_json_to_path :: proc(st: ^App_State, target_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	dir := os.dir(target_path)
+	base := os.base(target_path)
+	if len(dir) == 0 || len(base) == 0 {
+		show_toast(st, "Invalid JSON export path", "", .Warning)
+		return false
+	}
+	snap, serr := store.export_profile_snapshot(st.db_store, prof.id, context.allocator)
+	if !db.error_ok(serr) {
+		show_toast(st, "Could not export workspace snapshot", "", .Warning)
+		return false
+	}
+	defer model.destroy_workspace_snapshot(&snap, context.allocator)
+
+	json_str, jok := wa_sync.encode_workspace_json(snap, context.allocator)
+	if !jok {
+		show_toast(st, "Could not encode workspace JSON", "", .Warning)
+		return false
+	}
+	defer {
+		mut_s := json_str
+		sec.wipe_string(&mut_s, context.allocator)
+	}
+	final_path, wok := sys.write_private_file_atomic(dir, base, transmute([]u8)json_str, context.temp_allocator)
+	if !wok {
+		show_toast(st, "Could not save JSON export", "Check destination folder permissions.", .Warning)
+		return false
+	}
+	show_toast(st, fmt.tprintf("Exported workspace (%d roles)", len(snap.roles)), os.base(final_path), .Success)
+	return true
+}
+
+app_state_import_json_from_path :: proc(st: ^App_State, source_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	raw, rok := sys.read_regular_file_bounded(source_path, wa_sync.MAX_JSON_IMPORT_BYTES, context.allocator)
+	if !rok {
+		show_toast(st, "Could not read JSON file", "Check that it is a regular file under 32 MiB.", .Warning)
+		return false
+	}
+	defer delete(raw, context.allocator)
+
+	snap, derr, dok := wa_sync.decode_workspace_json(string(raw), context.allocator)
+	defer {
+		model.destroy_workspace_snapshot(&snap, context.allocator)
+		if len(derr) > 0 { delete(derr, context.allocator) }
+	}
+	if !dok {
+		show_toast(st, "JSON import rejected", derr, .Warning)
+		return false
+	}
+	imported, skipped, ierr := store.import_profile_snapshot(st.db_store, prof.id, snap, preserve_ai_learn = false)
+	if !db.error_ok(ierr) {
+		show_toast(st, "Could not save imported workspace JSON", "", .Warning)
+		return false
+	}
+	app_state_reload_roles(st)
+	show_toast(st, fmt.tprintf("Imported %d roles from JSON", imported), fmt.tprintf("%d skipped/duplicate · AI learning OFF", skipped), .Success)
+	return true
+}
+
+app_state_backup_now :: proc(st: ^App_State) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	dir_raw := strings.trim_space(st.settings.backup_dir)
+	if len(dir_raw) == 0 {
+		dir_raw = strings.trim_space(st.settings_backup_dir_draft)
+	}
+	if len(dir_raw) == 0 {
+		show_toast(st, "Choose a backup folder first", "Set your local backup folder in Private & Local.", .Warning)
+		return false
+	}
+	cipher := st.db_store.cipher
+	pass := st.settings_backup_passphrase_draft
+	if (cipher == nil || !cipher.initialized) && len(pass) == 0 {
+		show_toast(st, "Encryption key required for backup", "Unlock System Keychain or enter a backup passphrase.", .Warning)
+		return false
+	}
+
+	snap, serr := store.export_profile_snapshot(st.db_store, prof.id, context.allocator)
+	if !db.error_ok(serr) {
+		show_toast(st, "Could not prepare workspace snapshot", "", .Warning)
+		return false
+	}
+	defer model.destroy_workspace_snapshot(&snap, context.allocator)
+
+	iso_ts, slug_ts := utc_timestamp_tags(context.temp_allocator)
+	written_path, err_msg, ok := wa_sync.write_encrypted_backup_to_folder(
+		dir_raw,
+		prof.slug,
+		slug_ts,
+		snap,
+		cipher,
+		pass,
+		context.allocator,
+	)
+	sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+	defer {
+		if len(written_path) > 0 { delete(written_path, context.allocator) }
+		if len(err_msg) > 0 { delete(err_msg, context.allocator) }
+	}
+	if !ok {
+		show_toast(st, "Encrypted backup failed", err_msg, .Warning)
+		return false
+	}
+	set_owned_str(&st.settings.backup_dir, dir_raw, st.allocator)
+	set_owned_str(&st.settings_backup_dir_draft, dir_raw, st.allocator)
+	set_owned_str(&st.settings.last_backup_at, iso_ts, st.allocator)
+	app_state_persist_settings(st)
+	show_toast(st, "Encrypted backup saved", os.base(written_path), .Success)
+	return true
+}
+
+app_state_restore_backup_from_path :: proc(st: ^App_State, source_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	raw, rok := sys.read_regular_file_bounded(source_path, wa_sync.WABAK_MAX_BYTES, context.allocator)
+	if !rok {
+		show_toast(st, "Could not read backup file", "Verify it is a regular .wabak file under 32 MiB.", .Warning)
+		return false
+	}
+	defer delete(raw, context.allocator)
+
+	mode, mok := wa_sync.backup_bundle_key_mode(raw)
+	if !mok {
+		show_toast(st, "Not a valid .wabak backup file", "", .Warning)
+		return false
+	}
+	if mode == .Passphrase_Argon2id && len(st.settings_backup_passphrase_draft) == 0 {
+		set_owned_str(&st.pending_restore_backup_path, source_path, st.allocator)
+		st.settings_modal_open = true
+		show_toast(st, "Passphrase required to restore backup", "Enter the backup passphrase and click Complete passphrase restore.", .Info)
+		return false
+	}
+
+	snap, oerr, omsg := wa_sync.open_backup_bundle(raw, st.db_store.cipher, st.settings_backup_passphrase_draft, context.allocator)
+	sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+	defer {
+		model.destroy_workspace_snapshot(&snap, context.allocator)
+		if len(omsg) > 0 { delete(omsg, context.allocator) }
+	}
+	if oerr != .None {
+		show_toast(st, "Could not decrypt backup", omsg, .Warning)
+		return false
+	}
+	set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
+
+	imported, skipped, ierr := store.import_profile_snapshot(st.db_store, prof.id, snap, preserve_ai_learn = true)
+	if !db.error_ok(ierr) {
+		show_toast(st, "Could not restore decrypted backup", "", .Warning)
+		return false
+	}
+	app_state_reload_roles(st)
+	show_toast(st, fmt.tprintf("Restored %d roles from encrypted backup", imported), fmt.tprintf("%d already present", skipped), .Success)
+	return true
+}
+
 app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 	if st == nil || st.db_store == nil {
 		return
@@ -1779,6 +2150,49 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				}
 			} else {
 				show_toast(st, "Could not refresh job description", outcome.err_msg, .Warning)
+			}
+			changed = true
+		}
+	}
+
+	if outcome, ok := hunt.runner_poll_prep_research(&st.hunt_runner); ok {
+		defer hunt.destroy_prep_research_outcome(&outcome, st.allocator)
+		if pok && outcome.profile_id == prof.id {
+			inserted, uerr := store.upsert_generated_prep_items(st.db_store, prof.id, outcome.role_id, outcome.items)
+			if db.error_ok(uerr) {
+				if outcome.role_id == st.selected_role_id {
+					app_state_reload_selected_role_details(st)
+				}
+				q_cnt := 0
+				imp_cnt := 0
+				for it in outcome.items {
+					if it.kind == .Question { q_cnt += 1 } else { imp_cnt += 1 }
+				}
+				if inserted > 0 {
+					sub := "Offline JD & gap analysis" if outcome.used_offline_fallback else "Includes public company interview signals"
+					show_toast(st, fmt.tprintf("Generated %d study questions & %d coaching tips", q_cnt, imp_cnt), sub, .Success)
+				} else {
+					show_toast(st, "Interview prep is already up to date", "", .Info)
+				}
+			} else {
+				show_toast(st, "Could not save generated interview prep", "", .Warning)
+			}
+			changed = true
+		}
+	}
+
+	if outcome, ok := hunt.runner_poll_stale_audit(&st.hunt_runner); ok {
+		defer hunt.destroy_stale_audit_outcome(&outcome, st.allocator)
+		if pok && outcome.profile_id == prof.id {
+			if db.error_ok(store.update_roles_stale_status(st.db_store, prof.id, outcome.updates)) {
+				app_state_reload_roles(st)
+				if outcome.stale_count > 0 {
+					show_toast(st, fmt.tprintf("Checked %d links - %d closed/stale", outcome.checked_count, outcome.stale_count), "Review and archive safely in Insights", .Warning)
+				} else {
+					show_toast(st, fmt.tprintf("Checked %d links - all active", outcome.checked_count), "", .Success)
+				}
+			} else {
+				show_toast(st, "Could not save stale-link audit results", "", .Warning)
 			}
 			changed = true
 		}

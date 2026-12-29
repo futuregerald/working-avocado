@@ -99,7 +99,7 @@ test_csv_future_job_search_row4_sheet_layout_and_url_guard :: proc(t: ^testing.T
 ,Company,Role,Role Tier,Application Status,Work Arrangement,Compensation,Discovery Source,Job Posting URL,Date Added,Key Alignment / Fit Notes,Personal Notes
 ,Acme Cloud,VP of Platform,REACH,Not Applied,"100% Remote (US East)","$280k–$320k",Ashby,"[Apply](https://jobs.ashbyhq.com/acme/123?utm_source=x)",3d ago,"Strong distributed systems match","Private note stays off by default"
 ,BadURL Co,Director,Target,Rejected,Hybrid (NYC),"$290k",Lever,"javascript:alert(1)",5d ago,"Good","Closed out"
-,BadUser Co,Director,Target,Applied,Remote,"$300k",Lever,"https://user@evil.example/job",1d ago,"",""
+,BadUser Co,Director,Target,Applied,Remote,"$300k",Lever,"https://user@example.com/job",1d ago,"",""
 ,BadSlash Co,Director,Target,Applied,Remote,"$300k",Lever,"https://evil.example\bad",1d ago,"",""
 `
 	entries, skipped, err_msg, ok := parse_csv_roles(sheet_csv, context.allocator)

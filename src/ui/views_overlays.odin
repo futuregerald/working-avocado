@@ -1,6 +1,7 @@
 package wa_ui
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import cav "jatelo:cavendish"
 import "jatelo:db"
@@ -10,6 +11,7 @@ import "../ai"
 import "../model"
 import "../sec"
 import store "../store"
+import "../sys"
 
 @(private="file")
 on_onboard_name_change :: proc(val: string, user: rawptr) {
@@ -270,8 +272,7 @@ build_offers_view :: proc(st: ^App_State) -> ui.Node {
 @(private="file")
 on_close_settings :: proc(user: rawptr) {
 	st := cast(^App_State)user
-	st.settings_modal_open = false
-	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	close_settings_modal(st)
 }
 
 @(private="file")
@@ -427,6 +428,99 @@ on_add_profile_submit :: proc(user: rawptr) {
 		app_state_select_profile(st, pid)
 		show_toast(st, "Added isolated workspace", name, .Success)
 	}
+}
+
+@(private="file")
+on_settings_import_csv :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_CSV, prof.id, 0, "Import CSV Tracker", "~")
+}
+
+@(private="file")
+on_settings_export_csv :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	def_name := fmt.tprintf("~/working-avocado-%s.csv", prof.slug if len(prof.slug) > 0 else "roles")
+	_ = sys.save_file_for_slot(st.plat, &st.file_pick, .Export_CSV, prof.id, "Export CSV Tracker", def_name)
+}
+
+@(private="file")
+on_settings_import_json :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_JSON, prof.id, 0, "Import Workspace JSON", "~")
+}
+
+@(private="file")
+on_settings_export_json :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	def_name := fmt.tprintf("~/working-avocado-%s.json", prof.slug if len(prof.slug) > 0 else "workspace")
+	_ = sys.save_file_for_slot(st.plat, &st.file_pick, .Export_JSON, prof.id, "Export Workspace JSON", def_name)
+}
+
+@(private="file")
+on_settings_backup_dir_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings_backup_dir_draft, val, st.allocator)
+	trimmed := strings.trim_space(val)
+	if len(trimmed) == 0 {
+		set_owned_str(&st.settings.backup_dir, "", st.allocator)
+		app_state_persist_settings(st)
+		return
+	}
+	if resolved, ok := sys.validate_backup_folder(trimmed, context.temp_allocator); ok {
+		set_owned_str(&st.settings.backup_dir, resolved, st.allocator)
+		app_state_persist_settings(st)
+	}
+}
+
+@(private="file")
+on_settings_choose_backup_folder :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	def_dir := st.settings.backup_dir if len(st.settings.backup_dir) > 0 else "~"
+	_ = sys.pick_folder_for_slot(st.plat, &st.file_pick, .Backup_Folder, prof.id, "Choose Backup Folder", def_dir)
+}
+
+@(private="file")
+on_settings_backup_pass_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+	if len(val) > 0 {
+		st.settings_backup_passphrase_draft = strings.clone(val, st.allocator)
+	}
+}
+
+@(private="file")
+on_settings_backup_now :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	_ = app_state_backup_now(st)
+}
+
+@(private="file")
+on_settings_restore_backup :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	def_dir := st.settings.backup_dir if len(st.settings.backup_dir) > 0 else "~"
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Restore_Backup, prof.id, 0, "Restore Encrypted Backup", def_dir)
+}
+
+@(private="file")
+on_settings_complete_pending_restore :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	if len(st.pending_restore_backup_path) == 0 {
+		return
+	}
+	target := strings.clone(st.pending_restore_backup_path, context.temp_allocator)
+	_ = app_state_restore_backup_from_path(st, target)
 }
 
 build_settings_modal :: proc(st: ^App_State) -> ui.Node {
@@ -746,6 +840,125 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				st = ui.Style{padding_top = f32(8)},
 			),
 		),
+		cav.settings_group(
+			cav.Settings_Group_Props{
+				eyebrow  = "Portability & Sync",
+				title    = "Data Portability & Encrypted Backups",
+				subtitle = "Export/import standard CSV or JSON files, or write AEAD-encrypted .wabak bundles to any synced folder.",
+			},
+			ui.col(
+				ui.text("Import & Export", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.row(
+					cav.button(cav.Button_Props{
+						key      = "settings-import-csv-btn",
+						label    = "Import CSV",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_import_csv, st),
+					}),
+					cav.button(cav.Button_Props{
+						key      = "settings-export-csv-btn",
+						label    = "Export CSV",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_export_csv, st),
+					}),
+					cav.button(cav.Button_Props{
+						key      = "settings-import-json-btn",
+						label    = "Import JSON",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_import_json, st),
+					}),
+					cav.button(cav.Button_Props{
+						key      = "settings-export-json-btn",
+						label    = "Export JSON",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_export_json, st),
+					}),
+					st = ui.Style{gap = f32(6), align_items = .Center},
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Stretch},
+			),
+			ui.col(
+				ui.text("Backup folder (e.g. Dropbox or synced drive)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.row(
+					ui.input(
+						st.settings_backup_dir_draft,
+						on_change   = ui.String_Binding{on_change = on_settings_backup_dir_change, user = st},
+						placeholder = "/path/to/synced-folder/backups",
+						width       = 368,
+						height      = 32,
+						key         = "settings-backup-dir-input",
+					),
+					cav.button(cav.Button_Props{
+						key      = "settings-backup-folder-btn",
+						label    = "Choose folder",
+						icon     = .Folder,
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_choose_backup_folder, st),
+					}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(10), align_items = .Stretch},
+			),
+			ui.col(
+				ui.text("Optional backup passphrase (leave blank to use System Keychain)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.input(
+					st.settings_backup_passphrase_draft,
+					on_change   = ui.String_Binding{on_change = on_settings_backup_pass_change, user = st},
+					placeholder = "Optional Argon2id passphrase for cross-device restore",
+					password    = true,
+					width       = field_w,
+					height      = 32,
+					key         = "settings-backup-pass-input",
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+			),
+			ui.col(
+				ui.row(
+					cav.button(cav.Button_Props{
+						key      = "settings-backup-now-btn",
+						label    = "Backup now",
+						icon     = .Check,
+						variant  = .Primary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_backup_now, st),
+					}),
+					cav.button(cav.Button_Props{
+						key      = "settings-restore-backup-btn",
+						label    = "Restore backup",
+						icon     = .Folder,
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_restore_backup, st),
+					}),
+					ui.flex_spacer(),
+					cav.pill(cav.Pill_Props{
+						label   = fmt.tprintf("Backed up %s", st.settings.last_backup_at) if len(st.settings.last_backup_at) > 0 else "Never backed up",
+						tone    = .Green if len(st.settings.last_backup_at) > 0 else .Neutral,
+						compact = true,
+					}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+				ui.row(
+					ui.text(fmt.tprintf("Pending restore: %s", os.base(st.pending_restore_backup_path)), st = ui.Style{font_size = 11.5, color = p.fg2}),
+					ui.flex_spacer(),
+					cav.button(cav.Button_Props{
+						key      = "settings-complete-restore-btn",
+						label    = "Complete passphrase restore",
+						icon     = .Check,
+						variant  = .Primary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_complete_pending_restore, st),
+					}),
+					st = ui.Style{gap = f32(8), align_items = .Center, padding_top = f32(4)},
+				) if len(st.pending_restore_backup_path) > 0 else ui.box(),
+				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+			),
+		),
 		st = ui.Style{gap = f32(12), padding_right = f32(14), align_items = .Stretch},
 	)
 
@@ -865,6 +1078,12 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 	append(&actions, ui.Palette_Action{title = "Show Keyboard Shortcuts", category = "Help", shortcut = "?", icon = .Command})
 	append(&actions, ui.Palette_Action{title = "Add a Private Note", category = "Role", shortcut = "N", icon = .Plus})
 	append(&actions, ui.Palette_Action{title = "Jump to Offer & Vault", category = "Role", shortcut = "O", icon = .Star})
+	append(&actions, ui.Palette_Action{title = "View market trends & stale links", category = "Insights", shortcut = "", icon = .Sliders})
+	append(&actions, ui.Palette_Action{title = "Check for closed links", category = "Insights", shortcut = "", icon = .Clock})
+	append(&actions, ui.Palette_Action{title = "Import CSV tracker", category = "Data", shortcut = "", icon = .Folder})
+	append(&actions, ui.Palette_Action{title = "Export CSV tracker", category = "Data", shortcut = "", icon = .Copy})
+	append(&actions, ui.Palette_Action{title = "Backup workspace now", category = "Backup", shortcut = "", icon = .Check})
+	append(&actions, ui.Palette_Action{title = "Restore encrypted backup", category = "Backup", shortcut = "", icon = .Folder})
 
 	fixed_count := len(actions)
 	prof_start := fixed_count
@@ -902,7 +1121,7 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 		switch idx {
 		case 0:
 			st.ask_drawer_open = true
-			st.settings_modal_open = false
+			close_settings_modal(st)
 		case 1:
 			app_state_start_hunt(st)
 		case 2:
@@ -922,6 +1141,7 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 		case 7:
 			st.settings_modal_open = true
 			st.ask_drawer_open = false
+			set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
 			app_state_refresh_saved_key_status(st)
 		case 8:
 			st.shortcuts_modal_open = true
@@ -931,6 +1151,33 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 		case 10:
 			st.view = .Workbench
 			st.detail_tab = .Offer
+		case 11:
+			st.view = .Trends
+		case 12:
+			st.view = .Trends
+			app_state_start_stale_audit(st)
+		case 13:
+			if prof, pok := active_profile(st); pok {
+				_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_CSV, prof.id, 0, "Import CSV Tracker", "~")
+			}
+		case 14:
+			if prof, pok := active_profile(st); pok {
+				def_name := fmt.tprintf("~/working-avocado-%s.csv", prof.slug if len(prof.slug) > 0 else "roles")
+				_ = sys.save_file_for_slot(st.plat, &st.file_pick, .Export_CSV, prof.id, "Export CSV Tracker", def_name)
+			}
+		case 15:
+			if len(strings.trim_space(st.settings.backup_dir)) == 0 {
+				st.settings_modal_open = true
+				set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
+				show_toast(st, "Choose a backup folder first", "Set your local backup folder in Private & Local.", .Info)
+			} else {
+				_ = app_state_backup_now(st)
+			}
+		case 16:
+			if prof, pok := active_profile(st); pok {
+				def_dir := st.settings.backup_dir if len(st.settings.backup_dir) > 0 else "~"
+				_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Restore_Backup, prof.id, 0, "Restore Encrypted Backup", def_dir)
+			}
 		case:
 			if idx >= prof_start && idx < role_start {
 				p_idx := idx - prof_start

@@ -19,7 +19,7 @@ on_toggle_ask_drawer :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	st.ask_drawer_open = !st.ask_drawer_open
 	if st.ask_drawer_open {
-		st.settings_modal_open = false
+		close_settings_modal(st)
 		st.shortcuts_modal_open = false
 		st.palette_open = false
 		st.filter_popover_open = false
@@ -34,6 +34,7 @@ on_open_settings :: proc(user: rawptr) {
 	st.ask_drawer_open = false
 	st.shortcuts_modal_open = false
 	st.palette_open = false
+	set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
 	app_state_refresh_saved_key_status(st)
 }
 
@@ -42,7 +43,7 @@ on_open_shortcuts :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	st.shortcuts_modal_open = true
 	st.ask_drawer_open = false
-	st.settings_modal_open = false
+	close_settings_modal(st)
 	st.palette_open = false
 }
 
@@ -364,6 +365,25 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 		false,
 		.Star,
 		ui.call(on_rail_nav_click, nav_offers),
+	))
+
+	stale_cnt := 0
+	for role in st.roles {
+		if !role.is_archived && role.is_stale {
+			stale_cnt += 1
+		}
+	}
+	nav_trends := new(Nav_Click_Ctx, context.temp_allocator)
+	nav_trends^ = Nav_Click_Ctx{st = st, view = .Trends}
+	append(&parts, rail_row_item(
+		"rail-nav-trends",
+		"Insights",
+		stale_cnt if stale_cnt > 0 else -1,
+		st.view == .Trends,
+		{},
+		false,
+		.Sliders,
+		ui.call(on_rail_nav_click, nav_trends),
 	))
 
 	append(&parts, scene.spacer(6))

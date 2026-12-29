@@ -52,6 +52,12 @@ g_open_full_jd_on_start: bool
 g_open_browser_on_start: bool
 
 @(private="file")
+g_open_prep_on_start: bool
+
+@(private="file")
+g_open_trends_on_start: bool
+
+@(private="file")
 g_dark_override: Maybe(bool)
 
 @(private="file")
@@ -86,6 +92,10 @@ parse_cli_args :: proc() {
 			g_open_full_jd_on_start = true
 		} else if arg == "--open-browser" {
 			g_open_browser_on_start = true
+		} else if arg == "--open-prep" {
+			g_open_prep_on_start = true
+		} else if arg == "--open-trends" {
+			g_open_trends_on_start = true
 		} else if strings.has_prefix(arg, "--db=") {
 			if len(g_db_path) > 0 {
 				delete(g_db_path)
@@ -136,6 +146,11 @@ app_init :: proc() {
 		g_state.view = .Workbench
 		g_state.detail_tab = .Overview
 		g_state.overview_sub = .In_App_Browser
+	} else if g_open_prep_on_start {
+		g_state.view = .Workbench
+		g_state.detail_tab = .Prep
+	} else if g_open_trends_on_start {
+		g_state.view = .Trends
 	}
 }
 

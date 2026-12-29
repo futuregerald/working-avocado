@@ -269,6 +269,75 @@ on_prep_done_change :: proc(val: bool, user: rawptr) {
 }
 
 @(private="file")
+on_research_prep_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_start_prep_research(st)
+}
+
+@(private="file")
+on_practice_with_ask_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.detail_tab = .Prep
+	st.ask_drawer_open = true
+	close_settings_modal(st)
+	st.shortcuts_modal_open = false
+	st.palette_open = false
+	if len(strings.trim_space(st.ask_prompt_draft)) == 0 {
+		role, rok := selected_role(st)
+		if rok {
+			set_owned_str(&st.ask_prompt_draft, fmt.tprintf("Quiz me on the hardest interview question for %s at %s and critique my talking points.", role.title, role.company), st.allocator)
+		}
+	}
+}
+
+@(private="file")
+on_toggle_custom_prep_form :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.custom_prep_form_open = !st.custom_prep_form_open
+}
+
+@(private="file")
+on_custom_prep_prompt_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.custom_prep_prompt_draft, val, st.allocator)
+}
+
+@(private="file")
+on_custom_prep_hint_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.custom_prep_hint_draft, val, st.allocator)
+}
+
+@(private="file")
+on_save_custom_prep_question :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	role, rok := selected_role(st)
+	if !pok || !rok || st.db_store == nil {
+		return
+	}
+	prompt := strings.trim_space(st.custom_prep_prompt_draft)
+	if len(prompt) == 0 {
+		return
+	}
+	hint := strings.trim_space(st.custom_prep_hint_draft)
+	_, err := store.create_prep_item(st.db_store, prof.id, role.id, model.Prep_Item{
+		kind       = .Question,
+		prompt     = prompt,
+		hint       = hint,
+		source     = "Custom",
+		sort_order = len(st.prep_items),
+	})
+	if db.error_ok(err) {
+		set_owned_str(&st.custom_prep_prompt_draft, "", st.allocator)
+		set_owned_str(&st.custom_prep_hint_draft, "", st.allocator)
+		st.custom_prep_form_open = false
+		app_state_reload_selected_role_details(st)
+		show_toast(st, "Custom interview question saved", "", .Success)
+	}
+}
+
+@(private="file")
 on_new_note_change :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	set_owned_str(&st.new_note_draft, val, st.allocator)
@@ -1184,10 +1253,14 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 	r := fc.sctx.renderer
 	fnt_bold := cav.resolve_font_bold(r, th.fonts)
 	ta_w := max(f32(220), inner_w - 56)
+	input_w := max(f32(220), inner_w - 30)
+
+	is_researching := hunt.runner_status(&st.hunt_runner) == .Researching_Prep
 
 	q_nodes := make([dynamic]ui.Node, 0, len(st.prep_items), context.temp_allocator)
 	imp_nodes := make([dynamic]ui.Node, 0, len(st.prep_items), context.temp_allocator)
 	q_num := 0
+	q_practiced := 0
 	imp_total := 0
 	imp_done := 0
 
@@ -1195,6 +1268,9 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 		if item.kind == .Question {
 			q_idx := q_num
 			q_num += 1
+			if item.done {
+				q_practiced += 1
+			}
 			is_open := st.open_prep_idx == q_idx
 			tctx := new(Prep_Toggle_Ctx, context.temp_allocator)
 			tctx^ = Prep_Toggle_Ctx{st = st, idx = q_idx}
@@ -1204,15 +1280,28 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 
 			acc_key := fmt.tprintf("prep-q-btn-%d", item.id)
 			ta_key := fmt.tprintf("prep-q-note-%d", item.id)
+			chk_key := fmt.tprintf("prep-q-chk-%d", item.id)
 			unf_key := fmt.tprintf("prep-q-unfurl-%d", item.id)
 			if is_open {
 				register_text_area_id(st, fc, ta_key)
 			}
 
 			q_lbl := fmt.tprintf("Q%d", q_num)
+			hdr_badges := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+			append(&hdr_badges, cav.pill(cav.Pill_Props{label = q_lbl, tone = .Yellow if is_open else .Neutral, compact = true}))
+			if len(item.source) > 0 {
+				append(&hdr_badges, cav.pill(cav.Pill_Props{label = item.source, tone = .Neutral, compact = true}))
+			}
+			if item.done {
+				append(&hdr_badges, cav.pill(cav.Pill_Props{label = "Practiced", tone = .Green, compact = true}))
+			}
+
 			header_btn := ui.pressable(
-				cav.pill(cav.Pill_Props{label = q_lbl, tone = .Yellow if is_open else .Neutral, compact = true}),
-				ui.box(ui.text(item.prompt, wrap = true, st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}), st = ui.Style{flex = f32(1)}),
+				ui.col(
+					ui.row(..hdr_badges[:], st = ui.Style{gap = f32(6), align_items = .Center}),
+					ui.text(item.prompt, wrap = true, st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
+					st = ui.Style{flex = f32(1), gap = f32(4), align_items = .Stretch},
+				),
 				ui.icon_view(&fc.sctx, .Chevron_Down if is_open else .Chevron_Right, size = 14, color = p.fg_mute),
 				on_click       = ui.call(on_toggle_prep_accordion, tctx),
 				direction      = .Row,
@@ -1223,21 +1312,29 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 				burst_on_click = true,
 			)
 
+			drawer_items := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+			if len(strings.trim_space(item.hint)) > 0 {
+				append(&drawer_items, ui.text(fmt.tprintf("Angle: %s", item.hint), wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}))
+			}
+			append(&drawer_items, ui.checkbox(
+				item.done,
+				"Practiced",
+				on_change = ui.Bool_Binding{on_change = on_prep_done_change, user = pctx},
+				key       = chk_key,
+			))
+			append(&drawer_items, ui.text_area(
+				item.user_notes,
+				on_change   = ui.String_Binding{on_change = on_prep_note_change, user = pctx},
+				placeholder = "Jot down your story or metrics...",
+				width       = ta_w,
+				height      = 88,
+				key         = ta_key,
+			))
+
 			drawer := cav.unfurl(
 				is_open,
-				154,
-				ui.col(
-					ui.text(fmt.tprintf("Angle: %s", item.hint), wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
-					ui.text_area(
-						item.user_notes,
-						on_change   = ui.String_Binding{on_change = on_prep_note_change, user = pctx},
-						placeholder = "Jot down your story or metrics...",
-						width       = ta_w,
-						height      = 88,
-						key         = ta_key,
-					),
-					st = ui.Style{gap = f32(8), padding = f32(10), align_items = .Stretch},
-				),
+				224,
+				ui.col(..drawer_items[:], st = ui.Style{gap = f32(8), padding = f32(10), align_items = .Stretch}),
 				key = unf_key,
 			)
 
@@ -1258,41 +1355,122 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 			pctx := new(Prep_Item_Ctx, context.temp_allocator)
 			pctx^ = Prep_Item_Ctx{st = st, item_id = item.id}
 			chk_key := fmt.tprintf("prep-chk-%d", item.id)
-			append(&imp_nodes, ui.checkbox(
+
+			imp_inner := make([dynamic]ui.Node, 0, 2, context.temp_allocator)
+			append(&imp_inner, ui.checkbox(
 				item.done,
 				item.prompt,
 				on_change = ui.Bool_Binding{on_change = on_prep_done_change, user = pctx},
 				key       = chk_key,
 			))
+			if len(strings.trim_space(item.hint)) > 0 {
+				append(&imp_inner, ui.text(item.hint, wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2, padding_left = f32(24)}))
+			}
+			append(&imp_nodes, ui.col(..imp_inner[:], st = ui.Style{gap = f32(3), align_items = .Stretch}))
 		}
 	}
 
 	if len(q_nodes) == 0 {
-		append(&q_nodes, ui.text("No interview questions recorded for this role yet.", st = ui.Style{font_size = 13.0, color = p.fg_mute}))
+		append(&q_nodes, ui.text("No interview questions recorded for this role yet. Click Research & Generate Prep to pull role-grounded questions.", wrap = true, st = ui.Style{font_size = 13.0, color = p.fg_mute}))
 	}
 	if len(imp_nodes) == 0 {
-		append(&imp_nodes, ui.text("No quick wins recorded yet.", st = ui.Style{font_size = 13.0, color = p.fg_mute}))
+		append(&imp_nodes, ui.text("No skill-gap coaching notes recorded yet.", st = ui.Style{font_size = 13.0, color = p.fg_mute}))
 	}
 
-	q_card := cav.card(
-		cav.Card_Props{key = "prep-q-card", tier = .Hairline, padding = 14, gap = 10},
-		ui.text("Likely Interview Questions", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
-		ui.col(..q_nodes[:], st = ui.Style{gap = f32(8), align_items = .Stretch}),
+	action_bar := ui.row(
+		cav.button(cav.Button_Props{
+			key      = "prep-research-btn",
+			label    = "Researching..." if is_researching else "Research & Generate Prep",
+			icon     = .Sparkles,
+			variant  = .Primary,
+			size     = .Compact,
+			disabled = is_researching,
+			on_click = ui.call(on_research_prep_click, st),
+		}),
+		cav.button(cav.Button_Props{
+			key      = "prep-ask-btn",
+			label    = "Practice with Ask Avocado",
+			icon     = .Book_Open,
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_practice_with_ask_click, st),
+		}),
+		ui.flex_spacer(),
+		cav.button(cav.Button_Props{
+			key      = "prep-custom-toggle-btn",
+			label    = "Cancel" if st.custom_prep_form_open else "Add custom question",
+			icon     = .Close if st.custom_prep_form_open else .Plus,
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_toggle_custom_prep_form, st),
+		}),
+		st = ui.Style{gap = f32(8), align_items = .Center},
 	)
 
-	imp_summary := fmt.tprintf("%d of %d quick wins done", imp_done, imp_total)
+	sections := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
+	append(&sections, action_bar)
+
+	if st.custom_prep_form_open {
+		append(&sections, cav.card(
+			cav.Card_Props{key = "prep-custom-form-card", tier = .Hairline, padding = 14, gap = 8},
+			ui.text("Add Custom Interview Question", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
+			ui.input(
+				st.custom_prep_prompt_draft,
+				on_change   = ui.String_Binding{on_change = on_custom_prep_prompt_change, user = st},
+				placeholder = "e.g. Walk through a technical trade-off you disagreed with...",
+				width       = input_w,
+				height      = 34,
+				key         = "prep-custom-prompt-input",
+			),
+			ui.input(
+				st.custom_prep_hint_draft,
+				on_change   = ui.String_Binding{on_change = on_custom_prep_hint_change, user = st},
+				placeholder = "Optional angle or talking points...",
+				width       = input_w,
+				height      = 34,
+				key         = "prep-custom-hint-input",
+			),
+			ui.row(
+				ui.flex_spacer(),
+				cav.button(cav.Button_Props{
+					key      = "prep-custom-save-btn",
+					label    = "Save question",
+					icon     = .Check,
+					variant  = .Primary,
+					size     = .Compact,
+					on_click = ui.call(on_save_custom_prep_question, st),
+				}),
+			),
+		))
+	}
+
+	q_summary := fmt.tprintf("%d of %d practiced", q_practiced, q_num)
+	q_card := cav.card(
+		cav.Card_Props{key = "prep-q-card", tier = .Hairline, padding = 14, gap = 10},
+		ui.row(
+			ui.text("Likely Interview Questions", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
+			ui.flex_spacer(),
+			cav.pill(cav.Pill_Props{label = q_summary, tone = .Green if (q_num > 0 && q_practiced == q_num) else .Neutral, compact = true}),
+			st = ui.Style{align_items = .Center},
+		),
+		ui.col(..q_nodes[:], st = ui.Style{gap = f32(8), align_items = .Stretch}),
+	)
+	append(&sections, q_card)
+
+	imp_summary := fmt.tprintf("%d of %d completed", imp_done, imp_total)
 	imp_card := cav.card(
 		cav.Card_Props{key = "prep-imp-card", tier = .Hairline, padding = 14, gap = 10},
 		ui.row(
-			ui.text("Quick Wins Before You Apply", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
+			ui.text("How to Strengthen Your Fit", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
 			ui.flex_spacer(),
 			cav.pill(cav.Pill_Props{label = imp_summary, tone = .Green if (imp_total > 0 && imp_done == imp_total) else .Neutral, compact = true}),
 			st = ui.Style{align_items = .Center},
 		),
 		ui.col(..imp_nodes[:], st = ui.Style{gap = f32(8), align_items = .Stretch}),
 	)
+	append(&sections, imp_card)
 
-	return ui.col(q_card, imp_card, st = ui.Style{gap = f32(12), align_items = .Stretch})
+	return ui.col(..sections[:], st = ui.Style{gap = f32(12), align_items = .Stretch})
 }
 
 @(private="file")

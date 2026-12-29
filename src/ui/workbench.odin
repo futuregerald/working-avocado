@@ -53,6 +53,8 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 			stage_pane = build_resumes_view(st)
 		case .Offers:
 			stage_pane = build_offers_view(st)
+		case .Trends:
+			stage_pane = build_trends_view(st)
 		}
 		main_body = ui.row(
 			left_rail,
