@@ -17,6 +17,9 @@ contains_ci :: proc(haystack: string, needle_lower: string) -> bool {
 
 @(private="file")
 role_matches_filter :: proc(r: Role, f: Role_Filter, q_lower: string, ignore_stage_filter: bool) -> bool {
+	if r.is_archived {
+		return false
+	}
 	switch f.fit {
 	case .All:
 	case .Solid_Fit:
@@ -151,8 +154,12 @@ filter_and_sort_roles :: proc(
 }
 
 compute_stage_counts :: proc(roles: []Role) -> Stage_Counts {
-	counts := Stage_Counts{total = len(roles)}
+	counts := Stage_Counts{}
 	for r in roles {
+		if r.is_archived {
+			continue
+		}
+		counts.total += 1
 		switch r.stage {
 		case .Up_Next:
 			counts.up_next += 1

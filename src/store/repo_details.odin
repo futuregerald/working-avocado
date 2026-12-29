@@ -375,7 +375,10 @@ list_cover_letter_role_ids :: proc(
 	return db.query(
 		i64,
 		s.conn,
-		"SELECT role_id FROM cover_letters WHERE profile_id = ? AND length(body) > 0",
+		`SELECT cl.role_id
+		 FROM cover_letters cl
+		 JOIN roles r ON r.id = cl.role_id AND r.profile_id = cl.profile_id
+		 WHERE cl.profile_id = ? AND r.is_archived = 0 AND length(cl.body) > 0`,
 		db.arg(profile_id),
 		allocator = allocator,
 	)
@@ -543,6 +546,7 @@ Prep_Row :: struct {
 	prompt:     string,
 	hint:       string,
 	user_notes: string,
+	source:     string,
 	done:       bool,
 	sort_order: int,
 }
@@ -559,7 +563,7 @@ list_prep_items :: proc(
 	rows, err := db.query(
 		Prep_Row,
 		s.conn,
-		"SELECT id, profile_id, role_id, kind, prompt, hint, user_notes, done, sort_order FROM prep_items WHERE profile_id = ? AND role_id = ? ORDER BY sort_order ASC, id ASC",
+		"SELECT id, profile_id, role_id, kind, prompt, hint, user_notes, source, done, sort_order FROM prep_items WHERE profile_id = ? AND role_id = ? ORDER BY sort_order ASC, id ASC",
 		db.arg(profile_id),
 		db.arg(role_id),
 		allocator = allocator,
@@ -579,6 +583,7 @@ list_prep_items :: proc(
 			prompt     = r.prompt,
 			hint       = r.hint,
 			user_notes = r.user_notes,
+			source     = r.source,
 			done       = r.done,
 			sort_order = r.sort_order,
 		}
@@ -605,14 +610,15 @@ create_prep_item :: proc(
 	}
 	res, err := db.exec(
 		s.conn,
-		`INSERT INTO prep_items(profile_id, role_id, kind, prompt, hint, user_notes, done, sort_order)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO prep_items(profile_id, role_id, kind, prompt, hint, user_notes, source, done, sort_order)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		db.arg(profile_id),
 		db.arg(role_id),
 		db.arg(model.prep_kind_label(item.kind)),
 		db.arg(item.prompt),
 		db.arg(item.hint),
 		db.arg(item.user_notes),
+		db.arg(item.source),
 		db.arg(item.done),
 		db.arg(item.sort_order),
 	)
@@ -620,6 +626,97 @@ create_prep_item :: proc(
 		return 0, err
 	}
 	return res.last_insert_rowid, {}
+}
+
+@(private="file")
+Upsert_Prep_Ctx :: struct {
+	profile_id: i64,
+	role_id:    i64,
+	items:      []model.Prep_Item,
+	inserted:   int,
+}
+
+upsert_generated_prep_items :: proc(
+	s: ^Store,
+	profile_id: i64,
+	role_id: i64,
+	items: []model.Prep_Item,
+) -> (int, db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, db.make_error(.Closed, "store is closed")
+	}
+	if len(items) == 0 {
+		return 0, {}
+	}
+	ctx := Upsert_Prep_Ctx{
+		profile_id = profile_id,
+		role_id    = role_id,
+		items      = items,
+	}
+	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Upsert_Prep_Ctx)u
+		ok, berr := role_belongs_to_profile(c, p.profile_id, p.role_id)
+		if !db.error_ok(berr) {
+			return berr
+		}
+		if !ok {
+			return db.make_error(.Not_Found, "role not found in profile")
+		}
+		max_ord, has_max, merr := db.query_one(
+			int,
+			c,
+			"SELECT COALESCE(MAX(sort_order), -1) FROM prep_items WHERE profile_id = ? AND role_id = ?",
+			db.arg(p.profile_id),
+			db.arg(p.role_id),
+		)
+		if !db.error_ok(merr) {
+			return merr
+		}
+		next_ord := (max_ord + 1) if has_max else 0
+		for item in p.items {
+			trimmed := strings.trim_space(item.prompt)
+			if len(trimmed) == 0 {
+				continue
+			}
+			kind_lbl := model.prep_kind_label(item.kind)
+			_, exists, qerr := db.query_one(
+				i64,
+				c,
+				"SELECT id FROM prep_items WHERE profile_id = ? AND role_id = ? AND kind = ? AND LOWER(TRIM(prompt)) = LOWER(?) LIMIT 1",
+				db.arg(p.profile_id),
+				db.arg(p.role_id),
+				db.arg(kind_lbl),
+				db.arg(trimmed),
+			)
+			if !db.error_ok(qerr) {
+				return qerr
+			}
+			if exists {
+				continue
+			}
+			_, ierr := db.exec(
+				c,
+				`INSERT INTO prep_items(profile_id, role_id, kind, prompt, hint, user_notes, source, done, sort_order)
+				 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				db.arg(p.profile_id),
+				db.arg(p.role_id),
+				db.arg(kind_lbl),
+				db.arg(trimmed),
+				db.arg(item.hint),
+				db.arg(item.user_notes),
+				db.arg(item.source),
+				db.arg(item.done),
+				db.arg(next_ord),
+			)
+			if !db.error_ok(ierr) {
+				return ierr
+			}
+			next_ord += 1
+			p.inserted += 1
+		}
+		return {}
+	})
+	return ctx.inserted, err
 }
 
 update_prep_notes :: proc(s: ^Store, profile_id: i64, item_id: i64, notes: string) -> db.Error {
@@ -838,7 +935,7 @@ list_offer_summaries :: proc(
 		   WHERE profile_id = ?
 		   GROUP BY role_id
 		 ) v ON v.role_id = r.id
-		 WHERE r.profile_id = ? AND (o.id IS NOT NULL OR r.stage = 'Offer')
+		 WHERE r.profile_id = ? AND r.is_archived = 0 AND (o.id IS NOT NULL OR r.stage = 'Offer')
 		 ORDER BY r.fit_score DESC, r.id ASC`,
 		db.arg(profile_id),
 		db.arg(profile_id),

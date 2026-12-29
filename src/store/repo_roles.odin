@@ -54,6 +54,10 @@ Role_Row :: struct {
 	feedback:                 string,
 	is_new:                   bool,
 	sort_order:               int,
+	is_stale:                 bool,
+	last_checked_at:          string,
+	stale_reason:             string,
+	is_archived:              bool,
 	created_at:               string,
 	updated_at:               string,
 }
@@ -98,6 +102,10 @@ role_from_row :: proc(r: ^Role_Row, allocator: mem.Allocator) -> model.Role {
 		feedback                 = fb,
 		is_new                   = r.is_new,
 		sort_order               = r.sort_order,
+		is_stale                 = r.is_stale,
+		last_checked_at          = r.last_checked_at,
+		stale_reason             = r.stale_reason,
+		is_archived              = r.is_archived,
 		created_at               = r.created_at,
 		updated_at               = r.updated_at,
 	}
@@ -110,7 +118,8 @@ ROLE_SELECT_COLS :: `
 	r.stage, r.stage_note, r.source, r.org_note, r.apply_url, r.why_fits,
 	r.vibe_source, r.vibe_text, r.stretch_note, r.full_jd_mandate,
 	r.full_jd_responsibilities, r.full_jd_requirements, r.full_jd_benefits,
-	r.feedback, r.is_new, r.sort_order, r.created_at, r.updated_at`
+	r.feedback, r.is_new, r.sort_order, r.is_stale, r.last_checked_at,
+	r.stale_reason, r.is_archived, r.created_at, r.updated_at`
 
 @(private="package")
 FTS_Source_Row :: struct {
@@ -204,7 +213,7 @@ list_profiles :: proc(s: ^Store, allocator := context.allocator) -> ([]model.Pro
 	return out, {}
 }
 
-@(private="file")
+@(private="package")
 make_slug :: proc(name: string, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, len(name) + 8, allocator)
@@ -385,11 +394,19 @@ delete_profile :: proc(s: ^Store, profile_id: i64) -> db.Error {
 	})
 }
 
-list_roles :: proc(s: ^Store, profile_id: i64, allocator := context.allocator) -> ([]model.Role, db.Error) {
+list_roles :: proc(
+	s: ^Store,
+	profile_id: i64,
+	allocator := context.allocator,
+	include_archived := false,
+) -> ([]model.Role, db.Error) {
 	if s == nil || s.conn == nil {
 		return nil, db.make_error(.Closed, "store is closed")
 	}
-	sql := "SELECT " + ROLE_SELECT_COLS + " FROM roles r WHERE r.profile_id = ? ORDER BY r.fit_score DESC, r.id ASC"
+	sql := "SELECT " + ROLE_SELECT_COLS + " FROM roles r WHERE r.profile_id = ? AND r.is_archived = 0 ORDER BY r.fit_score DESC, r.id ASC"
+	if include_archived {
+		sql = "SELECT " + ROLE_SELECT_COLS + " FROM roles r WHERE r.profile_id = ? ORDER BY r.fit_score DESC, r.id ASC"
+	}
 	rows, err := db.query(Role_Row, s.conn, sql, db.arg(profile_id), allocator = allocator)
 	if !db.error_ok(err) || len(rows) == 0 {
 		return nil, err
@@ -447,6 +464,7 @@ search_roles :: proc(
 	filter: model.Role_Filter,
 	ignore_stage_filter := false,
 	allocator := context.allocator,
+	include_archived := false,
 ) -> ([]model.Role, db.Error) {
 	if s == nil || s.conn == nil {
 		return nil, db.make_error(.Closed, "store is closed")
@@ -481,6 +499,10 @@ search_roles :: proc(
 	}
 	strings.write_string(&sb, " WHERE r.profile_id = ?")
 	append(&args, db.arg(profile_id))
+
+	if !include_archived {
+		strings.write_string(&sb, " AND r.is_archived = 0")
+	}
 
 	if use_fts {
 		strings.write_string(&sb, " AND roles_fts MATCH ?")
@@ -571,14 +593,16 @@ create_role :: proc(s: ^Store, profile_id: i64, role: model.Role) -> (i64, db.Er
 				stage, stage_note, source, org_note, apply_url, why_fits,
 				vibe_source, vibe_text, stretch_note, full_jd_mandate,
 				full_jd_responsibilities, full_jd_requirements, full_jd_benefits,
-				feedback, is_new, sort_order, created_at, updated_at
+				feedback, is_new, sort_order, is_stale, last_checked_at,
+				stale_reason, is_archived, created_at, updated_at
 			) VALUES(
 				?, ?, ?, ?, ?, ?,
 				?, ?, ?, ?, ?, ?,
 				?, ?, ?, ?, ?, ?,
 				?, ?, ?, ?,
 				?, ?, ?,
-				?, ?, ?, datetime('now'), datetime('now')
+				?, ?, ?, ?, ?,
+				?, ?, datetime('now'), datetime('now')
 			)`,
 			db.arg(p.profile_id),
 			db.arg(r.slug),
@@ -608,6 +632,10 @@ create_role :: proc(s: ^Store, profile_id: i64, role: model.Role) -> (i64, db.Er
 			db.arg(model.feedback_label(r.feedback)),
 			db.arg(r.is_new),
 			db.arg(r.sort_order),
+			db.arg(r.is_stale),
+			db.arg(r.last_checked_at),
+			db.arg(r.stale_reason),
+			db.arg(r.is_archived),
 		)
 		if !db.error_ok(ierr) {
 			return ierr
@@ -887,14 +915,16 @@ upsert_discovered_role_locked :: proc(
 			stage, stage_note, source, org_note, apply_url, why_fits,
 			vibe_source, vibe_text, stretch_note, full_jd_mandate,
 			full_jd_responsibilities, full_jd_requirements, full_jd_benefits,
-			feedback, is_new, sort_order, created_at, updated_at
+			feedback, is_new, sort_order, is_stale, last_checked_at,
+			stale_reason, is_archived, created_at, updated_at
 		) VALUES(
 			?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?,
 			?, ?, ?,
-			?, 1, ?, datetime('now'), datetime('now')
+			?, 1, ?, ?, ?,
+			?, ?, datetime('now'), datetime('now')
 		)`,
 		db.arg(profile_id),
 		db.arg(eff_slug),
@@ -923,6 +953,10 @@ upsert_discovered_role_locked :: proc(
 		db.arg(r.full_jd_benefits),
 		db.arg(model.feedback_label(r.feedback)),
 		db.arg(r.sort_order),
+		db.arg(r.is_stale),
+		db.arg(r.last_checked_at),
+		db.arg(r.stale_reason),
+		db.arg(r.is_archived),
 	)
 	if !db.error_ok(ierr) {
 		return 0, false, ierr
@@ -1015,4 +1049,66 @@ list_feedback_signals :: proc(
 	}
 	delete(rows, allocator)
 	return out, {}
+}
+
+@(private="file")
+Update_Stale_Ctx :: struct {
+	profile_id: i64,
+	updates:    []model.Stale_Audit_Update,
+}
+
+update_roles_stale_status :: proc(
+	s: ^Store,
+	profile_id: i64,
+	updates: []model.Stale_Audit_Update,
+) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	if len(updates) == 0 {
+		return {}
+	}
+	ctx := Update_Stale_Ctx{
+		profile_id = profile_id,
+		updates    = updates,
+	}
+	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Update_Stale_Ctx)u
+		for upd in p.updates {
+			_, uerr := db.exec(
+				c,
+				`UPDATE roles
+				 SET is_stale = ?,
+				     stale_reason = ?,
+				     last_checked_at = datetime('now'),
+				     updated_at = datetime('now')
+				 WHERE id = ? AND profile_id = ?`,
+				db.arg(upd.is_stale),
+				db.arg(upd.stale_reason),
+				db.arg(upd.role_id),
+				db.arg(p.profile_id),
+			)
+			if !db.error_ok(uerr) {
+				return uerr
+			}
+		}
+		return {}
+	})
+}
+
+archive_stale_roles :: proc(s: ^Store, profile_id: i64) -> (int, db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, db.make_error(.Closed, "store is closed")
+	}
+	res, err := db.exec(
+		s.conn,
+		`UPDATE roles
+		 SET is_archived = 1, updated_at = datetime('now')
+		 WHERE profile_id = ? AND is_stale = 1 AND is_archived = 0`,
+		db.arg(profile_id),
+	)
+	if !db.error_ok(err) {
+		return 0, err
+	}
+	return int(res.rows_affected), {}
 }

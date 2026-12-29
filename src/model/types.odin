@@ -122,6 +122,10 @@ Role :: struct {
 	feedback:                 Feedback_Kind,
 	is_new:                   bool,
 	sort_order:               int,
+	is_stale:                 bool,
+	last_checked_at:          string,
+	stale_reason:             string,
+	is_archived:              bool,
 	created_at:               string,
 	updated_at:               string,
 }
@@ -192,6 +196,7 @@ Prep_Item :: struct {
 	prompt:     string,
 	hint:       string,
 	user_notes: string,
+	source:     string,
 	done:       bool,
 	sort_order: int,
 }
@@ -277,6 +282,41 @@ App_Settings :: struct {
 	custom_base_url:      string,
 	allow_local_endpoint: bool,
 	op_secret_ref:        string,
+	backup_dir:           string,
+	last_backup_at:       string,
+}
+
+Stale_Audit_Update :: struct {
+	role_id:      i64,
+	is_stale:     bool,
+	stale_reason: string,
+}
+
+CSV_Role_Import :: struct {
+	role:      Role,
+	note_body: string,
+}
+
+Role_Snapshot_Entry :: struct {
+	role:             Role,
+	notes:            []Role_Note,
+	cover_letter:     Cover_Letter,
+	has_cover_letter: bool,
+	offer:            Offer_Details,
+	has_offer:        bool,
+	vault_items:      []Offer_Vault_Item,
+	prep_items:       []Prep_Item,
+}
+
+Workspace_Snapshot :: struct {
+	schema_version: int,
+	exported_at:    string,
+	profile:        Profile,
+	resumes:        []Resume_Record,
+	job_sources:    []Job_Source,
+	taste:          Profile_Taste,
+	has_taste:      bool,
+	roles:          []Role_Snapshot_Entry,
 }
 
 Stage_Counts :: struct {
@@ -314,6 +354,8 @@ default_settings :: proc(allocator := context.allocator) -> App_Settings {
 		custom_base_url      = "",
 		allow_local_endpoint = false,
 		op_secret_ref        = "",
+		backup_dir           = "",
+		last_backup_at       = "",
 	}
 }
 
@@ -548,6 +590,8 @@ destroy_role :: proc(r: ^Role, alloc := context.allocator) {
 	free_str(&r.full_jd_responsibilities, alloc)
 	free_str(&r.full_jd_requirements, alloc)
 	free_str(&r.full_jd_benefits, alloc)
+	free_str(&r.last_checked_at, alloc)
+	free_str(&r.stale_reason, alloc)
 	free_str(&r.created_at, alloc)
 	free_str(&r.updated_at, alloc)
 }
@@ -597,6 +641,7 @@ destroy_prep_item :: proc(p: ^Prep_Item, alloc := context.allocator) {
 	free_str(&p.prompt, alloc)
 	free_str(&p.hint, alloc)
 	free_str(&p.user_notes, alloc)
+	free_str(&p.source, alloc)
 }
 
 destroy_settings :: proc(s: ^App_Settings, alloc := context.allocator) {
@@ -608,6 +653,64 @@ destroy_settings :: proc(s: ^App_Settings, alloc := context.allocator) {
 	free_str(&s.custom_acp_cmd, alloc)
 	free_str(&s.custom_base_url, alloc)
 	free_str(&s.op_secret_ref, alloc)
+	free_str(&s.backup_dir, alloc)
+	free_str(&s.last_backup_at, alloc)
+}
+
+destroy_csv_role_import :: proc(c: ^CSV_Role_Import, alloc := context.allocator) {
+	if c == nil { return }
+	destroy_role(&c.role, alloc)
+	free_str(&c.note_body, alloc)
+}
+
+destroy_role_snapshot_entry :: proc(e: ^Role_Snapshot_Entry, alloc := context.allocator) {
+	if e == nil { return }
+	destroy_role(&e.role, alloc)
+	for i in 0 ..< len(e.notes) {
+		destroy_role_note(&e.notes[i], alloc)
+	}
+	if len(e.notes) > 0 { delete(e.notes, alloc) }
+	e.notes = nil
+	if e.has_cover_letter {
+		destroy_cover_letter(&e.cover_letter, alloc)
+	}
+	if e.has_offer {
+		destroy_offer_details(&e.offer, alloc)
+	}
+	for i in 0 ..< len(e.vault_items) {
+		destroy_offer_vault_item(&e.vault_items[i], alloc)
+	}
+	if len(e.vault_items) > 0 { delete(e.vault_items, alloc) }
+	e.vault_items = nil
+	for i in 0 ..< len(e.prep_items) {
+		destroy_prep_item(&e.prep_items[i], alloc)
+	}
+	if len(e.prep_items) > 0 { delete(e.prep_items, alloc) }
+	e.prep_items = nil
+}
+
+destroy_workspace_snapshot :: proc(snap: ^Workspace_Snapshot, alloc := context.allocator) {
+	if snap == nil { return }
+	free_str(&snap.exported_at, alloc)
+	destroy_profile(&snap.profile, alloc)
+	for i in 0 ..< len(snap.resumes) {
+		destroy_resume_record(&snap.resumes[i], alloc)
+	}
+	if len(snap.resumes) > 0 { delete(snap.resumes, alloc) }
+	snap.resumes = nil
+	for i in 0 ..< len(snap.job_sources) {
+		destroy_job_source(&snap.job_sources[i], alloc)
+	}
+	if len(snap.job_sources) > 0 { delete(snap.job_sources, alloc) }
+	snap.job_sources = nil
+	if snap.has_taste {
+		destroy_profile_taste(&snap.taste, alloc)
+	}
+	for i in 0 ..< len(snap.roles) {
+		destroy_role_snapshot_entry(&snap.roles[i], alloc)
+	}
+	if len(snap.roles) > 0 { delete(snap.roles, alloc) }
+	snap.roles = nil
 }
 
 destroy_offer_summary :: proc(s: ^Offer_Summary, alloc := context.allocator) {

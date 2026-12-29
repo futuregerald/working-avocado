@@ -150,16 +150,18 @@ seed_demo_profiles :: proc(s: ^Store) -> db.Error {
 				}
 
 				for pr, p_idx in rs.prep {
+					pr_src := "Skill-Gap Coach" if pr.kind == .Improvement else "JD Analysis"
 					if _, prerr := db.exec(
 						c,
-						`INSERT INTO prep_items(profile_id, role_id, kind, prompt, hint, user_notes, done, sort_order)
-						 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+						`INSERT INTO prep_items(profile_id, role_id, kind, prompt, hint, user_notes, source, done, sort_order)
+						 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 						db.arg(pid),
 						db.arg(rid),
 						db.arg(model.prep_kind_label(pr.kind)),
 						db.arg(pr.prompt),
 						db.arg(pr.hint),
 						db.arg(pr.user_notes),
+						db.arg(pr_src),
 						db.arg(pr.done),
 						db.arg(p_idx),
 					); !db.error_ok(prerr) {

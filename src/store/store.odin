@@ -587,6 +587,10 @@ load_settings :: proc(s: ^Store, allocator := context.allocator) -> (model.App_S
 			out.allow_local_endpoint = r.value == "1" || r.value == "true"
 		case "op_secret_ref":
 			replace_owned_setting(&out.op_secret_ref, r.value, allocator)
+		case "backup_dir":
+			replace_owned_setting(&out.backup_dir, r.value, allocator)
+		case "last_backup_at":
+			replace_owned_setting(&out.last_backup_at, r.value, allocator)
 		}
 	}
 	if !saw_provider_mode && is_direct_engine_value(out.ai_engine) {
@@ -635,7 +639,7 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 	ctx := Save_Settings_Ctx{settings = settings}
 	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Save_Settings_Ctx)u
-		pairs := [12][2]string{
+		pairs := [14][2]string{
 			{"theme", "dark" if p.settings.dark_theme else "light"},
 			{"reduced_motion", "1" if p.settings.reduced_motion else "0"},
 			{"active_profile_id", fmt.tprintf("%d", p.settings.active_profile_id)},
@@ -648,6 +652,8 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 			{"custom_acp_cmd", p.settings.custom_acp_cmd},
 			{"custom_base_url", p.settings.custom_base_url},
 			{"allow_local_endpoint", "1" if p.settings.allow_local_endpoint else "0"},
+			{"backup_dir", p.settings.backup_dir},
+			{"last_backup_at", p.settings.last_backup_at},
 		}
 		for kv in pairs {
 			_, err := db.exec(

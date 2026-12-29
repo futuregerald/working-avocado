@@ -2,7 +2,7 @@ package wa_store
 
 import "jatelo:db"
 
-CURRENT_SCHEMA_VERSION :: 2
+CURRENT_SCHEMA_VERSION :: 3
 
 @(private="file")
 DDL_MIGRATIONS_TABLE :: `
@@ -238,6 +238,16 @@ CREATE INDEX IF NOT EXISTS idx_roles_profile_url
 CREATE INDEX IF NOT EXISTS idx_roles_profile_company_title
 	ON roles(profile_id, LOWER(company), LOWER(title));`
 
+@(private="file")
+DDL_V3 :: `
+ALTER TABLE roles ADD COLUMN is_stale INTEGER NOT NULL DEFAULT 0 CHECK (is_stale IN (0, 1));
+ALTER TABLE roles ADD COLUMN last_checked_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE roles ADD COLUMN stale_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE roles ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1));
+ALTER TABLE prep_items ADD COLUMN source TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_roles_profile_archived
+	ON roles(profile_id, is_archived, fit_score DESC, id ASC);`
+
 schema_version :: proc(conn: ^db.DB) -> (int, db.Error) {
 	if conn == nil {
 		return 0, db.make_error(.Closed, "database connection is nil")
@@ -278,6 +288,11 @@ migrate_schema :: proc(conn: ^db.DB) -> db.Error {
 		}
 		if inside_ver < 2 {
 			if err := db.exec_ddl(c, DDL_V2); !db.error_ok(err) {
+				return err
+			}
+		}
+		if inside_ver < 3 {
+			if err := db.exec_ddl(c, DDL_V3); !db.error_ok(err) {
 				return err
 			}
 		}
