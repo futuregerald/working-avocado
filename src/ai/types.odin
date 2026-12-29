@@ -25,11 +25,30 @@ Prompt_Mode :: enum u8 {
 	Cover_Letter,
 }
 
+DEFAULT_MAX_TOOL_ROUNDS :: 4
+
 Chat_Message :: struct {
-	role:         Message_Role,
-	content:      string,
-	tool_call_id: string,
-	tool_name:    string,
+	role:          Message_Role,
+	content:       string,
+	tool_call_id:  string,
+	tool_name:     string,
+	tool_calls:    []Tool_Call,
+	tool_is_error: bool,
+}
+
+Tool_Executor_Proc :: #type proc(
+	user: rawptr,
+	call: Tool_Call,
+	cancel_flag: ^bool,
+	allocator: mem.Allocator,
+) -> Tool_Result
+
+Tool_Executor_Destroy_Proc :: #type proc(user: rawptr, allocator: mem.Allocator)
+
+Tool_Executor :: struct {
+	user:         rawptr,
+	execute:      Tool_Executor_Proc,
+	destroy_user: Tool_Executor_Destroy_Proc,
 }
 
 Tool_Def :: struct {
@@ -143,6 +162,13 @@ destroy_chat_message :: proc(m: ^Chat_Message, alloc := context.allocator) {
 	free_str(&m.content, alloc)
 	free_str(&m.tool_call_id, alloc)
 	free_str(&m.tool_name, alloc)
+	if len(m.tool_calls) > 0 {
+		for i in 0 ..< len(m.tool_calls) {
+			destroy_tool_call(&m.tool_calls[i], alloc)
+		}
+		delete(m.tool_calls, alloc)
+		m.tool_calls = nil
+	}
 }
 
 destroy_stream_event :: proc(ev: ^Stream_Event, alloc := context.allocator) {
@@ -194,11 +220,24 @@ clone_prompt_request :: proc(req: Prompt_Request, alloc := context.allocator) ->
 	if len(req.messages) > 0 {
 		msgs := make([]Chat_Message, len(req.messages), alloc)
 		for m, i in req.messages {
+			cloned_tcs: []Tool_Call = nil
+			if len(m.tool_calls) > 0 {
+				cloned_tcs = make([]Tool_Call, len(m.tool_calls), alloc)
+				for tc, j in m.tool_calls {
+					cloned_tcs[j] = Tool_Call{
+						id             = strings.clone(tc.id, alloc) if len(tc.id) > 0 else "",
+						name           = strings.clone(tc.name, alloc) if len(tc.name) > 0 else "",
+						arguments_json = strings.clone(tc.arguments_json, alloc) if len(tc.arguments_json) > 0 else "",
+					}
+				}
+			}
 			msgs[i] = Chat_Message{
-				role         = m.role,
-				content      = strings.clone(m.content, alloc) if len(m.content) > 0 else "",
-				tool_call_id = strings.clone(m.tool_call_id, alloc) if len(m.tool_call_id) > 0 else "",
-				tool_name    = strings.clone(m.tool_name, alloc) if len(m.tool_name) > 0 else "",
+				role          = m.role,
+				content       = strings.clone(m.content, alloc) if len(m.content) > 0 else "",
+				tool_call_id  = strings.clone(m.tool_call_id, alloc) if len(m.tool_call_id) > 0 else "",
+				tool_name     = strings.clone(m.tool_name, alloc) if len(m.tool_name) > 0 else "",
+				tool_calls    = cloned_tcs,
+				tool_is_error = m.tool_is_error,
 			}
 		}
 		out.messages = msgs

@@ -51,6 +51,8 @@ Worker_Job :: struct {
 	acp_override_argv: []string,
 	dns_resolver:      DNS_Resolver_Proc,
 	dns_resolver_user: rawptr,
+	tool_executor:     Tool_Executor,
+	max_tool_rounds:   int,
 	allocator:         mem.Allocator,
 }
 
@@ -169,6 +171,10 @@ destroy_worker_job :: proc(job: ^Worker_Job) {
 		}
 		delete(job.acp_override_argv, alloc)
 	}
+	if job.tool_executor.destroy_user != nil && job.tool_executor.user != nil {
+		job.tool_executor.destroy_user(job.tool_executor.user, alloc)
+		job.tool_executor.user = nil
+	}
 	free(job, alloc)
 }
 
@@ -188,13 +194,15 @@ session_worker_proc :: proc(t: ^thread.Thread) {
 		if provider_is_acp(job.cfg.provider) {
 			acp_run_prompt(job.cfg, job.req, &s.cancel_flag, worker_sink_cb, job, job.acp_override_argv)
 		} else {
-			direct_run_prompt(
+			direct_run_prompt_with_tools(
 				job.cfg,
 				job.req,
 				job.transport,
 				&s.cancel_flag,
 				worker_sink_cb,
 				job,
+				job.tool_executor,
+				job.max_tool_rounds,
 				job.dns_resolver,
 				job.dns_resolver_user,
 			)
@@ -243,8 +251,13 @@ session_launch_job :: proc(
 	req: Prompt_Request,
 	transport: jnet.Transport,
 	acp_override_argv: []string,
+	tool_executor: Tool_Executor = {},
+	max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
 ) {
 	if s == nil {
+		if tool_executor.destroy_user != nil && tool_executor.user != nil {
+			tool_executor.destroy_user(tool_executor.user, context.allocator)
+		}
 		return
 	}
 	sync.atomic_store(&s.cancel_flag, true)
@@ -276,6 +289,8 @@ session_launch_job :: proc(
 		acp_override_argv = clone_argv(acp_override_argv, alloc),
 		dns_resolver      = dns_res,
 		dns_resolver_user = dns_usr,
+		tool_executor     = tool_executor,
+		max_tool_rounds   = max_tool_rounds,
 		allocator         = alloc,
 	}
 
@@ -298,8 +313,10 @@ session_start_prompt :: proc(
 	req: Prompt_Request,
 	transport: jnet.Transport = {},
 	acp_override_argv: []string = nil,
+	tool_executor: Tool_Executor = {},
+	max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
 ) {
-	session_launch_job(s, .Prompt, cfg, req, transport, acp_override_argv)
+	session_launch_job(s, .Prompt, cfg, req, transport, acp_override_argv, tool_executor, max_tool_rounds)
 }
 
 session_start_health_check :: proc(

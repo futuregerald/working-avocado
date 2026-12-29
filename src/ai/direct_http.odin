@@ -74,6 +74,18 @@ read_nullable_json_str :: proc(sc: ^jnet.JSON_Scanner, allocator: mem.Allocator)
 }
 
 @(private="file")
+safe_json_object_literal :: proc(raw: string) -> string {
+	trimmed := strings.trim_space(raw)
+	if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed) - 1] == '}' {
+		sc := jnet.json_scanner_init(trimmed)
+		if jnet.json_skip_value(&sc) && jnet.json_at_end(&sc) {
+			return trimmed
+		}
+	}
+	return "{}"
+}
+
+@(private="file")
 build_anthropic_body :: proc(model: string, req: Prompt_Request, allocator := context.temp_allocator) -> string {
 	max_toks := req.max_tokens if req.max_tokens > 0 else 2048
 	sb: strings.Builder
@@ -87,12 +99,61 @@ build_anthropic_body :: proc(model: string, req: Prompt_Request, allocator := co
 	}
 	strings.write_string(&sb, `,"messages":[`)
 	wrote := 0
-	for m in req.messages {
+	i := 0
+	for i < len(req.messages) {
+		m := req.messages[i]
 		if m.role == .System {
+			i += 1
 			continue
 		}
 		if wrote > 0 {
 			strings.write_byte(&sb, ',')
+		}
+		if m.role == .Tool {
+			strings.write_string(&sb, `{"role":"user","content":[`)
+			t_wrote := 0
+			for i < len(req.messages) && req.messages[i].role == .Tool {
+				tm := req.messages[i]
+				if t_wrote > 0 { strings.write_byte(&sb, ',') }
+				strings.write_string(&sb, `{"type":"tool_result","tool_use_id":`)
+				jnet.json_append_escaped(&sb, tm.tool_call_id)
+				strings.write_string(&sb, `,"content":`)
+				jnet.json_append_escaped(&sb, tm.content)
+				if tm.tool_is_error {
+					strings.write_string(&sb, `,"is_error":true`)
+				}
+				strings.write_byte(&sb, '}')
+				t_wrote += 1
+				i += 1
+			}
+			strings.write_string(&sb, `]}`)
+			wrote += 1
+			continue
+		}
+		if m.role == .Assistant && len(m.tool_calls) > 0 {
+			strings.write_string(&sb, `{"role":"assistant","content":[`)
+			b_wrote := 0
+			if len(m.content) > 0 {
+				strings.write_string(&sb, `{"type":"text","text":`)
+				jnet.json_append_escaped(&sb, m.content)
+				strings.write_byte(&sb, '}')
+				b_wrote += 1
+			}
+			for tc in m.tool_calls {
+				if b_wrote > 0 { strings.write_byte(&sb, ',') }
+				strings.write_string(&sb, `{"type":"tool_use","id":`)
+				jnet.json_append_escaped(&sb, tc.id)
+				strings.write_string(&sb, `,"name":`)
+				jnet.json_append_escaped(&sb, tc.name)
+				strings.write_string(&sb, `,"input":`)
+				strings.write_string(&sb, safe_json_object_literal(tc.arguments_json))
+				strings.write_byte(&sb, '}')
+				b_wrote += 1
+			}
+			strings.write_string(&sb, `]}`)
+			wrote += 1
+			i += 1
+			continue
 		}
 		role_str := "assistant" if m.role == .Assistant else "user"
 		strings.write_string(&sb, `{"role":`)
@@ -101,12 +162,13 @@ build_anthropic_body :: proc(model: string, req: Prompt_Request, allocator := co
 		jnet.json_append_escaped(&sb, m.content)
 		strings.write_byte(&sb, '}')
 		wrote += 1
+		i += 1
 	}
 	strings.write_byte(&sb, ']')
 	if len(req.tools) > 0 {
 		strings.write_string(&sb, `,"tools":[`)
-		for td, i in req.tools {
-			if i > 0 { strings.write_byte(&sb, ',') }
+		for td, ti in req.tools {
+			if ti > 0 { strings.write_byte(&sb, ',') }
 			strings.write_string(&sb, `{"name":`)
 			jnet.json_append_escaped(&sb, td.name)
 			strings.write_string(&sb, `,"description":`)
@@ -151,6 +213,20 @@ build_openai_body :: proc(model: string, req: Prompt_Request, allocator := conte
 		jnet.json_append_escaped(&sb, role_str)
 		strings.write_string(&sb, `,"content":`)
 		jnet.json_append_escaped(&sb, m.content)
+		if m.role == .Assistant && len(m.tool_calls) > 0 {
+			strings.write_string(&sb, `,"tool_calls":[`)
+			for tc, ti in m.tool_calls {
+				if ti > 0 { strings.write_byte(&sb, ',') }
+				strings.write_string(&sb, `{"id":`)
+				jnet.json_append_escaped(&sb, tc.id)
+				strings.write_string(&sb, `,"type":"function","function":{"name":`)
+				jnet.json_append_escaped(&sb, tc.name)
+				strings.write_string(&sb, `,"arguments":`)
+				jnet.json_append_escaped(&sb, tc.arguments_json if len(strings.trim_space(tc.arguments_json)) > 0 else "{}")
+				strings.write_string(&sb, `}}`)
+			}
+			strings.write_byte(&sb, ']')
+		}
 		if m.role == .Tool && len(m.tool_call_id) > 0 {
 			strings.write_string(&sb, `,"tool_call_id":`)
 			jnet.json_append_escaped(&sb, m.tool_call_id)
@@ -161,8 +237,8 @@ build_openai_body :: proc(model: string, req: Prompt_Request, allocator := conte
 	strings.write_byte(&sb, ']')
 	if len(req.tools) > 0 {
 		strings.write_string(&sb, `,"tools":[`)
-		for td, i in req.tools {
-			if i > 0 { strings.write_byte(&sb, ',') }
+		for td, ti in req.tools {
+			if ti > 0 { strings.write_byte(&sb, ',') }
 			strings.write_string(&sb, `{"type":"function","function":{"name":`)
 			jnet.json_append_escaped(&sb, td.name)
 			strings.write_string(&sb, `,"description":`)
@@ -192,9 +268,58 @@ build_gemini_body :: proc(req: Prompt_Request, allocator := context.temp_allocat
 	if has_prev { strings.write_byte(&sb, ',') }
 	strings.write_string(&sb, `"contents":[`)
 	wrote := 0
-	for m in req.messages {
-		if m.role == .System { continue }
+	i := 0
+	for i < len(req.messages) {
+		m := req.messages[i]
+		if m.role == .System {
+			i += 1
+			continue
+		}
 		if wrote > 0 { strings.write_byte(&sb, ',') }
+		if m.role == .Tool {
+			strings.write_string(&sb, `{"role":"user","parts":[`)
+			t_wrote := 0
+			for i < len(req.messages) && req.messages[i].role == .Tool {
+				tm := req.messages[i]
+				if t_wrote > 0 { strings.write_byte(&sb, ',') }
+				fn_name := tm.tool_name if len(tm.tool_name) > 0 else tm.tool_call_id
+				strings.write_string(&sb, `{"functionResponse":{"name":`)
+				jnet.json_append_escaped(&sb, fn_name)
+				strings.write_string(&sb, `,"response":{"result":`)
+				jnet.json_append_escaped(&sb, tm.content)
+				strings.write_string(&sb, `,"is_error":`)
+				strings.write_string(&sb, "true" if tm.tool_is_error else "false")
+				strings.write_string(&sb, `}}}`)
+				t_wrote += 1
+				i += 1
+			}
+			strings.write_string(&sb, `]}`)
+			wrote += 1
+			continue
+		}
+		if m.role == .Assistant && len(m.tool_calls) > 0 {
+			strings.write_string(&sb, `{"role":"model","parts":[`)
+			p_wrote := 0
+			if len(m.content) > 0 {
+				strings.write_string(&sb, `{"text":`)
+				jnet.json_append_escaped(&sb, m.content)
+				strings.write_byte(&sb, '}')
+				p_wrote += 1
+			}
+			for tc in m.tool_calls {
+				if p_wrote > 0 { strings.write_byte(&sb, ',') }
+				strings.write_string(&sb, `{"functionCall":{"name":`)
+				jnet.json_append_escaped(&sb, tc.name)
+				strings.write_string(&sb, `,"args":`)
+				strings.write_string(&sb, safe_json_object_literal(tc.arguments_json))
+				strings.write_string(&sb, `}}`)
+				p_wrote += 1
+			}
+			strings.write_string(&sb, `]}`)
+			wrote += 1
+			i += 1
+			continue
+		}
 		role_str := "model" if m.role == .Assistant else "user"
 		strings.write_string(&sb, `{"role":`)
 		jnet.json_append_escaped(&sb, role_str)
@@ -202,8 +327,23 @@ build_gemini_body :: proc(req: Prompt_Request, allocator := context.temp_allocat
 		jnet.json_append_escaped(&sb, m.content)
 		strings.write_string(&sb, `}]}`)
 		wrote += 1
+		i += 1
 	}
 	strings.write_byte(&sb, ']')
+	if len(req.tools) > 0 {
+		strings.write_string(&sb, `,"tools":[{"functionDeclarations":[`)
+		for td, ti in req.tools {
+			if ti > 0 { strings.write_byte(&sb, ',') }
+			strings.write_string(&sb, `{"name":`)
+			jnet.json_append_escaped(&sb, td.name)
+			strings.write_string(&sb, `,"description":`)
+			jnet.json_append_escaped(&sb, td.description)
+			strings.write_string(&sb, `,"parameters":`)
+			strings.write_string(&sb, td.input_schema_json if len(td.input_schema_json) > 0 else `{"type":"object","properties":{}}`)
+			strings.write_byte(&sb, '}')
+		}
+		strings.write_string(&sb, `]}]`)
+	}
 	if req.max_tokens > 0 {
 		fmt.sbprintf(&sb, `,"generationConfig":{"maxOutputTokens":%d}`, req.max_tokens)
 	}
@@ -647,13 +787,51 @@ direct_send :: proc(
 	return eff_t.send(eff_t.user, req, cancel_flag, allocator)
 }
 
-direct_run_prompt :: proc(
+@(private="file")
+Round_Capture :: struct {
+	text_sb:    strings.Builder,
+	tool_calls: [dynamic]Tool_Call,
+	outer_sink: Event_Sink_Proc,
+	outer_user: rawptr,
+	alloc:      mem.Allocator,
+}
+
+@(private="file")
+round_capture_sink :: proc(user: rawptr, ev: Stream_Event) {
+	rc := cast(^Round_Capture)user
+	if rc == nil {
+		return
+	}
+	switch ev.kind {
+	case .Delta:
+		if len(ev.text) > 0 {
+			strings.write_string(&rc.text_sb, ev.text)
+			if rc.outer_sink != nil {
+				rc.outer_sink(rc.outer_user, ev)
+			}
+		}
+	case .Tool_Use:
+		append(&rc.tool_calls, Tool_Call{
+			id             = strings.clone(ev.tool_call.id, rc.alloc) if len(ev.tool_call.id) > 0 else "",
+			name           = strings.clone(ev.tool_call.name, rc.alloc) if len(ev.tool_call.name) > 0 else "",
+			arguments_json = strings.clone(ev.tool_call.arguments_json, rc.alloc) if len(ev.tool_call.arguments_json) > 0 else "",
+		})
+		if rc.outer_sink != nil {
+			rc.outer_sink(rc.outer_user, ev)
+		}
+	case .Done, .Error:
+	}
+}
+
+direct_run_prompt_with_tools :: proc(
 	cfg: Inference_Config,
 	req: Prompt_Request,
 	transport: jnet.Transport,
 	cancel_flag: ^bool,
 	sink: Event_Sink_Proc,
 	sink_user: rawptr,
+	tool_executor: Tool_Executor = {},
+	max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
 	resolver: DNS_Resolver_Proc = nil,
 	resolver_user: rawptr = nil,
 ) {
@@ -675,7 +853,6 @@ direct_run_prompt :: proc(
 	}
 
 	url := ""
-	body_str := ""
 	headers := make([dynamic]jnet.Header, 0, 4, context.temp_allocator)
 	append(&headers, jnet.Header{name = "content-type", value = "application/json"})
 
@@ -688,7 +865,6 @@ direct_run_prompt :: proc(
 		url = ANTHROPIC_MESSAGES_URL
 		append(&headers, jnet.Header{name = "x-api-key", value = cfg.api_key})
 		append(&headers, jnet.Header{name = "anthropic-version", value = "2023-06-01"})
-		body_str = build_anthropic_body(model, req, context.temp_allocator)
 	case .Direct_OpenAI:
 		chat_u, _, ge, gm := resolve_openai_urls(cfg, resolver, resolver_user, context.temp_allocator)
 		if ge != .None {
@@ -706,7 +882,6 @@ direct_run_prompt :: proc(
 				value = strings.concatenate({"Bearer ", cfg.api_key}, context.temp_allocator),
 			})
 		}
-		body_str = build_openai_body(model, req, context.temp_allocator)
 	case .Direct_Gemini:
 		if len(cfg.api_key) == 0 {
 			sink(sink_user, Stream_Event{kind = .Error, err_msg = "Google Gemini API key is required"})
@@ -718,51 +893,190 @@ direct_run_prompt :: proc(
 			":generateContent",
 		}, context.temp_allocator)
 		append(&headers, jnet.Header{name = "x-goog-api-key", value = cfg.api_key})
-		body_str = build_gemini_body(req, context.temp_allocator)
 	case .ACP_Claude, .ACP_Antigravity, .ACP_Custom:
 		sink(sink_user, Stream_Event{kind = .Error, err_msg = "ACP provider cannot use Direct HTTPS transport"})
 		return
 	}
 
-	resp := direct_send(
-		transport,
-		.Post,
-		url,
-		headers[:],
-		transmute([]u8)body_str,
-		cfg.timeout_ms,
-		cancel_flag,
-		context.allocator,
-	)
-	defer jnet.response_destroy(&resp)
-
-	if resp.error == .Cancelled {
-		sink(sink_user, Stream_Event{kind = .Done})
-		return
-	}
-	if resp.error != .None {
-		raw_err := resp.error_msg if len(resp.error_msg) > 0 else "Network request failed"
-		sink(sink_user, Stream_Event{
-			kind    = .Error,
-			err_msg = redact_direct_err(raw_err, cfg.api_key, 400, context.temp_allocator),
-		})
-		return
-	}
-	if resp.status_code < 200 || resp.status_code >= 300 {
-		raw_err := fmt.tprintf("HTTP %d: %s", resp.status_code, string(resp.body))
-		sink(sink_user, Stream_Event{
-			kind    = .Error,
-			err_msg = redact_direct_err(raw_err, cfg.api_key, 400, context.temp_allocator),
-		})
-		return
+	eff_rounds := 0
+	if tool_executor.execute != nil {
+		eff_rounds = max_tool_rounds if max_tool_rounds > 0 else DEFAULT_MAX_TOOL_ROUNDS
+		if eff_rounds > 8 {
+			eff_rounds = 8
+		}
 	}
 
-	ok_parse := parse_sse_stream(cfg.provider, string(resp.body), sink, sink_user)
-	if !ok_parse {
-		sink(sink_user, Stream_Event{kind = .Error, err_msg = "Unable to parse model response payload"})
-		return
+	history := make([dynamic]Chat_Message, 0, len(req.messages) + 8, context.allocator)
+	defer {
+		for &m in history {
+			destroy_chat_message(&m, context.allocator)
+		}
+		delete(history)
 	}
+	for m in req.messages {
+		cloned_tcs: []Tool_Call = nil
+		if len(m.tool_calls) > 0 {
+			cloned_tcs = make([]Tool_Call, len(m.tool_calls), context.allocator)
+			for tc, j in m.tool_calls {
+				cloned_tcs[j] = Tool_Call{
+					id             = strings.clone(tc.id, context.allocator) if len(tc.id) > 0 else "",
+					name           = strings.clone(tc.name, context.allocator) if len(tc.name) > 0 else "",
+					arguments_json = strings.clone(tc.arguments_json, context.allocator) if len(tc.arguments_json) > 0 else "",
+				}
+			}
+		}
+		append(&history, Chat_Message{
+			role          = m.role,
+			content       = strings.clone(m.content, context.allocator) if len(m.content) > 0 else "",
+			tool_call_id  = strings.clone(m.tool_call_id, context.allocator) if len(m.tool_call_id) > 0 else "",
+			tool_name     = strings.clone(m.tool_name, context.allocator) if len(m.tool_name) > 0 else "",
+			tool_calls    = cloned_tcs,
+			tool_is_error = m.tool_is_error,
+		})
+	}
+
+	for round := 0; round <= eff_rounds; round += 1 {
+		if cancel_flag != nil && sync.atomic_load(cancel_flag) {
+			sink(sink_user, Stream_Event{kind = .Done})
+			return
+		}
+
+		cur_req := Prompt_Request{
+			system_prompt = req.system_prompt,
+			messages      = history[:],
+			tools         = req.tools if (round < eff_rounds || tool_executor.execute == nil) else nil,
+			max_tokens    = req.max_tokens,
+		}
+
+		body_str := ""
+		switch cfg.provider {
+		case .Direct_Anthropic:
+			body_str = build_anthropic_body(model, cur_req, context.temp_allocator)
+		case .Direct_OpenAI:
+			body_str = build_openai_body(model, cur_req, context.temp_allocator)
+		case .Direct_Gemini:
+			body_str = build_gemini_body(cur_req, context.temp_allocator)
+		case .ACP_Claude, .ACP_Antigravity, .ACP_Custom:
+			return
+		}
+
+		resp := direct_send(
+			transport,
+			.Post,
+			url,
+			headers[:],
+			transmute([]u8)body_str,
+			cfg.timeout_ms,
+			cancel_flag,
+			context.allocator,
+		)
+
+		if resp.error == .Cancelled {
+			jnet.response_destroy(&resp)
+			sink(sink_user, Stream_Event{kind = .Done})
+			return
+		}
+		if resp.error != .None {
+			raw_err := resp.error_msg if len(resp.error_msg) > 0 else "Network request failed"
+			red := redact_direct_err(raw_err, cfg.api_key, 400, context.temp_allocator)
+			jnet.response_destroy(&resp)
+			sink(sink_user, Stream_Event{kind = .Error, err_msg = red})
+			return
+		}
+		if resp.status_code < 200 || resp.status_code >= 300 {
+			raw_err := fmt.tprintf("HTTP %d: %s", resp.status_code, string(resp.body))
+			red := redact_direct_err(raw_err, cfg.api_key, 400, context.temp_allocator)
+			jnet.response_destroy(&resp)
+			sink(sink_user, Stream_Event{kind = .Error, err_msg = red})
+			return
+		}
+
+		if tool_executor.execute == nil {
+			ok_parse := parse_sse_stream(cfg.provider, string(resp.body), sink, sink_user)
+			jnet.response_destroy(&resp)
+			if !ok_parse {
+				sink(sink_user, Stream_Event{kind = .Error, err_msg = "Unable to parse model response payload"})
+				return
+			}
+			sink(sink_user, Stream_Event{kind = .Done})
+			return
+		}
+
+		rc := Round_Capture{
+			tool_calls = make([dynamic]Tool_Call, 0, 4, context.allocator),
+			outer_sink = sink,
+			outer_user = sink_user,
+			alloc      = context.allocator,
+		}
+		strings.builder_init_len_cap(&rc.text_sb, 0, 256, context.allocator)
+
+		ok_parse := parse_sse_stream(cfg.provider, string(resp.body), round_capture_sink, &rc)
+		jnet.response_destroy(&resp)
+
+		if !ok_parse {
+			strings.builder_destroy(&rc.text_sb)
+			for &tc in rc.tool_calls { destroy_tool_call(&tc, context.allocator) }
+			delete(rc.tool_calls)
+			sink(sink_user, Stream_Event{kind = .Error, err_msg = "Unable to parse model response payload"})
+			return
+		}
+
+		if len(rc.tool_calls) == 0 || round >= eff_rounds {
+			strings.builder_destroy(&rc.text_sb)
+			for &tc in rc.tool_calls { destroy_tool_call(&tc, context.allocator) }
+			delete(rc.tool_calls)
+			sink(sink_user, Stream_Event{kind = .Done})
+			return
+		}
+
+		asst_text := strings.clone(strings.to_string(rc.text_sb), context.allocator) if strings.builder_len(rc.text_sb) > 0 else ""
+		strings.builder_destroy(&rc.text_sb)
+
+		tcs_slice := make([]Tool_Call, len(rc.tool_calls), context.allocator)
+		for tc, j in rc.tool_calls {
+			tcs_slice[j] = tc
+		}
+		delete(rc.tool_calls)
+
+		append(&history, Chat_Message{
+			role       = .Assistant,
+			content    = asst_text,
+			tool_calls = tcs_slice,
+		})
+
+		for tc in tcs_slice {
+			if cancel_flag != nil && sync.atomic_load(cancel_flag) {
+				sink(sink_user, Stream_Event{kind = .Done})
+				return
+			}
+			tr := tool_executor.execute(tool_executor.user, tc, cancel_flag, context.allocator)
+			wrapped := wrap_untrusted_web_data(tr.content, tc.name, context.allocator)
+			call_id := tr.tool_call_id if len(tr.tool_call_id) > 0 else tc.id
+			append(&history, Chat_Message{
+				role          = .Tool,
+				content       = wrapped,
+				tool_call_id  = strings.clone(call_id, context.allocator),
+				tool_name     = strings.clone(tc.name, context.allocator),
+				tool_is_error = tr.is_error,
+			})
+			destroy_tool_result(&tr, context.allocator)
+		}
+	}
+
 	sink(sink_user, Stream_Event{kind = .Done})
+}
+
+direct_run_prompt :: proc(
+	cfg: Inference_Config,
+	req: Prompt_Request,
+	transport: jnet.Transport,
+	cancel_flag: ^bool,
+	sink: Event_Sink_Proc,
+	sink_user: rawptr,
+	resolver: DNS_Resolver_Proc = nil,
+	resolver_user: rawptr = nil,
+) {
+	direct_run_prompt_with_tools(cfg, req, transport, cancel_flag, sink, sink_user, {}, 0, resolver, resolver_user)
 }
 
 direct_test_connection :: proc(
