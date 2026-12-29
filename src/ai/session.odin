@@ -192,7 +192,16 @@ session_worker_proc :: proc(t: ^thread.Thread) {
 	switch job.kind {
 	case .Prompt:
 		if provider_is_acp(job.cfg.provider) {
-			acp_run_prompt(job.cfg, job.req, &s.cancel_flag, worker_sink_cb, job, job.acp_override_argv)
+			acp_run_prompt(
+				job.cfg,
+				job.req,
+				&s.cancel_flag,
+				worker_sink_cb,
+				job,
+				job.acp_override_argv,
+				job.tool_executor,
+				job.max_tool_rounds,
+			)
 		} else {
 			direct_run_prompt_with_tools(
 				job.cfg,

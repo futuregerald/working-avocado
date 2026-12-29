@@ -1,5 +1,6 @@
 package ai
 
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -229,4 +230,59 @@ test_acp_live_mock_child_streaming_cancel_and_missing_bin :: proc(t: ^testing.T)
 	testing.expect(t, strings.contains(col_early.err_msg, "mock acp early crash"))
 	testing.expectf(t, early_ms < 1000.0, "expected fast early-exit detection, took %.1f ms", early_ms)
 	_ = thread.yield
+}
+
+@(private="file")
+ACP_Bridge_Exec_State :: struct {
+	calls:     int,
+	last_name: string,
+	last_orig: Tool_Origin,
+}
+
+@(private="file")
+acp_bridge_exec_proc :: proc(user: rawptr, call: Tool_Call, cancel_flag: ^bool, allocator: mem.Allocator) -> Tool_Result {
+	_ = cancel_flag
+	st := cast(^ACP_Bridge_Exec_State)user
+	st.calls += 1
+	st.last_name = strings.clone(call.name, context.temp_allocator)
+	st.last_orig = call.origin
+	return Tool_Result{
+		tool_call_id   = strings.clone(call.id, allocator),
+		content        = strings.clone(`{"ok":true,"company":"Northstar Cloud","stage":"Interviewing"}`, allocator),
+		action_summary = strings.clone("Moved Northstar Cloud to Interviewing", allocator),
+	}
+}
+
+@(test)
+test_acp_action_bridge_multi_round_and_no_xml_leak :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mock_bin := os.get_env("WA_MOCK_ACP_BIN", context.temp_allocator)
+	if len(mock_bin) == 0 {
+		return
+	}
+
+	c: ACP_Test_Collector
+	defer destroy_acp_collector(&c)
+
+	exec_st := ACP_Bridge_Exec_State{}
+	exec := Tool_Executor{user = &exec_st, execute = acp_bridge_exec_proc}
+	cfg := Inference_Config{provider = .ACP_Claude, timeout_ms = 5000}
+	req := Prompt_Request{
+		system_prompt = "Test",
+		messages      = []Chat_Message{{role = .User, content = "ACTION_BRIDGE move Northstar Cloud"}},
+	}
+	argv := [1]string{mock_bin}
+	acp_run_prompt(cfg, req, nil, acp_test_sink, &c, argv[:], exec, 3)
+
+	testing.expect(t, !c.got_err)
+	testing.expect(t, c.got_done)
+	testing.expect_value(t, exec_st.calls, 1)
+	testing.expect_value(t, exec_st.last_name, "set_role_stage")
+	testing.expect_value(t, exec_st.last_orig, Tool_Origin.ACP)
+
+	joined := strings.concatenate(c.deltas[:], context.temp_allocator)
+	testing.expect(t, strings.contains(joined, "Updating now."))
+	testing.expect(t, strings.contains(joined, "Confirmed: Northstar Cloud is now in Interviewing."))
+	testing.expect(t, !strings.contains(joined, "<working_avocado_action"))
 }

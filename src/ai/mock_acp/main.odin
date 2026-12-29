@@ -80,6 +80,17 @@ handle_line :: proc(line: string) {
 			write_line(strings.concatenate({`{"jsonrpc":"2.0","id":`, id_str, `,"result":{"stopReason":"end_turn"}}` + "\n"}, context.temp_allocator))
 			return
 		}
+		if strings.contains(trimmed, "ACTION_BRIDGE") && !strings.contains(trimmed, "working_avocado_action_result") {
+			write_line(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock-sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Updating now. <working_avocado_"}}}}` + "\n")
+			write_line(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock-sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"action>{\"name\":\"set_role_stage\",\"arguments\":{\"company\":\"Northstar Cloud\",\"stage\":\"Interviewing\"}}</working_avocado_action>"}}}}` + "\n")
+			write_line(strings.concatenate({`{"jsonrpc":"2.0","id":`, id_str, `,"result":{"stopReason":"end_turn"}}` + "\n"}, context.temp_allocator))
+			return
+		}
+		if strings.contains(trimmed, "working_avocado_action_result") {
+			write_line(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock-sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Confirmed: Northstar Cloud is now in Interviewing."}}}}` + "\n")
+			write_line(strings.concatenate({`{"jsonrpc":"2.0","id":`, id_str, `,"result":{"stopReason":"end_turn"}}` + "\n"}, context.temp_allocator))
+			return
+		}
 		if strings.contains(trimmed, "TOOL_CALL") {
 			write_line(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock-sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-mock-1","title":"lookup_role","rawInput":{"role":"director"}}}}` + "\n")
 		}
