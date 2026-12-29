@@ -37,6 +37,18 @@ ensure_private_file :: proc(path: string) -> bool {
 	return fi.type == .Regular
 }
 
+path_has_private_perms :: proc(path: string, expect_dir: bool) -> bool {
+	fi, err := os.lstat(path, context.temp_allocator)
+	if err != nil {
+		return false
+	}
+	defer os.file_info_delete(fi, context.temp_allocator)
+	if expect_dir {
+		return fi.type == .Directory
+	}
+	return fi.type == .Regular
+}
+
 reveal_in_file_manager_os :: proc(path: string) -> bool {
 	t := strings.trim_space(path)
 	if len(t) == 0 {

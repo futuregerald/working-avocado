@@ -1,0 +1,224 @@
+package store
+
+import "jatelo:db"
+
+CURRENT_SCHEMA_VERSION :: 1
+
+@(private="file")
+DDL_MIGRATIONS_TABLE :: `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+	version    INTEGER PRIMARY KEY,
+	applied_at TEXT NOT NULL
+);`
+
+@(private="file")
+DDL_V1 :: `
+CREATE TABLE IF NOT EXISTS profiles (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	slug         TEXT UNIQUE NOT NULL,
+	display_name TEXT NOT NULL,
+	first_name   TEXT NOT NULL,
+	email        TEXT NOT NULL DEFAULT '',
+	monogram     TEXT NOT NULL DEFAULT 'WA',
+	subtitle     TEXT NOT NULL DEFAULT '',
+	quote_idx    INTEGER NOT NULL DEFAULT 0,
+	created_at   TEXT NOT NULL DEFAULT '',
+	updated_at   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS roles (
+	id                       INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id               INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+	slug                     TEXT NOT NULL DEFAULT '',
+	company                  TEXT NOT NULL,
+	title                    TEXT NOT NULL,
+	comp_display             TEXT NOT NULL DEFAULT '',
+	pay_max_k                INTEGER NOT NULL DEFAULT 0,
+	location                 TEXT NOT NULL DEFAULT '',
+	work_mode                TEXT NOT NULL DEFAULT 'Remote',
+	fit_score                INTEGER NOT NULL DEFAULT 80,
+	fit_tier                 TEXT NOT NULL DEFAULT 'Solid Fit',
+	age_label                TEXT NOT NULL DEFAULT 'Today',
+	age_days                 INTEGER NOT NULL DEFAULT 0,
+	stage                    TEXT NOT NULL DEFAULT 'Up Next',
+	stage_note               TEXT NOT NULL DEFAULT '',
+	source                   TEXT NOT NULL DEFAULT '',
+	org_note                 TEXT NOT NULL DEFAULT '',
+	apply_url                TEXT NOT NULL DEFAULT '',
+	why_fits                 TEXT NOT NULL DEFAULT '',
+	vibe_source              TEXT NOT NULL DEFAULT '',
+	vibe_text                TEXT NOT NULL DEFAULT '',
+	stretch_note             TEXT NOT NULL DEFAULT '',
+	full_jd_mandate          TEXT NOT NULL DEFAULT '',
+	full_jd_responsibilities TEXT NOT NULL DEFAULT '',
+	full_jd_requirements     TEXT NOT NULL DEFAULT '',
+	full_jd_benefits         TEXT NOT NULL DEFAULT '',
+	feedback                 TEXT NOT NULL DEFAULT '',
+	is_new                   INTEGER NOT NULL DEFAULT 0,
+	sort_order               INTEGER NOT NULL DEFAULT 0,
+	created_at               TEXT NOT NULL DEFAULT '',
+	updated_at               TEXT NOT NULL DEFAULT '',
+	UNIQUE(id, profile_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_roles_profile_stage
+	ON roles(profile_id, stage, fit_score DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS roles_fts USING fts5(
+	company,
+	title,
+	why_fits,
+	vibe_text,
+	full_jd_mandate,
+	notes_text,
+	tokenize='unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS role_notes (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id  INTEGER NOT NULL,
+	role_id     INTEGER NOT NULL,
+	body        TEXT NOT NULL,
+	ai_learn    INTEGER NOT NULL DEFAULT 0 CHECK (ai_learn IN (0, 1)),
+	enc_version INTEGER NOT NULL DEFAULT 0,
+	created_at  TEXT NOT NULL DEFAULT '',
+	updated_at  TEXT NOT NULL DEFAULT '',
+	FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_role_notes_profile_role
+	ON role_notes(profile_id, role_id);
+
+CREATE TABLE IF NOT EXISTS offer_details (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id   INTEGER NOT NULL,
+	role_id      INTEGER UNIQUE NOT NULL,
+	base_salary  INTEGER NOT NULL DEFAULT 0,
+	annual_bonus INTEGER NOT NULL DEFAULT 0,
+	equity       TEXT NOT NULL DEFAULT '',
+	sign_on      INTEGER NOT NULL DEFAULT 0,
+	deadline     TEXT NOT NULL DEFAULT '',
+	benefits     TEXT NOT NULL DEFAULT '',
+	notes        TEXT NOT NULL DEFAULT '',
+	enc_version  INTEGER NOT NULL DEFAULT 0,
+	updated_at   TEXT NOT NULL DEFAULT '',
+	FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS offer_vault_items (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id  INTEGER NOT NULL,
+	role_id     INTEGER NOT NULL,
+	kind        TEXT NOT NULL DEFAULT 'text',
+	title       TEXT NOT NULL,
+	category    TEXT NOT NULL DEFAULT '',
+	meta        TEXT NOT NULL DEFAULT '',
+	file_path   TEXT NOT NULL DEFAULT '',
+	content     TEXT NOT NULL DEFAULT '',
+	ai_learn    INTEGER NOT NULL DEFAULT 0 CHECK (ai_learn IN (0, 1)),
+	enc_version INTEGER NOT NULL DEFAULT 0,
+	created_at  TEXT NOT NULL DEFAULT '',
+	FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_offer_vault_profile_role
+	ON offer_vault_items(profile_id, role_id);
+
+CREATE TABLE IF NOT EXISTS resumes (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id  INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+	label       TEXT NOT NULL DEFAULT 'Primary Resume',
+	mode        TEXT NOT NULL DEFAULT 'file',
+	file_path   TEXT NOT NULL DEFAULT '',
+	body_text   TEXT NOT NULL DEFAULT '',
+	is_primary  INTEGER NOT NULL DEFAULT 1,
+	enc_version INTEGER NOT NULL DEFAULT 0,
+	updated_at  TEXT NOT NULL DEFAULT ''
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_resumes_one_primary
+	ON resumes(profile_id) WHERE is_primary = 1;
+
+CREATE TABLE IF NOT EXISTS cover_letters (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id  INTEGER NOT NULL,
+	role_id     INTEGER UNIQUE NOT NULL,
+	body        TEXT NOT NULL DEFAULT '',
+	saved       INTEGER NOT NULL DEFAULT 0,
+	enc_version INTEGER NOT NULL DEFAULT 0,
+	updated_at  TEXT NOT NULL DEFAULT '',
+	FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS prep_items (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id INTEGER NOT NULL,
+	role_id    INTEGER NOT NULL,
+	kind       TEXT NOT NULL DEFAULT 'question',
+	prompt     TEXT NOT NULL,
+	hint       TEXT NOT NULL DEFAULT '',
+	user_notes TEXT NOT NULL DEFAULT '',
+	done       INTEGER NOT NULL DEFAULT 0,
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_prep_items_profile_role
+	ON prep_items(profile_id, role_id, sort_order);
+
+CREATE TABLE IF NOT EXISTS feedback_events (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id INTEGER NOT NULL,
+	role_id    INTEGER NOT NULL,
+	kind       TEXT NOT NULL,
+	reason     TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL DEFAULT '',
+	FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_feedback_profile_role
+	ON feedback_events(profile_id, role_id);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+	key        TEXT PRIMARY KEY,
+	value      TEXT NOT NULL,
+	updated_at TEXT NOT NULL DEFAULT ''
+);`
+
+schema_version :: proc(conn: ^db.DB) -> (int, db.Error) {
+	if conn == nil {
+		return 0, db.make_error(.Closed, "database connection is nil")
+	}
+	v, found, err := db.query_one(int, conn, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
+	if !db.error_ok(err) {
+		return 0, err
+	}
+	return v if found else 0, {}
+}
+
+migrate_schema :: proc(conn: ^db.DB) -> db.Error {
+	if conn == nil {
+		return db.make_error(.Closed, "database connection is nil")
+	}
+	if err := db.exec_ddl(conn, DDL_MIGRATIONS_TABLE); !db.error_ok(err) {
+		return err
+	}
+	cur, verr := schema_version(conn)
+	if !db.error_ok(verr) {
+		return verr
+	}
+	if cur >= CURRENT_SCHEMA_VERSION {
+		return {}
+	}
+	return db.tx_simple(conn, proc(c: ^db.DB) -> db.Error {
+		if err := db.exec_ddl(c, DDL_V1); !db.error_ok(err) {
+			return err
+		}
+		_, ierr := db.exec(
+			c,
+			"INSERT OR REPLACE INTO schema_migrations(version, applied_at) VALUES(?, datetime('now'))",
+			db.arg(CURRENT_SCHEMA_VERSION),
+		)
+		return ierr
+	})
+}

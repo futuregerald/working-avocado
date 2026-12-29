@@ -1,0 +1,686 @@
+package store
+
+import "core:fmt"
+import "core:mem"
+import "core:strings"
+import "core:unicode"
+import "core:unicode/utf8"
+import "jatelo:db"
+import "../model"
+
+@(private="file")
+Profile_Row :: struct {
+	id:           i64,
+	slug:         string,
+	display_name: string,
+	first_name:   string,
+	email:        string,
+	monogram:     string,
+	subtitle:     string,
+	quote_idx:    int,
+	created_at:   string,
+	updated_at:   string,
+}
+
+@(private="file")
+Role_Row :: struct {
+	id:                       i64,
+	profile_id:               i64,
+	slug:                     string,
+	company:                  string,
+	title:                    string,
+	comp_display:             string,
+	pay_max_k:                int,
+	location:                 string,
+	work_mode:                string,
+	fit_score:                int,
+	fit_tier:                 string,
+	age_label:                string,
+	age_days:                 int,
+	stage:                    string,
+	stage_note:               string,
+	source:                   string,
+	org_note:                 string,
+	apply_url:                string,
+	why_fits:                 string,
+	vibe_source:              string,
+	vibe_text:                string,
+	stretch_note:             string,
+	full_jd_mandate:          string,
+	full_jd_responsibilities: string,
+	full_jd_requirements:     string,
+	full_jd_benefits:         string,
+	feedback:                 string,
+	is_new:                   bool,
+	sort_order:               int,
+	created_at:               string,
+	updated_at:               string,
+}
+
+@(private="file")
+role_from_row :: proc(r: ^Role_Row, allocator: mem.Allocator) -> model.Role {
+	st, _ := model.stage_from_label(r.stage)
+	wm := model.work_mode_from_label(r.work_mode)
+	ft := model.fit_tier_from_label(r.fit_tier)
+	fb := model.feedback_from_label(r.feedback)
+	if len(r.work_mode) > 0 { delete(r.work_mode, allocator) }
+	if len(r.fit_tier) > 0 { delete(r.fit_tier, allocator) }
+	if len(r.stage) > 0 { delete(r.stage, allocator) }
+	if len(r.feedback) > 0 { delete(r.feedback, allocator) }
+	return model.Role{
+		id                       = r.id,
+		profile_id               = r.profile_id,
+		slug                     = r.slug,
+		company                  = r.company,
+		title                    = r.title,
+		comp_display             = r.comp_display,
+		pay_max_k                = r.pay_max_k,
+		location                 = r.location,
+		work_mode                = wm,
+		fit_score                = r.fit_score,
+		fit_tier                 = ft,
+		age_label                = r.age_label,
+		age_days                 = r.age_days,
+		stage                    = st,
+		stage_note               = r.stage_note,
+		source                   = r.source,
+		org_note                 = r.org_note,
+		apply_url                = r.apply_url,
+		why_fits                 = r.why_fits,
+		vibe_source              = r.vibe_source,
+		vibe_text                = r.vibe_text,
+		stretch_note             = r.stretch_note,
+		full_jd_mandate          = r.full_jd_mandate,
+		full_jd_responsibilities = r.full_jd_responsibilities,
+		full_jd_requirements     = r.full_jd_requirements,
+		full_jd_benefits         = r.full_jd_benefits,
+		feedback                 = fb,
+		is_new                   = r.is_new,
+		sort_order               = r.sort_order,
+		created_at               = r.created_at,
+		updated_at               = r.updated_at,
+	}
+}
+
+@(private="file")
+ROLE_SELECT_COLS :: `
+	r.id, r.profile_id, r.slug, r.company, r.title, r.comp_display, r.pay_max_k,
+	r.location, r.work_mode, r.fit_score, r.fit_tier, r.age_label, r.age_days,
+	r.stage, r.stage_note, r.source, r.org_note, r.apply_url, r.why_fits,
+	r.vibe_source, r.vibe_text, r.stretch_note, r.full_jd_mandate,
+	r.full_jd_responsibilities, r.full_jd_requirements, r.full_jd_benefits,
+	r.feedback, r.is_new, r.sort_order, r.created_at, r.updated_at`
+
+@(private="package")
+FTS_Source_Row :: struct {
+	company:         string,
+	title:           string,
+	why_fits:        string,
+	vibe_text:       string,
+	full_jd_mandate: string,
+	notes_text:      string,
+}
+
+@(private="package")
+sync_role_fts_locked :: proc(conn: ^db.DB, role_id: i64) -> db.Error {
+	if _, derr := db.exec(conn, "DELETE FROM roles_fts WHERE rowid = ?", db.arg(role_id)); !db.error_ok(derr) {
+		return derr
+	}
+	src, found, qerr := db.query_one(
+		FTS_Source_Row,
+		conn,
+		`SELECT r.company, r.title, r.why_fits, r.vibe_text, r.full_jd_mandate,
+		        COALESCE((SELECT GROUP_CONCAT(n.body, ' ') FROM role_notes n WHERE n.role_id = r.id), '') AS notes_text
+		 FROM roles r WHERE r.id = ?`,
+		db.arg(role_id),
+		allocator = context.temp_allocator,
+	)
+	if !db.error_ok(qerr) {
+		return qerr
+	}
+	if !found {
+		return {}
+	}
+	defer db.free_row(FTS_Source_Row, &src, context.temp_allocator)
+	_, ierr := db.exec(
+		conn,
+		`INSERT INTO roles_fts(rowid, company, title, why_fits, vibe_text, full_jd_mandate, notes_text)
+		 VALUES(?, ?, ?, ?, ?, ?, ?)`,
+		db.arg(role_id),
+		db.arg(src.company),
+		db.arg(src.title),
+		db.arg(src.why_fits),
+		db.arg(src.vibe_text),
+		db.arg(src.full_jd_mandate),
+		db.arg(src.notes_text),
+	)
+	return ierr
+}
+
+@(private="package")
+role_belongs_to_profile :: proc(conn: ^db.DB, profile_id: i64, role_id: i64) -> (bool, db.Error) {
+	_, found, err := db.query_one(
+		i64,
+		conn,
+		"SELECT id FROM roles WHERE id = ? AND profile_id = ?",
+		db.arg(role_id),
+		db.arg(profile_id),
+	)
+	return found, err
+}
+
+list_profiles :: proc(s: ^Store, allocator := context.allocator) -> ([]model.Profile, db.Error) {
+	if s == nil || s.conn == nil {
+		return nil, db.make_error(.Closed, "store is closed")
+	}
+	rows, err := db.query(
+		Profile_Row,
+		s.conn,
+		"SELECT id, slug, display_name, first_name, email, monogram, subtitle, quote_idx, created_at, updated_at FROM profiles ORDER BY id ASC",
+		allocator = allocator,
+	)
+	if !db.error_ok(err) || len(rows) == 0 {
+		return nil, err
+	}
+	out := make([]model.Profile, len(rows), allocator)
+	for r, i in rows {
+		out[i] = model.Profile{
+			id           = r.id,
+			slug         = r.slug,
+			display_name = r.display_name,
+			first_name   = r.first_name,
+			email        = r.email,
+			monogram     = r.monogram,
+			subtitle     = r.subtitle,
+			quote_idx    = r.quote_idx,
+			created_at   = r.created_at,
+			updated_at   = r.updated_at,
+		}
+	}
+	delete(rows, allocator)
+	return out, {}
+}
+
+@(private="file")
+make_slug :: proc(name: string, allocator := context.temp_allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, len(name) + 8, allocator)
+	prev_dash := false
+	for i in 0 ..< len(name) {
+		ch := name[i]
+		if ch >= 'A' && ch <= 'Z' {
+			strings.write_byte(&sb, ch + 32)
+			prev_dash = false
+		} else if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+			strings.write_byte(&sb, ch)
+			prev_dash = false
+		} else if !prev_dash && strings.builder_len(sb) > 0 {
+			strings.write_byte(&sb, '-')
+			prev_dash = true
+		}
+	}
+	res := strings.trim_right(strings.to_string(sb), "-")
+	if len(res) == 0 {
+		return "workspace"
+	}
+	return res
+}
+
+@(private="file")
+Create_Profile_Ctx :: struct {
+	slug:         string,
+	display_name: string,
+	first_name:   string,
+	email:        string,
+	monogram:     string,
+	subtitle:     string,
+	resume_label: string,
+	resume_mode:  model.Resume_Mode,
+	resume_file:  string,
+	resume_text:  string,
+	out_id:       i64,
+}
+
+create_profile :: proc(
+	s: ^Store,
+	display_name: string,
+	subtitle: string = "",
+	email: string = "",
+	slug: string = "",
+	resume_file: string = "",
+	resume_text: string = "",
+	resume_mode: model.Resume_Mode = .File,
+) -> (i64, db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, db.make_error(.Closed, "store is closed")
+	}
+	trimmed := strings.trim_space(display_name)
+	if len(trimmed) == 0 {
+		return 0, db.make_error(.Invalid_Arg, "profile name cannot be empty")
+	}
+	fields := strings.fields(trimmed, context.temp_allocator)
+	first := fields[0] if len(fields) > 0 else trimmed
+	mono := model.make_monogram(trimmed, context.temp_allocator)
+
+	base_slug := strings.trim_space(slug)
+	if len(base_slug) == 0 {
+		base_slug = make_slug(trimmed, context.temp_allocator)
+	}
+
+	eff_slug := base_slug
+	for suffix := 1; suffix < 1000; suffix += 1 {
+		_, exists, qerr := db.query_one(i64, s.conn, "SELECT id FROM profiles WHERE slug = ?", db.arg(eff_slug))
+		if !db.error_ok(qerr) {
+			return 0, qerr
+		}
+		if !exists {
+			break
+		}
+		eff_slug = fmt.tprintf("%s-%d", base_slug, suffix + 1)
+	}
+
+	ctx := Create_Profile_Ctx{
+		slug         = eff_slug,
+		display_name = trimmed,
+		first_name   = first,
+		email        = strings.trim_space(email),
+		monogram     = mono,
+		subtitle     = strings.trim_space(subtitle),
+		resume_label = fmt.tprintf("%s Primary Resume", trimmed),
+		resume_mode  = resume_mode,
+		resume_file  = strings.trim_space(resume_file),
+		resume_text  = resume_text,
+	}
+	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Create_Profile_Ctx)u
+		res, ierr := db.exec(
+			c,
+			`INSERT INTO profiles(slug, display_name, first_name, email, monogram, subtitle, quote_idx, created_at, updated_at)
+			 VALUES(?, ?, ?, ?, ?, ?, 0, datetime('now'), datetime('now'))`,
+			db.arg(p.slug),
+			db.arg(p.display_name),
+			db.arg(p.first_name),
+			db.arg(p.email),
+			db.arg(p.monogram),
+			db.arg(p.subtitle),
+		)
+		if !db.error_ok(ierr) {
+			return ierr
+		}
+		p.out_id = res.last_insert_rowid
+		_, rerr := db.exec(
+			c,
+			`INSERT INTO resumes(profile_id, label, mode, file_path, body_text, is_primary, enc_version, updated_at)
+			 VALUES(?, ?, ?, ?, ?, 1, 0, datetime('now'))`,
+			db.arg(p.out_id),
+			db.arg(p.resume_label),
+			db.arg(model.resume_mode_label(p.resume_mode)),
+			db.arg(p.resume_file),
+			db.arg(p.resume_text),
+		)
+		return rerr
+	})
+	return ctx.out_id, err
+}
+
+update_profile_quote_idx :: proc(s: ^Store, profile_id: i64, quote_idx: int) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	res, err := db.exec(
+		s.conn,
+		"UPDATE profiles SET quote_idx = ?, updated_at = datetime('now') WHERE id = ?",
+		db.arg(quote_idx),
+		db.arg(profile_id),
+	)
+	if !db.error_ok(err) {
+		return err
+	}
+	if res.rows_affected == 0 {
+		return db.make_error(.Not_Found, "profile not found")
+	}
+	return {}
+}
+
+@(private="file")
+Delete_Profile_Ctx :: struct {
+	profile_id: i64,
+}
+
+delete_profile :: proc(s: ^Store, profile_id: i64) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	ctx := Delete_Profile_Ctx{profile_id = profile_id}
+	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Delete_Profile_Ctx)u
+		if _, ferr := db.exec(
+			c,
+			"DELETE FROM roles_fts WHERE rowid IN (SELECT id FROM roles WHERE profile_id = ?)",
+			db.arg(p.profile_id),
+		); !db.error_ok(ferr) {
+			return ferr
+		}
+		res, derr := db.exec(c, "DELETE FROM profiles WHERE id = ?", db.arg(p.profile_id))
+		if !db.error_ok(derr) {
+			return derr
+		}
+		if res.rows_affected == 0 {
+			return db.make_error(.Not_Found, "profile not found")
+		}
+		return {}
+	})
+}
+
+list_roles :: proc(s: ^Store, profile_id: i64, allocator := context.allocator) -> ([]model.Role, db.Error) {
+	if s == nil || s.conn == nil {
+		return nil, db.make_error(.Closed, "store is closed")
+	}
+	sql := "SELECT " + ROLE_SELECT_COLS + " FROM roles r WHERE r.profile_id = ? ORDER BY r.fit_score DESC, r.id ASC"
+	rows, err := db.query(Role_Row, s.conn, sql, db.arg(profile_id), allocator = allocator)
+	if !db.error_ok(err) || len(rows) == 0 {
+		return nil, err
+	}
+	out := make([]model.Role, len(rows), allocator)
+	for &r, i in rows {
+		out[i] = role_from_row(&r, allocator)
+	}
+	delete(rows, allocator)
+	return out, {}
+}
+
+@(private="file")
+has_alnum_rune :: proc(s: string) -> bool {
+	i := 0
+	for i < len(s) {
+		r, sz := utf8.decode_rune_in_string(s[i:])
+		if sz <= 0 {
+			sz = 1
+		}
+		if unicode.is_letter(r) || unicode.is_digit(r) {
+			return true
+		}
+		i += sz
+	}
+	return false
+}
+
+@(private="file")
+sanitize_fts_tokens :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, len(raw) + 8, allocator)
+	prev_space := true
+	i := 0
+	for i < len(raw) {
+		r, sz := utf8.decode_rune_in_string(raw[i:])
+		if sz <= 0 {
+			sz = 1
+		}
+		if unicode.is_letter(r) || unicode.is_digit(r) {
+			strings.write_rune(&sb, r)
+			prev_space = false
+		} else if !prev_space {
+			strings.write_byte(&sb, ' ')
+			prev_space = true
+		}
+		i += sz
+	}
+	return strings.trim_space(strings.to_string(sb))
+}
+
+search_roles :: proc(
+	s: ^Store,
+	profile_id: i64,
+	filter: model.Role_Filter,
+	ignore_stage_filter := false,
+	allocator := context.allocator,
+) -> ([]model.Role, db.Error) {
+	if s == nil || s.conn == nil {
+		return nil, db.make_error(.Closed, "store is closed")
+	}
+
+	trimmed_q := strings.trim_space(filter.search)
+	use_fts := len(trimmed_q) > 0
+	fts_match := ""
+	if use_fts {
+		if !has_alnum_rune(trimmed_q) {
+			return nil, {}
+		}
+		cleaned := sanitize_fts_tokens(trimmed_q, context.temp_allocator)
+		if len(cleaned) == 0 {
+			return nil, {}
+		}
+		fts_match = db.escape_fts5_query(cleaned, prefix = true, allocator = context.temp_allocator)
+		if len(fts_match) == 0 {
+			return nil, {}
+		}
+	}
+
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, 512, context.temp_allocator)
+	args := make([dynamic]db.Value, 0, 8, context.temp_allocator)
+
+	strings.write_string(&sb, "SELECT ")
+	strings.write_string(&sb, ROLE_SELECT_COLS)
+	strings.write_string(&sb, " FROM roles r")
+	if use_fts {
+		strings.write_string(&sb, " JOIN roles_fts f ON f.rowid = r.id")
+	}
+	strings.write_string(&sb, " WHERE r.profile_id = ?")
+	append(&args, db.arg(profile_id))
+
+	if use_fts {
+		strings.write_string(&sb, " AND roles_fts MATCH ?")
+		append(&args, db.arg(fts_match))
+	}
+
+	switch filter.fit {
+	case .All:
+	case .Solid_Fit:
+		strings.write_string(&sb, " AND r.fit_tier = 'Solid Fit'")
+	case .Stretch:
+		strings.write_string(&sb, " AND r.fit_tier = 'Stretch'")
+	}
+
+	switch filter.work_mode {
+	case .Any:
+	case .Remote:
+		strings.write_string(&sb, " AND r.work_mode = 'Remote'")
+	case .Hybrid:
+		strings.write_string(&sb, " AND r.work_mode = 'Hybrid'")
+	}
+
+	switch filter.recency {
+	case .Any:
+	case .Days_3:
+		strings.write_string(&sb, " AND r.age_days <= 3")
+	case .Days_7:
+		strings.write_string(&sb, " AND r.age_days <= 7")
+	}
+
+	if !ignore_stage_filter {
+		if st, ok := filter.stage.?; ok {
+			strings.write_string(&sb, " AND r.stage = ?")
+			append(&args, db.arg(model.stage_label(st)))
+		}
+	}
+
+	switch filter.sort {
+	case .Best_Match:
+		strings.write_string(&sb, " ORDER BY r.fit_score DESC, r.id ASC")
+	case .Newest:
+		strings.write_string(&sb, " ORDER BY r.age_days ASC, r.fit_score DESC, r.id ASC")
+	case .Highest_Pay:
+		strings.write_string(&sb, " ORDER BY r.pay_max_k DESC, r.fit_score DESC, r.id ASC")
+	case .Company_AZ:
+		strings.write_string(&sb, " ORDER BY LOWER(r.company) ASC, r.id ASC")
+	case .Stage:
+		strings.write_string(&sb, " ORDER BY CASE r.stage WHEN 'Up Next' THEN 0 WHEN 'Applied' THEN 1 WHEN 'Interviewing' THEN 2 WHEN 'Offer' THEN 3 ELSE 4 END ASC, r.fit_score DESC, r.id ASC")
+	}
+
+	rows, err := db.query_slice(Role_Row, s.conn, strings.to_string(sb), args[:], allocator)
+	if !db.error_ok(err) || len(rows) == 0 {
+		return nil, err
+	}
+	out := make([]model.Role, len(rows), allocator)
+	for &r, i in rows {
+		out[i] = role_from_row(&r, allocator)
+	}
+	delete(rows, allocator)
+	return out, {}
+}
+
+@(private="file")
+Create_Role_Ctx :: struct {
+	profile_id: i64,
+	role:       model.Role,
+	out_id:     i64,
+}
+
+create_role :: proc(s: ^Store, profile_id: i64, role: model.Role) -> (i64, db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, db.make_error(.Closed, "store is closed")
+	}
+	ctx := Create_Role_Ctx{
+		profile_id = profile_id,
+		role       = role,
+	}
+	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Create_Role_Ctx)u
+		r := p.role
+		res, ierr := db.exec(
+			c,
+			`INSERT INTO roles(
+				profile_id, slug, company, title, comp_display, pay_max_k,
+				location, work_mode, fit_score, fit_tier, age_label, age_days,
+				stage, stage_note, source, org_note, apply_url, why_fits,
+				vibe_source, vibe_text, stretch_note, full_jd_mandate,
+				full_jd_responsibilities, full_jd_requirements, full_jd_benefits,
+				feedback, is_new, sort_order, created_at, updated_at
+			) VALUES(
+				?, ?, ?, ?, ?, ?,
+				?, ?, ?, ?, ?, ?,
+				?, ?, ?, ?, ?, ?,
+				?, ?, ?, ?,
+				?, ?, ?,
+				?, ?, ?, datetime('now'), datetime('now')
+			)`,
+			db.arg(p.profile_id),
+			db.arg(r.slug),
+			db.arg(r.company),
+			db.arg(r.title),
+			db.arg(r.comp_display),
+			db.arg(r.pay_max_k),
+			db.arg(r.location),
+			db.arg(model.work_mode_label(r.work_mode)),
+			db.arg(r.fit_score),
+			db.arg(model.fit_tier_label(r.fit_tier)),
+			db.arg(r.age_label),
+			db.arg(r.age_days),
+			db.arg(model.stage_label(r.stage)),
+			db.arg(r.stage_note),
+			db.arg(r.source),
+			db.arg(r.org_note),
+			db.arg(r.apply_url),
+			db.arg(r.why_fits),
+			db.arg(r.vibe_source),
+			db.arg(r.vibe_text),
+			db.arg(r.stretch_note),
+			db.arg(r.full_jd_mandate),
+			db.arg(r.full_jd_responsibilities),
+			db.arg(r.full_jd_requirements),
+			db.arg(r.full_jd_benefits),
+			db.arg(model.feedback_label(r.feedback)),
+			db.arg(r.is_new),
+			db.arg(r.sort_order),
+		)
+		if !db.error_ok(ierr) {
+			return ierr
+		}
+		p.out_id = res.last_insert_rowid
+		return sync_role_fts_locked(c, p.out_id)
+	})
+	return ctx.out_id, err
+}
+
+update_role_stage :: proc(
+	s: ^Store,
+	profile_id: i64,
+	role_id: i64,
+	stage: model.Stage,
+	stage_note: string = "",
+) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	res, err := db.exec(
+		s.conn,
+		"UPDATE roles SET stage = ?, stage_note = ?, updated_at = datetime('now') WHERE id = ? AND profile_id = ?",
+		db.arg(model.stage_label(stage)),
+		db.arg(stage_note),
+		db.arg(role_id),
+		db.arg(profile_id),
+	)
+	if !db.error_ok(err) {
+		return err
+	}
+	if res.rows_affected == 0 {
+		return db.make_error(.Not_Found, "role not found in profile")
+	}
+	return {}
+}
+
+@(private="file")
+Set_Feedback_Ctx :: struct {
+	profile_id: i64,
+	role_id:    i64,
+	kind:       model.Feedback_Kind,
+	reason:     string,
+}
+
+set_role_feedback :: proc(
+	s: ^Store,
+	profile_id: i64,
+	role_id: i64,
+	kind: model.Feedback_Kind,
+	reason: string = "",
+) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	ctx := Set_Feedback_Ctx{
+		profile_id = profile_id,
+		role_id    = role_id,
+		kind       = kind,
+		reason     = reason,
+	}
+	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Set_Feedback_Ctx)u
+		lbl := model.feedback_label(p.kind)
+		res, uerr := db.exec(
+			c,
+			"UPDATE roles SET feedback = ?, updated_at = datetime('now') WHERE id = ? AND profile_id = ?",
+			db.arg(lbl),
+			db.arg(p.role_id),
+			db.arg(p.profile_id),
+		)
+		if !db.error_ok(uerr) {
+			return uerr
+		}
+		if res.rows_affected == 0 {
+			return db.make_error(.Not_Found, "role not found in profile")
+		}
+		if p.kind != .None {
+			_, ierr := db.exec(
+				c,
+				"INSERT INTO feedback_events(profile_id, role_id, kind, reason, created_at) VALUES(?, ?, ?, ?, datetime('now'))",
+				db.arg(p.profile_id),
+				db.arg(p.role_id),
+				db.arg(lbl),
+				db.arg(p.reason),
+			)
+			return ierr
+		}
+		return {}
+	})
+}
