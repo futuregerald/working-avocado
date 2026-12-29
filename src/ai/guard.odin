@@ -329,6 +329,106 @@ validate_endpoint_url :: proc(
 	return .None, ""
 }
 
+validate_web_fetch_url :: proc(
+	raw_url: string,
+	resolver: DNS_Resolver_Proc = nil,
+	resolver_user: rawptr = nil,
+) -> (Guard_Error, string) {
+	trimmed := strings.trim_space(raw_url)
+	if len(trimmed) == 0 || len(trimmed) > 4096 {
+		return .Invalid_URL, "URL is empty or exceeds maximum length"
+	}
+	for i in 0 ..< len(trimmed) {
+		ch := trimmed[i]
+		if ch <= 0x20 || ch == 0x7f {
+			return .Invalid_URL, "URL contains invalid whitespace or control characters"
+		}
+	}
+
+	scheme_sep := strings.index(trimmed, "://")
+	if scheme_sep <= 0 {
+		return .Scheme_Blocked, "Only HTTPS URLs are permitted"
+	}
+	rest := trimmed[scheme_sep + 3:]
+	auth_end := len(rest)
+	for i in 0 ..< len(rest) {
+		ch := rest[i]
+		if ch == '/' || ch == '?' || ch == '#' {
+			auth_end = i
+			break
+		}
+	}
+	authority := rest[:auth_end]
+	if len(authority) == 0 || strings.index_byte(authority, '@') >= 0 || strings.index_byte(authority, '\\') >= 0 {
+		return .Invalid_URL, "Invalid URL authority or forbidden userinfo"
+	}
+
+	parsed, perr, _ := jnet.parse_url(trimmed)
+	if perr != .None || len(parsed.host) == 0 {
+		if perr == .Scheme_Blocked {
+			return .Scheme_Blocked, "Only HTTPS URLs are permitted"
+		}
+		return .Invalid_URL, "Invalid web fetch URL"
+	}
+
+	scheme := strings.to_lower(parsed.scheme, context.temp_allocator)
+	if scheme != "https" {
+		return .Scheme_Blocked, "Only HTTPS URLs are permitted for web discovery"
+	}
+
+	host := strings.to_lower(parsed.host, context.temp_allocator)
+	if strings.has_suffix(host, ".") {
+		return .Invalid_URL, "Trailing dot hostnames are not permitted"
+	}
+	if host == "localhost" ||
+		strings.has_suffix(host, ".localhost") ||
+		strings.has_suffix(host, ".local") ||
+		strings.has_suffix(host, ".internal") {
+		return .Private_IP_Blocked, "Local or internal hostnames are blocked"
+	}
+	if looks_like_non_canonical_ipv4(host) {
+		return .Private_IP_Blocked, "Non-canonical IPv4 hostnames are not permitted"
+	}
+
+	unwrapped_host := host
+	if strings.has_prefix(host, "[") && strings.has_suffix(host, "]") && len(host) > 2 {
+		unwrapped_host = host[1:len(host) - 1]
+	}
+
+	if addr := net.parse_address(unwrapped_host); addr != nil {
+		blocked, is_loop := is_blocked_ip(addr, false)
+		if blocked {
+			if is_loop {
+				return .Loopback_Not_Allowed, "Loopback addresses are blocked for web discovery"
+			}
+			return .Private_IP_Blocked, "Private, link-local, or reserved IP addresses are blocked"
+		}
+		return .None, ""
+	}
+
+	addrs: []net.Address
+	resolved_ok: bool
+	if resolver != nil {
+		addrs, resolved_ok = resolver(resolver_user, host, context.temp_allocator)
+	} else {
+		addrs, resolved_ok = os_resolve_host_ips(host, context.temp_allocator)
+	}
+	if !resolved_ok || len(addrs) == 0 {
+		return .DNS_Failed, "Failed to resolve web hostname"
+	}
+
+	for a in addrs {
+		blocked, is_loop := is_blocked_ip(a, false)
+		if blocked {
+			if is_loop {
+				return .Loopback_Not_Allowed, "Hostname resolved to loopback address"
+			}
+			return .Private_IP_Blocked, "Hostname resolved to a blocked private or reserved IP"
+		}
+	}
+	return .None, ""
+}
+
 is_loopback_endpoint_url :: proc(
 	raw_url: string,
 	resolver: DNS_Resolver_Proc = nil,

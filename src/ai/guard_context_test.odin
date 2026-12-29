@@ -127,6 +127,46 @@ test_ssrf_guard_matrix :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_validate_web_fetch_url_matrix :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	pub_ip := [1]net.Address{net.IP4_Address{104, 18, 7, 192}}
+	priv_ip := [1]net.Address{net.IP4_Address{10, 1, 2, 3}}
+	entries := [?]Mock_DNS_Entry{
+		{host = "api.ashbyhq.com", addrs = pub_ip[:]},
+		{host = "blog.example.com", addrs = pub_ip[:]},
+		{host = "rebind.example.com", addrs = priv_ip[:]},
+	}
+	dns := Mock_DNS{entries = entries[:]}
+
+	g1, _ := validate_web_fetch_url("https://api.ashbyhq.com/posting-api/job-board/acme?includeCompensation=true", mock_dns_resolve, &dns)
+	testing.expect_value(t, g1, Guard_Error.None)
+
+	g2, _ := validate_web_fetch_url("https://blog.example.com/@eng/careers?page=2#openings", mock_dns_resolve, &dns)
+	testing.expect_value(t, g2, Guard_Error.None)
+
+	blocked := [?]string{
+		"http://api.ashbyhq.com/posting-api/job-board/acme",
+		"file:///etc/passwd",
+		"https://127.0.0.1/jobs",
+		"https://169.254.169.254/latest/meta-data",
+		"https://10.0.0.1/jobs",
+		"https://[::1]/jobs",
+		"https://rebind.example.com/jobs",
+		"https://user@api.ashbyhq.com/jobs",
+		"https://api.ashbyhq.com\\@evil.example.com/jobs",
+		"https://sub.localhost/jobs",
+		"https://printer.local/jobs",
+		"https://service.internal/jobs",
+		"https://api.ashbyhq.com./jobs",
+	}
+	for u in blocked {
+		ge, _ := validate_web_fetch_url(u, mock_dns_resolve, &dns)
+		testing.expectf(t, ge != .None, "expected web fetch URL %q to be blocked", u)
+	}
+}
+
+@(test)
 test_context_builder_opt_in_and_injection_neutralization :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
