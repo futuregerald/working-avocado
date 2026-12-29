@@ -1,7 +1,6 @@
 package wa_ui
 
 import "core:fmt"
-import "core:strings"
 import "jatelo:anim"
 import cav "jatelo:cavendish"
 import "jatelo:render"
@@ -180,7 +179,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		append(&msg_nodes, ui.col(
 			avocado_resting(36),
 			ui.text("Quiet counsel on this role", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
-			ui.text("Ask about role fit, interview angles, or outreach. Only opted-in notes and vault items are included.", st = ui.Style{font_size = 12.0, color = p.fg_mute}),
+			ui.text("Ask about role fit, interview angles, or outreach. Only opted-in notes and vault items are included.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg_mute}),
 			ui.col(
 				cav.button(cav.Button_Props{
 					key      = "ask-chip-fit",
@@ -208,17 +207,17 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 				}),
 				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Start},
 			),
-			st = ui.Style{gap = f32(8), padding = f32(12), align_items = .Start},
+			st = ui.Style{gap = f32(8), padding = f32(12), width = inner_w - 8, align_items = .Stretch},
 		))
 	} else {
-		for m, idx in st.ask_messages {
+		for m in st.ask_messages {
 			is_user := m.role == .User
 			lbl := "You" if is_user else "Avocado"
 			bubble_bg := p.bg_subtle if is_user else p.surface
 			bubble_border := p.border if is_user else p.line
 			append(&msg_nodes, scene.col(
 				ui.text(lbl, st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
-				ui.text(m.content, st = ui.Style{font_size = 12.5, color = p.fg}),
+				ui.text(m.content, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg}),
 				spacing      = 4,
 				padding      = scene.pad(10),
 				bg           = bubble_bg,
@@ -227,7 +226,6 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 				border_color = bubble_border,
 				cross_align  = .Stretch,
 			))
-			_ = idx
 		}
 		if st.ask_busy || len(st.ask_streaming_reply) > 0 {
 			reply_txt := st.ask_streaming_reply if len(st.ask_streaming_reply) > 0 else "Thinking..."
@@ -237,7 +235,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 					cav.pill(cav.Pill_Props{label = "Streaming", tone = .Yellow, compact = true}),
 					st = ui.Style{gap = f32(6), align_items = .Center},
 				),
-				ui.text(reply_txt, st = ui.Style{font_size = 12.5, color = p.fg}),
+				ui.text(reply_txt, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg}),
 				spacing      = 4,
 				padding      = scene.pad(10),
 				bg           = p.surface,
@@ -252,7 +250,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	if len(st.ask_error_text) > 0 {
 		append(&msg_nodes, scene.col(
 			ui.text("Could not complete request", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.coral}),
-			ui.text(st.ask_error_text, st = ui.Style{font_size = 12.0, color = p.fg}),
+			ui.text(st.ask_error_text, wrap = true, st = ui.Style{font_size = 12.0, color = p.fg}),
 			spacing      = 4,
 			padding      = scene.pad(10),
 			bg           = p.bg_subtle,

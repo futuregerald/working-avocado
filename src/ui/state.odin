@@ -767,26 +767,6 @@ trigger_primary_dock_action :: proc(st: ^App_State) {
 	}
 }
 
-draft_cover_letter_for_selected :: proc(st: ^App_State) {
-	if st == nil {
-		return
-	}
-	prof, pok := active_profile(st)
-	role, rok := selected_role(st)
-	if !pok || !rok {
-		return
-	}
-	draft := fmt.tprintf(
-		"Hi %s team,\n\nI was drawn to the %s role because of %s\n\nMy background aligns closely with this scope, and I would welcome a concise conversation about how I can contribute to your upcoming roadmap.\n\nBest,\n%s",
-		role.company,
-		role.title,
-		role.why_fits if len(role.why_fits) > 0 else "the clarity of your team's mission.",
-		prof.display_name,
-	)
-	set_owned_str(&st.cover_letter_draft, draft, st.allocator)
-	show_toast(st, "Draft ready to review and save", "", .Info)
-}
-
 process_pending_file_pick :: proc(st: ^App_State) {
 	if st == nil || st.db_store == nil {
 		return
