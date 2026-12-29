@@ -9,11 +9,21 @@ import "core:time"
 import jatelo "jatelo:."
 import cav "jatelo:cavendish"
 import "jatelo:db"
+import jnet "jatelo:net"
 import "jatelo:scene"
 import "jatelo:ui"
+import "../ai"
 import "../model"
+import "../sec"
 import store "../store"
 import "../sys"
+
+AI_Run_Purpose :: enum u8 {
+	None,
+	Ask_Chat,
+	Cover_Letter,
+	Health_Check,
+}
 
 Workspace_View :: enum u8 {
 	Workbench,
@@ -39,6 +49,13 @@ Overview_Sub_View :: enum u8 {
 App_State :: struct {
 	db_store:             ^store.Store,
 	plat:                 sys.Platform_Ops,
+	secrets:              sec.Secret_Store,
+	ai_transport:         jnet.Transport,
+	acp_override_cmd:     []string,
+	op_runner:            sec.Op_Runner_Proc,
+	op_runner_user:       rawptr,
+	ai_session:           ai.Async_Session,
+	ai_active_purpose:    AI_Run_Purpose,
 	file_pick:            sys.File_Pick_Slot,
 	settings:             model.App_Settings,
 	profiles:             [dynamic]model.Profile,
@@ -70,8 +87,27 @@ App_State :: struct {
 	settings_modal_open:  bool,
 	shortcuts_modal_open: bool,
 	palette_open:         bool,
+	ask_drawer_open:      bool,
 	palette_query:        cav.Drag_Text_Buf,
 	drag_state:           cav.Drag_State,
+
+	ask_messages:         [dynamic]ai.Chat_Message,
+	ask_prompt_draft:     string,
+	ask_streaming_reply:  string,
+	ask_error_text:       string,
+	ask_busy:             bool,
+
+	letter_generating:        bool,
+	letter_received_delta:    bool,
+	letter_prev_draft:        string,
+	letter_target_role_id:    i64,
+	letter_target_profile_id: i64,
+
+	settings_api_key_draft: string,
+	settings_has_saved_key: bool,
+	settings_conn_status:   string,
+	settings_conn_ok:       Maybe(bool),
+	settings_conn_testing:  bool,
 
 	open_prep_idx:        int,
 	new_note_draft:       string,
@@ -195,10 +231,27 @@ app_state_init :: proc(
 	plat: sys.Platform_Ops,
 	init_dark_override: Maybe(bool) = nil,
 	allocator := context.allocator,
+	secrets: sec.Secret_Store = {},
+	ai_transport: jnet.Transport = {},
+	acp_override_cmd: []string = nil,
 ) {
+	eff_transport := ai_transport
+	if eff_transport.send == nil {
+		eff_transport = jnet.default_transport()
+	}
+	override_copy: []string = nil
+	if len(acp_override_cmd) > 0 {
+		override_copy = make([]string, len(acp_override_cmd), allocator)
+		for a, i in acp_override_cmd {
+			override_copy[i] = strings.clone(a, allocator)
+		}
+	}
 	st^ = App_State{
 		db_store              = db_store,
 		plat                  = plat,
+		secrets               = secrets,
+		ai_transport          = eff_transport,
+		acp_override_cmd      = override_copy,
 		profiles              = make([dynamic]model.Profile, 0, 4, allocator),
 		roles                 = make([dynamic]model.Role, 0, 16, allocator),
 		visible_role_indices  = make([dynamic]int, 0, 16, allocator),
@@ -207,10 +260,12 @@ app_state_init :: proc(
 		notes                 = make([dynamic]model.Role_Note, 0, 8, allocator),
 		prep_items            = make([dynamic]model.Prep_Item, 0, 8, allocator),
 		vault_items           = make([dynamic]model.Offer_Vault_Item, 0, 8, allocator),
+		ask_messages          = make([dynamic]ai.Chat_Message, 0, 8, allocator),
 		prev_text_area_ids    = make([dynamic]scene.Widget_ID, 0, 16, allocator),
 		curr_text_area_ids    = make([dynamic]scene.Widget_ID, 0, 16, allocator),
 		allocator             = allocator,
 	}
+	ai.session_init(&st.ai_session, allocator)
 	if db_store != nil {
 		loaded, err := store.load_settings(db_store, allocator)
 		if db.error_ok(err) {
@@ -226,6 +281,7 @@ app_state_init :: proc(
 		st.settings.dark_theme = dark_ov
 	}
 
+	app_state_refresh_saved_key_status(st)
 	app_state_reload_profiles(st)
 }
 
@@ -234,6 +290,25 @@ app_state_destroy :: proc(st: ^App_State) {
 		return
 	}
 	a := st.allocator
+	ai.session_destroy(&st.ai_session)
+	if len(st.acp_override_cmd) > 0 {
+		for s in st.acp_override_cmd {
+			if len(s) > 0 { delete(s, a) }
+		}
+		delete(st.acp_override_cmd, a)
+		st.acp_override_cmd = nil
+	}
+	for i in 0 ..< len(st.ask_messages) {
+		ai.destroy_chat_message(&st.ask_messages[i], a)
+	}
+	delete(st.ask_messages)
+	set_owned_str(&st.ask_prompt_draft, "", a)
+	set_owned_str(&st.ask_streaming_reply, "", a)
+	set_owned_str(&st.ask_error_text, "", a)
+	set_owned_str(&st.letter_prev_draft, "", a)
+	sec.wipe_string(&st.settings_api_key_draft, a)
+	set_owned_str(&st.settings_conn_status, "", a)
+
 	clear_profiles(st)
 	delete(st.profiles)
 	clear_roles(st)
@@ -565,6 +640,8 @@ app_state_select_profile :: proc(st: ^App_State, profile_id: i64) {
 	}
 	for p, i in st.profiles {
 		if p.id == profile_id {
+			app_state_cancel_ai(st)
+			app_state_clear_ask_chat(st)
 			st.active_profile_idx = i
 			st.settings.active_profile_id = p.id
 			st.filter = {}
@@ -659,7 +736,7 @@ has_open_overlay :: proc(st: ^App_State, fc: ^ui.Frame_Ctx = nil) -> bool {
 	if st == nil {
 		return false
 	}
-	if st.palette_open || st.shortcuts_modal_open || st.settings_modal_open || st.filter_popover_open || st.dock_stage_pop_open {
+	if st.palette_open || st.shortcuts_modal_open || st.settings_modal_open || st.ask_drawer_open || st.filter_popover_open || st.dock_stage_pop_open {
 		return true
 	}
 	return has_open_select(fc)
@@ -785,6 +862,8 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 			st.shortcuts_modal_open = false
 		} else if st.settings_modal_open {
 			st.settings_modal_open = false
+		} else if st.ask_drawer_open {
+			st.ask_drawer_open = false
 		} else if st.filter_popover_open {
 			st.filter_popover_open = false
 		} else if st.dock_stage_pop_open {
@@ -921,4 +1000,447 @@ parse_i64_loose :: proc(s: string) -> i64 {
 	}
 	v, ok := strconv.parse_i64(cleaned)
 	return v if (ok && v > 0) else 0
+}
+
+app_state_active_provider :: proc(st: ^App_State) -> ai.Provider_Kind {
+	if st == nil {
+		return .ACP_Claude
+	}
+	eng := strings.trim_space(st.settings.ai_engine)
+	mode := strings.trim_space(st.settings.provider_mode)
+
+	switch eng {
+	case "acp-claude", "Claude Code (local)", "Claude Code (ACP)":
+		if mode != "direct" { return .ACP_Claude }
+	case "acp-antigravity", "Antigravity (local)", "Antigravity (ACP)":
+		if mode != "direct" { return .ACP_Antigravity }
+	case "acp-custom", "Custom ACP":
+		if mode != "direct" { return .ACP_Custom }
+	case "api-anthropic", "Anthropic":
+		return .Direct_Anthropic
+	case "api-openai", "OpenAI / Local":
+		return .Direct_OpenAI
+	case "api-gemini", "Google Gemini":
+		return .Direct_Gemini
+	}
+	if mode == "direct" {
+		return .Direct_Anthropic
+	}
+	return .ACP_Claude
+}
+
+app_state_refresh_saved_key_status :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	prov := app_state_active_provider(st)
+	if ai.provider_is_acp(prov) || st.secrets.get == nil {
+		st.settings_has_saved_key = false
+		return
+	}
+	acct := ai.provider_keychain_account(prov)
+	if len(acct) == 0 {
+		st.settings_has_saved_key = false
+		return
+	}
+	val, err := st.secrets.get(st.secrets.user, sec.SERVICE_NAME, acct, context.temp_allocator)
+	if err == .None {
+		st.settings_has_saved_key = len(val) > 0
+		val_mut := val
+		sec.wipe_bytes(transmute([]u8)val_mut)
+		return
+	}
+	st.settings_has_saved_key = false
+}
+
+app_state_save_api_key :: proc(st: ^App_State) -> (bool, string) {
+	if st == nil {
+		return false, "State unavailable"
+	}
+	prov := app_state_active_provider(st)
+	acct := ai.provider_keychain_account(prov)
+	if len(acct) == 0 {
+		return false, "Selected provider does not use an API key"
+	}
+	trimmed := strings.trim_space(st.settings_api_key_draft)
+	if len(trimmed) == 0 {
+		return false, "Enter an API key first"
+	}
+	if st.secrets.set == nil {
+		return false, "System Keychain backend unavailable"
+	}
+	serr := st.secrets.set(st.secrets.user, sec.SERVICE_NAME, acct, trimmed)
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	if serr != .None {
+		return false, "Failed to save key in System Keychain"
+	}
+	st.settings_has_saved_key = true
+	return true, "Saved in System Keychain"
+}
+
+app_state_clear_api_key :: proc(st: ^App_State) -> (bool, string) {
+	if st == nil {
+		return false, "State unavailable"
+	}
+	prov := app_state_active_provider(st)
+	acct := ai.provider_keychain_account(prov)
+	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
+	if len(acct) == 0 || st.secrets.del == nil {
+		st.settings_has_saved_key = false
+		return false, "No saved key to remove"
+	}
+	_ = st.secrets.del(st.secrets.user, sec.SERVICE_NAME, acct)
+	st.settings_has_saved_key = false
+	return true, "Removed key from System Keychain"
+}
+
+app_state_resolve_ai_config :: proc(st: ^App_State, allocator := context.temp_allocator) -> (ai.Inference_Config, sec.Sec_Error, string) {
+	if st == nil {
+		return {}, .Invalid_Input, "App state unavailable"
+	}
+	prov := app_state_active_provider(st)
+	cfg := ai.Inference_Config{
+		provider             = prov,
+		model                = strings.clone(strings.trim_space(st.settings.ai_model), allocator),
+		base_url             = strings.clone(strings.trim_space(st.settings.custom_base_url), allocator),
+		allow_local_loopback = st.settings.allow_local_endpoint,
+		custom_acp_cmd       = strings.clone(strings.trim_space(st.settings.custom_acp_cmd), allocator),
+		timeout_ms           = 90_000,
+	}
+
+	if ai.provider_is_acp(prov) {
+		if len(st.acp_override_cmd) == 0 {
+			if _, ok := ai.acp_build_command(cfg, context.temp_allocator); !ok {
+				ai.destroy_inference_config(&cfg, allocator)
+				return {}, .Invalid_Input, "Enter a valid local ACP command in Private & Local settings"
+			}
+		}
+		return cfg, .None, ""
+	}
+
+	if len(cfg.model) > 0 && !ai.validate_model_id(cfg.model) {
+		ai.destroy_inference_config(&cfg, allocator)
+		return {}, .Invalid_Input, "Model identifier contains unsupported characters"
+	}
+
+	allow_empty_key := false
+	if prov == .Direct_OpenAI && len(cfg.base_url) > 0 {
+		ge, gm := ai.validate_endpoint_url(
+			cfg.base_url,
+			cfg.allow_local_loopback,
+			st.ai_session.dns_resolver,
+			st.ai_session.dns_resolver_user,
+		)
+		if ge != .None {
+			ai.destroy_inference_config(&cfg, allocator)
+			return {}, .Invalid_Input, gm
+		}
+		if cfg.allow_local_loopback {
+			allow_empty_key = true
+		}
+	}
+
+	if st.settings.vault_mode == "1password" {
+		op_ref := strings.trim_space(st.settings.op_secret_ref)
+		if len(op_ref) == 0 {
+			if allow_empty_key {
+				return cfg, .None, ""
+			}
+			ai.destroy_inference_config(&cfg, allocator)
+			return {}, .Not_Found, "Enter a 1Password op://Vault/Item/field reference in Private & Local settings"
+		}
+		resolved, rerr := sec.resolve_op_uri(op_ref, st.op_runner, st.op_runner_user, 10_000, allocator)
+		if rerr != .None {
+			ai.destroy_inference_config(&cfg, allocator)
+			msg := "Unable to resolve 1Password reference"
+			switch rerr {
+			case .Invalid_Input:  msg = "Invalid 1Password reference; expected op://Vault/Item/field"
+			case .Not_Installed:  msg = "1Password CLI (op) is not installed on PATH"
+			case .Timeout:        msg = "1Password CLI timed out waiting for authentication"
+			case .Process_Failed: msg = "1Password CLI failed to read the secret reference"
+			case .None, .Not_Found, .Access_Denied, .Backend_Unavailable, .Crypto_Failed, .Tampered:
+			}
+			return {}, rerr, msg
+		}
+		cfg.api_key = resolved
+		return cfg, .None, ""
+	}
+
+	acct := ai.provider_keychain_account(prov)
+	if st.secrets.get == nil {
+		if allow_empty_key {
+			return cfg, .None, ""
+		}
+		ai.destroy_inference_config(&cfg, allocator)
+		return {}, .Backend_Unavailable, "System Keychain backend is unavailable"
+	}
+	key_val, gerr := st.secrets.get(st.secrets.user, sec.SERVICE_NAME, acct, allocator)
+	if gerr != .None {
+		if allow_empty_key && gerr == .Not_Found {
+			return cfg, .None, ""
+		}
+		ai.destroy_inference_config(&cfg, allocator)
+		if gerr == .Not_Found {
+			return {}, .Not_Found, fmt.tprintf("Save your %s API key in Private & Local settings", ai.provider_display_name(prov))
+		}
+		return {}, gerr, "Unable to read API key from System Keychain"
+	}
+	cfg.api_key = key_val
+	return cfg, .None, ""
+}
+
+app_state_build_role_context :: proc(st: ^App_State, mode: ai.Prompt_Mode, allocator := context.temp_allocator) -> ai.Built_Context {
+	prof, pok := active_profile(st)
+	role, rok := selected_role(st)
+	ctx := ai.Role_Prompt_Context{
+		profile     = prof^ if pok else model.Profile{},
+		role        = role^ if rok else model.Role{},
+		has_role    = rok,
+		resume      = st.primary_resume,
+		has_resume  = st.has_primary_resume,
+		notes       = st.notes[:],
+		vault_items = st.vault_items[:],
+	}
+	return ai.build_role_prompt_context(ctx, mode, allocator)
+}
+
+app_state_clear_ask_chat :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	if st.ai_active_purpose == .Ask_Chat {
+		app_state_cancel_ai(st)
+	}
+	for i in 0 ..< len(st.ask_messages) {
+		ai.destroy_chat_message(&st.ask_messages[i], st.allocator)
+	}
+	clear(&st.ask_messages)
+	set_owned_str(&st.ask_streaming_reply, "", st.allocator)
+	set_owned_str(&st.ask_error_text, "", st.allocator)
+}
+
+app_state_cancel_ai :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	ai.session_cancel(&st.ai_session)
+	st.ask_busy = false
+	if st.letter_generating {
+		if !st.letter_received_delta && len(st.letter_prev_draft) > 0 {
+			set_owned_str(&st.cover_letter_draft, st.letter_prev_draft, st.allocator)
+		}
+		st.letter_generating = false
+		st.letter_received_delta = false
+		set_owned_str(&st.letter_prev_draft, "", st.allocator)
+	}
+	if st.settings_conn_testing {
+		st.settings_conn_testing = false
+		st.settings_conn_ok = false
+		set_owned_str(&st.settings_conn_status, "Connection test cancelled", st.allocator)
+	}
+	st.ai_active_purpose = .None
+}
+
+app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
+	if st == nil {
+		return
+	}
+	trimmed := strings.trim_space(prompt)
+	if len(trimmed) == 0 {
+		return
+	}
+	cfg, cerr, cmsg := app_state_resolve_ai_config(st, context.temp_allocator)
+	if cerr != .None {
+		set_owned_str(&st.ask_error_text, cmsg, st.allocator)
+		return
+	}
+	defer ai.destroy_inference_config(&cfg, context.temp_allocator)
+
+	built := app_state_build_role_context(st, .Ask_Avocado, context.temp_allocator)
+
+	append(&st.ask_messages, ai.Chat_Message{
+		role    = .User,
+		content = strings.clone(trimmed, st.allocator),
+	})
+	set_owned_str(&st.ask_prompt_draft, "", st.allocator)
+	set_owned_str(&st.ask_streaming_reply, "", st.allocator)
+	set_owned_str(&st.ask_error_text, "", st.allocator)
+	st.ask_busy = true
+	st.ai_active_purpose = .Ask_Chat
+
+	ai.session_start_prompt(
+		&st.ai_session,
+		cfg,
+		ai.Prompt_Request{
+			system_prompt = built.system_prompt,
+			messages      = st.ask_messages[:],
+			max_tokens    = 1500,
+		},
+		st.ai_transport,
+		st.acp_override_cmd,
+	)
+}
+
+app_state_draft_cover_letter_ai :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	prof, pok := active_profile(st)
+	role, rok := selected_role(st)
+	if !pok || !rok {
+		return
+	}
+	cfg, cerr, cmsg := app_state_resolve_ai_config(st, context.temp_allocator)
+	if cerr != .None {
+		show_toast(st, "Configure AI in Private & Local", cmsg, .Warning)
+		return
+	}
+	defer ai.destroy_inference_config(&cfg, context.temp_allocator)
+
+	built := app_state_build_role_context(st, .Cover_Letter, context.temp_allocator)
+	user_msg := fmt.tprintf("Draft a tailored, concise cover letter for the %s role at %s.", role.title, role.company)
+	msgs := [1]ai.Chat_Message{{role = .User, content = user_msg}}
+
+	set_owned_str(&st.letter_prev_draft, st.cover_letter_draft, st.allocator)
+	set_owned_str(&st.cover_letter_draft, "", st.allocator)
+	st.letter_generating = true
+	st.letter_received_delta = false
+	st.letter_target_profile_id = prof.id
+	st.letter_target_role_id = role.id
+	st.ai_active_purpose = .Cover_Letter
+
+	ai.session_start_prompt(
+		&st.ai_session,
+		cfg,
+		ai.Prompt_Request{
+			system_prompt = built.system_prompt,
+			messages      = msgs[:],
+			max_tokens    = 1200,
+		},
+		st.ai_transport,
+		st.acp_override_cmd,
+	)
+}
+
+app_state_test_ai_connection :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	cfg, cerr, cmsg := app_state_resolve_ai_config(st, context.temp_allocator)
+	if cerr != .None {
+		st.settings_conn_testing = false
+		st.settings_conn_ok = false
+		set_owned_str(&st.settings_conn_status, cmsg, st.allocator)
+		return
+	}
+	defer ai.destroy_inference_config(&cfg, context.temp_allocator)
+
+	st.settings_conn_testing = true
+	st.settings_conn_ok = nil
+	set_owned_str(&st.settings_conn_status, "Testing connection...", st.allocator)
+	st.ai_active_purpose = .Health_Check
+
+	ai.session_start_health_check(&st.ai_session, cfg, st.ai_transport, st.acp_override_cmd)
+}
+
+app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
+	if st == nil || st.ai_active_purpose == .None {
+		return
+	}
+	evs := make([dynamic]ai.Stream_Event, 0, 8, context.temp_allocator)
+	count, _ := ai.session_poll_events(&st.ai_session, &evs, context.temp_allocator)
+	if count == 0 {
+		return
+	}
+
+	for ev in evs {
+		switch st.ai_active_purpose {
+		case .None:
+		case .Ask_Chat:
+			switch ev.kind {
+			case .Delta:
+				joined := strings.concatenate({st.ask_streaming_reply, ev.text}, context.temp_allocator)
+				set_owned_str(&st.ask_streaming_reply, joined, st.allocator)
+			case .Tool_Use:
+			case .Done:
+				if len(strings.trim_space(st.ask_streaming_reply)) > 0 {
+					append(&st.ask_messages, ai.Chat_Message{
+						role    = .Assistant,
+						content = strings.clone(st.ask_streaming_reply, st.allocator),
+					})
+				}
+				set_owned_str(&st.ask_streaming_reply, "", st.allocator)
+				st.ask_busy = false
+				st.ai_active_purpose = .None
+			case .Error:
+				set_owned_str(&st.ask_error_text, ev.err_msg, st.allocator)
+				set_owned_str(&st.ask_streaming_reply, "", st.allocator)
+				st.ask_busy = false
+				st.ai_active_purpose = .None
+			}
+		case .Cover_Letter:
+			prof, pok := active_profile(st)
+			role, rok := selected_role(st)
+			still_matches := pok && rok && prof.id == st.letter_target_profile_id && role.id == st.letter_target_role_id
+			switch ev.kind {
+			case .Delta:
+				if still_matches {
+					joined := strings.concatenate({st.cover_letter_draft, ev.text}, context.temp_allocator)
+					set_owned_str(&st.cover_letter_draft, joined, st.allocator)
+					st.letter_received_delta = true
+				}
+			case .Tool_Use:
+			case .Done:
+				st.letter_generating = false
+				st.ai_active_purpose = .None
+				if still_matches && len(strings.trim_space(st.cover_letter_draft)) > 0 {
+					if st.db_store != nil {
+						if serr := store.upsert_cover_letter(st.db_store, prof.id, role.id, st.cover_letter_draft, true); db.error_ok(serr) {
+							app_state_reload_selected_role_details(st)
+							app_state_reload_summaries(st)
+						}
+					}
+					if fc != nil {
+						scene.clipboard_set(&fc.sctx, st.cover_letter_draft)
+					}
+					show_toast(st, "Tailored cover letter saved & copied", role.company, .Success)
+				} else if still_matches && !st.letter_received_delta && len(st.letter_prev_draft) > 0 {
+					set_owned_str(&st.cover_letter_draft, st.letter_prev_draft, st.allocator)
+				}
+				st.letter_received_delta = false
+				set_owned_str(&st.letter_prev_draft, "", st.allocator)
+			case .Error:
+				if still_matches && !st.letter_received_delta {
+					set_owned_str(&st.cover_letter_draft, st.letter_prev_draft, st.allocator)
+				}
+				st.letter_generating = false
+				st.letter_received_delta = false
+				set_owned_str(&st.letter_prev_draft, "", st.allocator)
+				st.ai_active_purpose = .None
+				show_toast(st, "Cover letter generation failed", ev.err_msg, .Warning)
+			}
+		case .Health_Check:
+			switch ev.kind {
+			case .Delta:
+				set_owned_str(&st.settings_conn_status, ev.text, st.allocator)
+			case .Tool_Use:
+			case .Done:
+				st.settings_conn_testing = false
+				st.settings_conn_ok = true
+				if len(st.settings_conn_status) == 0 {
+					set_owned_str(&st.settings_conn_status, "Connection verified", st.allocator)
+				}
+				st.ai_active_purpose = .None
+			case .Error:
+				st.settings_conn_testing = false
+				st.settings_conn_ok = false
+				set_owned_str(&st.settings_conn_status, ev.err_msg, st.allocator)
+				st.ai_active_purpose = .None
+			}
+		}
+	}
+
+	if fc != nil && fc.sctx.widgets != nil {
+		scene.widget_request_frame_at(&fc.sctx, 1)
+	}
 }

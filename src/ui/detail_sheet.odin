@@ -143,7 +143,13 @@ on_cover_letter_change :: proc(val: string, user: rawptr) {
 @(private="file")
 on_draft_cover_letter :: proc(user: rawptr) {
 	st := cast(^App_State)user
-	draft_cover_letter_for_selected(st)
+	app_state_draft_cover_letter_ai(st)
+}
+
+@(private="file")
+on_cancel_cover_letter :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_cancel_ai(st)
 }
 
 @(private="file")
@@ -899,26 +905,37 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 	resume_card := build_resume_editor_card(st, inner_w)
 
 	register_text_area_id(st, fc, "cover-letter-area")
+	letter_hdr_actions := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+	append(&letter_hdr_actions, ui.text("Cover Letter", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}))
+	append(&letter_hdr_actions, cav.pill(cav.Pill_Props{
+		label   = "Drafting" if st.letter_generating else ("Saved" if (st.has_cover_letter && st.cover_letter.saved) else "Draft"),
+		tone    = .Yellow if st.letter_generating else (.Green if (st.has_cover_letter && st.cover_letter.saved) else .Neutral),
+		compact = true,
+	}))
+	append(&letter_hdr_actions, ui.flex_spacer())
+	if st.letter_generating {
+		append(&letter_hdr_actions, cav.button(cav.Button_Props{
+			key      = "letter-cancel-btn",
+			label    = "Cancel",
+			icon     = .Close,
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_cancel_cover_letter, st),
+		}))
+	} else {
+		append(&letter_hdr_actions, cav.button(cav.Button_Props{
+			key      = "letter-draft-btn",
+			label    = "Draft tailored letter",
+			icon     = .Sparkles,
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_draft_cover_letter, st),
+		}))
+	}
+
 	letter_card := cav.card(
 		cav.Card_Props{key = "cover-letter-card", tier = .Hairline, padding = 14, gap = 10},
-		ui.row(
-			ui.text("Cover Letter", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
-			cav.pill(cav.Pill_Props{
-				label   = "Saved" if (st.has_cover_letter && st.cover_letter.saved) else "Draft",
-				tone    = .Green if (st.has_cover_letter && st.cover_letter.saved) else .Neutral,
-				compact = true,
-			}),
-			ui.flex_spacer(),
-			cav.button(cav.Button_Props{
-				key      = "letter-draft-btn",
-				label    = "Draft Cover Letter",
-				icon     = .Sparkles,
-				variant  = .Secondary,
-				size     = .Compact,
-				on_click = ui.call(on_draft_cover_letter, st),
-			}),
-			st = ui.Style{gap = f32(8), align_items = .Center},
-		),
+		ui.row(..letter_hdr_actions[:], st = ui.Style{gap = f32(8), align_items = .Center}),
 		ui.text_area(
 			st.cover_letter_draft,
 			on_change   = ui.String_Binding{on_change = on_cover_letter_change, user = st},
