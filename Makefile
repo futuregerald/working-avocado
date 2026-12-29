@@ -1,0 +1,35 @@
+JATELO_DIR ?= ../jatelo
+BIN := build/working-avocado
+
+.PHONY: build build-release test test-cross-os smoke bench run run-demo clean
+
+build:
+	JATELO_DIR="$(JATELO_DIR)" ./scripts/build.sh
+
+build-release:
+	JATELO_DIR="$(JATELO_DIR)" ./scripts/build.sh --release
+
+test:
+	JATELO_DIR="$(JATELO_DIR)" ./scripts/test.sh
+
+test-cross-os:
+	JATELO_DIR="$(JATELO_DIR)" ./scripts/test.sh --cross-os
+
+smoke: build
+	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
+	JATELO_THEME=light JATELO_WIDTH=1440 JATELO_HEIGHT=900 JATELO_SMOKE_FRAMES=15 JATELO_DUMP_PPM=/tmp/wa-light-1440.ppm ./$(BIN) --demo --db=/tmp/wa-smoke.db
+	JATELO_THEME=dark  JATELO_WIDTH=1440 JATELO_HEIGHT=900 JATELO_SMOKE_FRAMES=15 JATELO_DUMP_PPM=/tmp/wa-dark-1440.ppm  ./$(BIN) --demo --db=/tmp/wa-smoke.db
+	JATELO_THEME=light JATELO_WIDTH=1024 JATELO_HEIGHT=720 JATELO_SMOKE_FRAMES=15 JATELO_DUMP_PPM=/tmp/wa-light-1024.ppm ./$(BIN) --demo --db=/tmp/wa-smoke.db
+	JATELO_THEME=dark  JATELO_WIDTH=1024 JATELO_HEIGHT=720 JATELO_SMOKE_FRAMES=15 JATELO_DUMP_PPM=/tmp/wa-dark-1024.ppm  ./$(BIN) --demo --db=/tmp/wa-smoke.db
+
+bench: build
+	JATELO_DIR="$(JATELO_DIR)" ./scripts/test.sh --bench
+
+run: build
+	./$(BIN)
+
+run-demo: build
+	./$(BIN) --demo --db=/tmp/wa-demo.db
+
+clean:
+	rm -rf build
