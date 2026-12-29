@@ -778,8 +778,8 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	prof_list_txt := strings.join(prof_summary[:], " · ", context.temp_allocator) if len(prof_summary) > 0 else "No profiles yet"
 
 	voice_mode_opts := [2]cav.Segmented_Tab_Option{
-		{label = "Local Model (Private)"},
-		{label = "Cloud Fallback (Opt-In)"},
+		{label = "Local (Private)"},
+		{label = "Cloud (Opt-In)"},
 	}
 	voice_preset_opts := [2]cav.Segmented_Tab_Option{
 		{label = "Tiny (Fast)"},
@@ -791,7 +791,8 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	}
 	v_data_dir := app_state_voice_data_dir(st, context.temp_allocator)
 	has_vbin, has_vmodel := voice.detect_local_voice_readiness(v_data_dir, st.settings.voice_whisper_bin, st.settings.voice_model_preset)
-	dl_lbl := fmt.tprintf("Downloading %d%%...", int(st.voice_model_progress * 100.0)) if st.voice_model_downloading else "Download Tiny Model"
+	tiny_ready := has_vmodel && st.settings.voice_model_preset == .Tiny_En
+	dl_lbl := fmt.tprintf("Downloading %d%%...", int(st.voice_model_progress * 100.0)) if st.voice_model_downloading else ("Tiny model ready" if tiny_ready else "Download Tiny Model")
 
 	voice_group := cav.settings_group(
 		cav.Settings_Group_Props{
@@ -809,7 +810,8 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				active    = 1 if st.settings.voice_stt_mode == .Cloud else 0,
 				on_change = ui.Int_Binding{on_change = on_voice_mode_seg, user = st},
 				height    = 30,
-				min_tab_w = 128,
+				min_tab_w = 104,
+				max_width = 248,
 			}),
 		}),
 		cav.settings_row(cav.Settings_Row_Props{
@@ -823,7 +825,8 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				active    = 1 if st.settings.voice_model_preset == .Base_En else 0,
 				on_change = ui.Int_Binding{on_change = on_voice_preset_seg, user = st},
 				height    = 30,
-				min_tab_w = 96,
+				min_tab_w = 104,
+				max_width = 248,
 			}),
 		}),
 		ui.row(
@@ -843,7 +846,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				label    = dl_lbl,
 				variant  = .Secondary,
 				size     = .Compact,
-				disabled = st.voice_model_downloading,
+				disabled = st.voice_model_downloading || tiny_ready,
 				on_click = ui.call(on_voice_download_tiny, st),
 			}),
 			st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Center},
@@ -862,7 +865,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		}),
 		cav.settings_row(cav.Settings_Row_Props{
 			title            = "Cloud STT Provider",
-			subtitle         = "Uses your saved provider key from System Keychain.",
+			subtitle         = "Uses your saved provider key from System Keychain or 1Password.",
 			show_top_divider = true,
 			wrap_on_narrow   = true,
 			trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
@@ -872,6 +875,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				on_change = ui.Int_Binding{on_change = on_voice_cloud_prov_seg, user = st},
 				height    = 30,
 				min_tab_w = 104,
+				max_width = 248,
 			}),
 		}) if st.settings.voice_cloud_opt_in else ui.box(),
 	)

@@ -71,6 +71,24 @@ on_ask_quick_research :: proc(user: rawptr) {
 	app_state_send_ask_prompt(st, "Research similar open roles using my taste profile and tracked job boards.")
 }
 
+@(private="file")
+on_ask_quick_schedule :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, "Schedule a daily morning hunt at 8:00 UTC with stale-link auditing.")
+}
+
+@(private="file")
+on_ask_quick_trends :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, "Analyze my market trends, top skill gaps, and compensation range across active roles.")
+}
+
+@(private="file")
+on_ask_quick_triage :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, "Review my active queue and suggest which roles to prioritize or archive.")
+}
+
 build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	fc := ui.current_ctx()
 	if st == nil || fc == nil {
@@ -235,11 +253,11 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 
 	msg_nodes := make([dynamic]ui.Node, 0, len(st.ask_messages) + 4, context.temp_allocator)
 	if len(st.ask_messages) == 0 && len(st.ask_streaming_reply) == 0 && !st.ask_busy {
-		append(&msg_nodes, ui.col(
-			avocado_resting(36),
-			ui.text("Quiet counsel on this role", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
-			ui.text("Ask about role fit, interview angles, or outreach. Only opted-in notes and vault items are included.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg_mute}),
-			ui.col(
+		empty_heading := "Quiet counsel on this role" if has_role else "Quiet counsel for your desk"
+		empty_sub := "Ask about role fit, interview angles, or outreach. Only opted-in notes and vault items are included." if has_role else "Ask about pipeline priorities, market trends, or automated hunts. Only opted-in notes and vault items are included."
+		starter_chips: ui.Node
+		if has_role {
+			starter_chips = ui.col(
 				cav.button(cav.Button_Props{
 					key      = "ask-chip-fit",
 					label    = "Summarize fit & risks",
@@ -269,7 +287,45 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 					on_click = ui.call(on_ask_quick_research, st),
 				}),
 				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Start},
-			),
+			)
+		} else {
+			starter_chips = ui.col(
+				cav.button(cav.Button_Props{
+					key      = "ask-chip-schedule",
+					label    = "Schedule a daily hunt",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_schedule, st),
+				}),
+				cav.button(cav.Button_Props{
+					key      = "ask-chip-trends",
+					label    = "Analyze market trends",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_trends, st),
+				}),
+				cav.button(cav.Button_Props{
+					key      = "ask-chip-triage",
+					label    = "Prioritize my active queue",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_triage, st),
+				}),
+				cav.button(cav.Button_Props{
+					key      = "ask-chip-research",
+					label    = "Research & find new roles",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_research, st),
+				}),
+				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Start},
+			)
+		}
+		append(&msg_nodes, ui.col(
+			avocado_resting(36),
+			ui.text(empty_heading, st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
+			ui.text(empty_sub, wrap = true, st = ui.Style{font_size = 12.0, color = p.fg_mute}),
+			starter_chips,
 			st = ui.Style{gap = f32(8), padding = f32(12), width = inner_w - 8, align_items = .Stretch},
 		))
 	} else {
@@ -314,8 +370,23 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	if len(st.ask_action_pills) > 0 {
 		pill_nodes := make([dynamic]ui.Node, 0, len(st.ask_action_pills) + 1, context.temp_allocator)
 		append(&pill_nodes, ui.text("AI ACTIONS APPLIED", st = ui.Style{font_size = 10.0, font_id = fnt_bold, color = p.fg_mute}))
+		action_pill_max_w := max(f32(120), inner_w - 44)
 		for pill_txt in st.ask_action_pills {
-			append(&pill_nodes, cav.pill(cav.Pill_Props{label = pill_txt, tone = .Green, compact = true}))
+			append(&pill_nodes, scene.row(
+				ui.text(
+					pill_txt,
+					max_width = action_pill_max_w,
+					overflow  = .Ellipsis,
+					st        = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.green_text},
+				),
+				padding      = scene.pad_xy(8, 3),
+				min_height   = 20,
+				bg           = p.green_tint,
+				radius       = 999,
+				border_width = 1,
+				border_color = p.green,
+				cross_align  = .Center,
+			))
 		}
 		append(&msg_nodes, scene.col(
 			..pill_nodes[:],
@@ -363,13 +434,14 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 			on_click = ui.call(on_ask_cancel_click, st),
 		})
 	} else {
+		has_prompt := len(strings.trim_space(st.ask_prompt_draft)) > 0
 		send_or_cancel = cav.button(cav.Button_Props{
 			key      = "ask-send-btn",
 			label    = "Send",
 			icon     = .Chevron_Right,
-			variant  = .Primary,
+			variant  = .Primary if has_prompt else .Secondary,
 			size     = .Compact,
-			disabled = len(strings.trim_space(st.ask_prompt_draft)) == 0,
+			disabled = !has_prompt,
 			on_click = ui.call(on_ask_send_click, st),
 		})
 	}

@@ -265,13 +265,17 @@ app_state_poll_voice :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 
 @(private="file")
 Voice_Mic_Btn_Payload :: struct {
-	bg:        render.Color,
-	hover_bg:  render.Color,
-	border:    render.Color,
-	ink:       render.Color,
-	accent:    render.Color,
-	listening: bool,
-	hovered:   bool,
+	bg:          render.Color,
+	hover_bg:    render.Color,
+	border:      render.Color,
+	ink:         render.Color,
+	accent:      render.Color,
+	focus_color: render.Color,
+	listening:   bool,
+	hovered:     bool,
+	focused:     bool,
+	pressed:     bool,
+	disabled:    bool,
 }
 
 @(private="file")
@@ -281,13 +285,51 @@ draw_voice_mic_btn :: proc(p: ^Voice_Mic_Btn_Payload, painter: scene.Canvas_Pain
 	if r == nil || b.w <= 0 || b.h <= 0 {
 		return
 	}
-	fill := p.hover_bg if p.hovered else p.bg
-	render.draw_round_rect(r, b, p.border, {8, 8, 8, 8})
-	in_b := render.Rect{b.x + 1, b.y + 1, max(f32(2), b.w - 2), max(f32(2), b.h - 2)}
-	render.draw_round_rect(r, in_b, fill, {7, 7, 7, 7})
+	sc: f32 = 0.984 if (p.pressed && !p.disabled) else 1.0
+	dw := b.w * (1.0 - sc)
+	dh := b.h * (1.0 - sc)
+	face_rect := render.Rect{
+		b.x + dw * 0.5,
+		b.y + dh * 0.5,
+		max(f32(4), b.w - dw),
+		max(f32(4), b.h - dh),
+	}
+
+	rad: f32 = 9
+	bdr_col := p.border
+	fill := p.hover_bg if (p.hovered && !p.disabled && !p.pressed) else p.bg
+	ink_col := p.ink
+	acc_col := p.accent if p.listening else fill
+
+	if p.disabled {
+		bdr_col[3] *= 0.45
+		fill[3] *= 0.45
+		ink_col[3] *= 0.45
+		acc_col[3] *= 0.45
+	}
+
+	render.draw_rect(r, face_rect, bdr_col, rad)
+	in_b := render.Rect{
+		face_rect.x + 1.5,
+		face_rect.y + 1.5,
+		max(f32(2), face_rect.w - 3.0),
+		max(f32(2), face_rect.h - 3.0),
+	}
+	render.draw_rect(r, in_b, fill, max(f32(0), rad - 1.5))
+
+	if p.focused && !p.disabled {
+		ring := render.Rect{face_rect.x - 2, face_rect.y - 2, face_rect.w + 4, face_rect.h + 4}
+		render.draw_rect_hollow(r, ring, 1.5, p.focus_color, rad + 2)
+	}
+
 	gsz := f32(16)
-	gb := render.Rect{b.x + (b.w - gsz) * 0.5, b.y + (b.h - gsz) * 0.5, gsz, gsz}
-	draw_voice_mic_in_rect(r, gb, p.ink, p.accent)
+	gb := render.Rect{
+		face_rect.x + (face_rect.w - gsz) * 0.5,
+		face_rect.y + (face_rect.h - gsz) * 0.5,
+		gsz,
+		gsz,
+	}
+	draw_voice_mic_in_rect(r, gb, ink_col, acc_col)
 }
 
 voice_mic_button :: proc(st: ^App_State, target: Voice_Target, id_str: string, compact := false) -> ui.Node {
@@ -302,6 +344,8 @@ voice_mic_button :: proc(st: ^App_State, target: Voice_Target, id_str: string, c
 	rid := scene.widget_resolve_id(&fc.sctx, ui.scoped_id(id_str))
 	hovered := false
 	focused := false
+	focus_vis := false
+	pressed := false
 	clicked := false
 	bounds: render.Rect
 
@@ -346,9 +390,11 @@ voice_mic_button :: proc(st: ^App_State, target: Voice_Target, id_str: string, c
 					}
 				}
 			}
+			focus_vis = scene.widget_focus_visible(&fc.sctx, rid)
 		} else {
 			wst.pressed = false
 		}
+		pressed = wst.pressed
 		scene.widget_set(&fc.sctx, rid, wst)
 	}
 
@@ -373,15 +419,32 @@ voice_mic_button :: proc(st: ^App_State, target: Voice_Target, id_str: string, c
 		)
 	}
 
+	bg_col := p.coral if is_active else (p.bg_muted if p.is_dark else p.surface)
+	hover_col := p.coral if is_active else (render.color_tint(p.bg_muted, 0.06) if p.is_dark else p.bg_subtle)
+	bdr_col: render.Color
+	if is_active {
+		if p.is_dark {
+			bdr_col = p.yellow if st.voice_listening else p.ochre
+		} else {
+			bdr_col = p.ink
+		}
+	} else {
+		bdr_col = render.rgb(0x4A4A4A) if p.is_dark else render.rgb(0xB8B8B8)
+	}
+
 	payload := new(Voice_Mic_Btn_Payload, context.temp_allocator)
 	payload^ = Voice_Mic_Btn_Payload{
-		bg        = p.coral if is_active else p.surface,
-		hover_bg  = p.coral if is_active else p.yellow_soft,
-		border    = p.ink if is_active else p.border,
-		ink       = p.ink if is_active else p.fg,
-		accent    = p.yellow if is_active else p.surface,
-		listening = is_active,
-		hovered   = hovered,
+		bg          = bg_col,
+		hover_bg    = hover_col,
+		border      = bdr_col,
+		ink         = p.ink if is_active else p.fg,
+		accent      = p.yellow if is_active else bg_col,
+		focus_color = p.yellow if p.is_dark else p.ink,
+		listening   = is_active,
+		hovered     = hovered,
+		focused     = focus_vis,
+		pressed     = pressed,
+		disabled    = is_other,
 	}
 	return scene.canvas(
 		&fc.sctx,
