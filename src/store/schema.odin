@@ -2,7 +2,7 @@ package wa_store
 
 import "jatelo:db"
 
-CURRENT_SCHEMA_VERSION :: 3
+CURRENT_SCHEMA_VERSION :: 4
 
 @(private="file")
 DDL_MIGRATIONS_TABLE :: `
@@ -248,6 +248,70 @@ ALTER TABLE prep_items ADD COLUMN source TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_roles_profile_archived
 	ON roles(profile_id, is_archived, fit_score DESC, id ASC);`
 
+@(private="file")
+DDL_V4 :: `
+CREATE TABLE IF NOT EXISTS hunt_schedules (
+	id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id          INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+	name                TEXT NOT NULL,
+	cadence             TEXT NOT NULL DEFAULT 'daily' CHECK (cadence IN ('daily', 'weekdays', 'weekly', 'interval_hours')),
+	interval_hours      INTEGER NOT NULL DEFAULT 24 CHECK (interval_hours BETWEEN 1 AND 168),
+	weekday             INTEGER NOT NULL DEFAULT 1 CHECK (weekday BETWEEN 0 AND 6),
+	run_hour            INTEGER NOT NULL DEFAULT 8 CHECK (run_hour BETWEEN 0 AND 23),
+	run_minute          INTEGER NOT NULL DEFAULT 0 CHECK (run_minute BETWEEN 0 AND 59),
+	timezone_offset_min INTEGER NOT NULL DEFAULT 0 CHECK (timezone_offset_min BETWEEN -720 AND 840),
+	include_stale_audit INTEGER NOT NULL DEFAULT 0 CHECK (include_stale_audit IN (0, 1)),
+	custom_queries      TEXT NOT NULL DEFAULT '',
+	enabled             INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+	last_run_at         INTEGER NOT NULL DEFAULT 0,
+	next_run_at         INTEGER NOT NULL DEFAULT 0,
+	last_status         TEXT NOT NULL DEFAULT '',
+	last_summary        TEXT NOT NULL DEFAULT '',
+	created_at          TEXT NOT NULL DEFAULT '',
+	updated_at          TEXT NOT NULL DEFAULT '',
+	UNIQUE(id, profile_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_hunt_schedules_profile_due
+	ON hunt_schedules(profile_id, enabled DESC, next_run_at ASC);
+
+CREATE TABLE IF NOT EXISTS schedule_runs (
+	id              INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id      INTEGER NOT NULL,
+	schedule_id     INTEGER NOT NULL,
+	started_at      INTEGER NOT NULL DEFAULT 0,
+	finished_at     INTEGER NOT NULL DEFAULT 0,
+	status          TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'error', 'cancelled')),
+	sources_checked INTEGER NOT NULL DEFAULT 0 CHECK (sources_checked >= 0),
+	new_roles       INTEGER NOT NULL DEFAULT 0 CHECK (new_roles >= 0),
+	new_sources     INTEGER NOT NULL DEFAULT 0 CHECK (new_sources >= 0),
+	stale_flagged   INTEGER NOT NULL DEFAULT 0 CHECK (stale_flagged >= 0),
+	summary         TEXT NOT NULL DEFAULT '',
+	err_msg         TEXT NOT NULL DEFAULT '',
+	FOREIGN KEY (schedule_id, profile_id) REFERENCES hunt_schedules(id, profile_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_profile_sched
+	ON schedule_runs(profile_id, schedule_id, started_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_profile_recent
+	ON schedule_runs(profile_id, started_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS ai_action_log (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id  INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+	tool_name   TEXT NOT NULL,
+	target_kind TEXT NOT NULL DEFAULT '',
+	target_id   INTEGER NOT NULL DEFAULT 0,
+	summary     TEXT NOT NULL DEFAULT '',
+	status      TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'blocked', 'error')),
+	origin      TEXT NOT NULL DEFAULT 'direct' CHECK (origin IN ('direct', 'acp')),
+	created_at  TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_action_log_profile_recent
+	ON ai_action_log(profile_id, id DESC);`
+
 schema_version :: proc(conn: ^db.DB) -> (int, db.Error) {
 	if conn == nil {
 		return 0, db.make_error(.Closed, "database connection is nil")
@@ -293,6 +357,11 @@ migrate_schema :: proc(conn: ^db.DB) -> db.Error {
 		}
 		if inside_ver < 3 {
 			if err := db.exec_ddl(c, DDL_V3); !db.error_ok(err) {
+				return err
+			}
+		}
+		if inside_ver < 4 {
+			if err := db.exec_ddl(c, DDL_V4); !db.error_ok(err) {
 				return err
 			}
 		}

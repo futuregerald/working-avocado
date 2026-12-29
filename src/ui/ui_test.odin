@@ -470,11 +470,27 @@ test_keyboard_navigation_overlays_theme_and_reduced_motion :: proc(t: ^testing.T
 	testing.expect(t, click_segment_index(&ta, "settings-theme-seg", 1, 2))
 	scroll_key_into_view(&ta, "settings-reduced-sw")
 	testing.expect(t, jatelo.test_app_click(&ta, "settings-reduced-sw"))
+	scroll_key_into_view(&ta, "settings-cap-60hz-sw")
+	testing.expect_value(t, jatelo.test_app_max_fps(&ta), 0)
+	testing.expect(t, jatelo.test_app_click(&ta, "settings-cap-60hz-sw"))
 	advance_frames(&ta, 14)
 
 	testing.expect(t, st.settings.dark_theme)
 	testing.expect(t, st.settings.reduced_motion)
+	testing.expect(t, st.settings.cap_60hz)
+	testing.expect_value(t, jatelo.test_app_max_fps(&ta), 60)
 	testing.expect_value(t, anim.manager_active_burst_count(&ta.bundle.anim), 0)
+
+	loaded_on, lerr_on := store.load_settings(s)
+	testing.expect(t, db.error_ok(lerr_on))
+	testing.expect(t, loaded_on.cap_60hz)
+	model.destroy_settings(&loaded_on)
+
+	scroll_key_into_view(&ta, "settings-cap-60hz-sw")
+	testing.expect(t, jatelo.test_app_click(&ta, "settings-cap-60hz-sw"))
+	advance_frames(&ta, 4)
+	testing.expect(t, !st.settings.cap_60hz)
+	testing.expect_value(t, jatelo.test_app_max_fps(&ta), 0)
 
 	testing.expect(t, jatelo.test_app_click(&ta, "settings-close-btn"))
 	advance_frames(&ta, 4)
@@ -485,6 +501,7 @@ test_keyboard_navigation_overlays_theme_and_reduced_motion :: proc(t: ^testing.T
 	defer model.destroy_settings(&loaded)
 	testing.expect(t, loaded.dark_theme)
 	testing.expect(t, loaded.reduced_motion)
+	testing.expect(t, !loaded.cap_60hz)
 	_ = scene.WIDGET_ID_EXPLICIT_BIT
 }
 

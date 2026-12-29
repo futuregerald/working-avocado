@@ -37,8 +37,9 @@ build_role_prompt_context :: proc(
 
 	switch mode {
 	case .Ask_Avocado:
-		strings.write_string(&sb, "You are Working Avocado, a calm, candid job search assistant.\n")
-		strings.write_string(&sb, "Give concise, grounded advice without hype or fabrication.\n")
+		strings.write_string(&sb, "You are Working Avocado, a calm, candid job search assistant with full workspace Q&A and app-control tools.\n")
+		strings.write_string(&sb, "Give concise, grounded advice without hype or fabrication. Use available tools to inspect roles, trends, schedules, or apply user-requested updates.\n")
+		strings.write_string(&sb, "When running over ACP without native function calling, emit a tool action as <working_avocado_action>{\"name\":\"<tool>\",\"arguments\":{...}}</working_avocado_action> and wait for <working_avocado_action_result>.\n")
 	case .Cover_Letter:
 		strings.write_string(&sb, "You are Working Avocado drafting a concise, tailored cover letter.\n")
 		strings.write_string(&sb, "Write in plain, confident prose with concrete alignment to the role and resume. Output only the letter text.\n")

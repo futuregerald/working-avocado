@@ -301,15 +301,24 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 	}
 
 	inner_w := max(f32(200), queue_w - 24)
-	search_input := ui.input(
-		st.search_query,
-		on_change   = ui.String_Binding{on_change = on_search_change, user = st},
-		placeholder = "Search roles, companies, or notes...",
-		width       = inner_w,
-		height      = 34,
-		key         = "queue-search-input",
-		a11y_label  = "Search roles, companies, or notes",
+	search_w := max(f32(140), inner_w - 42)
+	search_row := ui.row(
+		ui.input(
+			st.search_query,
+			on_change   = ui.String_Binding{on_change = on_search_change, user = st},
+			placeholder = "Search roles, companies, or notes...",
+			width       = search_w,
+			height      = 34,
+			key         = "queue-search-input",
+			a11y_label  = "Search roles, companies, or notes",
+		),
+		voice_mic_button(st, .Queue_Search, "queue-voice-btn", compact = true),
+		st = ui.Style{gap = f32(8), align_items = .Center},
 	)
+	search_input := search_row
+	if qpill, has_qp := voice_status_pill(st, .Queue_Search); has_qp {
+		search_input = ui.col(search_row, qpill, st = ui.Style{gap = f32(6), align_items = .Start})
+	}
 
 	fit_opts := [3]cav.Segmented_Tab_Option{
 		{label = "All"},

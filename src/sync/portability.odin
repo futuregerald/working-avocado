@@ -621,7 +621,7 @@ encode_workspace_json :: proc(
 	strings.builder_init_len_cap(&sb, 0, len(snap.roles) * 512 + 1024, allocator)
 	strings.write_byte(&sb, '{')
 	jnet.json_write_string_field(&sb, "format", EXPORT_JSON_VERSION, false)
-	jnet.json_write_int_field(&sb, "schema_version", i64(snap.schema_version if snap.schema_version > 0 else 3), true)
+	jnet.json_write_int_field(&sb, "schema_version", i64(snap.schema_version if snap.schema_version > 0 else 4), true)
 	jnet.json_write_string_field(&sb, "exported_at", snap.exported_at, true)
 
 	strings.write_string(&sb, `,"profile":{`)

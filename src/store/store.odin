@@ -556,6 +556,8 @@ load_settings :: proc(s: ^Store, allocator := context.allocator) -> (model.App_S
 			out.dark_theme = r.value == "dark"
 		case "reduced_motion":
 			out.reduced_motion = r.value == "1" || r.value == "true"
+		case "cap_60hz":
+			out.cap_60hz = r.value == "1" || r.value == "true"
 		case "active_profile_id":
 			if v, ok := strconv.parse_i64(r.value); ok {
 				out.active_profile_id = v
@@ -591,6 +593,18 @@ load_settings :: proc(s: ^Store, allocator := context.allocator) -> (model.App_S
 			replace_owned_setting(&out.backup_dir, r.value, allocator)
 		case "last_backup_at":
 			replace_owned_setting(&out.last_backup_at, r.value, allocator)
+		case "voice_stt_mode":
+			out.voice_stt_mode = model.voice_stt_mode_from_label(r.value)
+		case "voice_model_preset":
+			out.voice_model_preset = model.voice_model_preset_from_label(r.value)
+		case "voice_cloud_opt_in":
+			out.voice_cloud_opt_in = r.value == "1" || r.value == "true"
+		case "voice_cloud_provider":
+			if len(r.value) > 0 {
+				replace_owned_setting(&out.voice_cloud_provider, r.value, allocator)
+			}
+		case "voice_whisper_bin":
+			replace_owned_setting(&out.voice_whisper_bin, r.value, allocator)
 		}
 	}
 	if !saw_provider_mode && is_direct_engine_value(out.ai_engine) {
@@ -639,9 +653,10 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 	ctx := Save_Settings_Ctx{settings = settings}
 	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Save_Settings_Ctx)u
-		pairs := [14][2]string{
+		pairs := [20][2]string{
 			{"theme", "dark" if p.settings.dark_theme else "light"},
 			{"reduced_motion", "1" if p.settings.reduced_motion else "0"},
+			{"cap_60hz", "1" if p.settings.cap_60hz else "0"},
 			{"active_profile_id", fmt.tprintf("%d", p.settings.active_profile_id)},
 			{"open_resume_folder", "1" if p.settings.open_resume_folder else "0"},
 			{"quote_collapsed", "1" if p.settings.quote_collapsed else "0"},
@@ -654,6 +669,11 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 			{"allow_local_endpoint", "1" if p.settings.allow_local_endpoint else "0"},
 			{"backup_dir", p.settings.backup_dir},
 			{"last_backup_at", p.settings.last_backup_at},
+			{"voice_stt_mode", model.voice_stt_mode_label(p.settings.voice_stt_mode)},
+			{"voice_model_preset", model.voice_model_preset_label(p.settings.voice_model_preset)},
+			{"voice_cloud_opt_in", "1" if p.settings.voice_cloud_opt_in else "0"},
+			{"voice_cloud_provider", p.settings.voice_cloud_provider if len(p.settings.voice_cloud_provider) > 0 else "openai"},
+			{"voice_whisper_bin", p.settings.voice_whisper_bin},
 		}
 		for kv in pairs {
 			_, err := db.exec(

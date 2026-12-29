@@ -149,3 +149,28 @@ test_bench_market_trends_500_roles :: proc(t: ^testing.T) {
 		testing.expectf(t, elapsed_ms < 3.0, "500-role market trends exceeded 3.0 ms budget: %.3f ms", elapsed_ms)
 	}
 }
+
+@(test)
+test_bench_schedule_next_run_10000 :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	scheds := [4]model.Hunt_Schedule{
+		{cadence = .Daily, run_hour = 8, run_minute = 30, timezone_offset_min = -300, enabled = true},
+		{cadence = .Weekdays, run_hour = 9, run_minute = 0, timezone_offset_min = 0, enabled = true},
+		{cadence = .Weekly, weekday = 1, run_hour = 7, run_minute = 45, timezone_offset_min = 60, enabled = true},
+		{cadence = .Interval_Hours, interval_hours = 6, last_run_at = 1_750_000_000, enabled = true},
+	}
+
+	start := time.now()
+	acc: i64 = 0
+	for i in 0 ..< 10_000 {
+		s := scheds[i & 3]
+		acc += compute_next_run_unix(s, 1_750_000_000 + i64(i) * 900)
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(start))
+	fmt.printf("schedule_next_run_10000: %.3f ms (acc=%d, budget 2.0 ms)\n", elapsed_ms, acc)
+	testing.expect(t, acc > 0)
+	when ODIN_OPTIMIZATION_MODE >= .Speed {
+		testing.expectf(t, elapsed_ms < 2.0, "10,000 schedule evaluations exceeded 2.0 ms budget: %.3f ms", elapsed_ms)
+	}
+}

@@ -20,6 +20,7 @@ import "../sec"
 import store "../store"
 import wa_sync "../sync"
 import "../sys"
+import "../voice"
 
 AI_Run_Purpose :: enum u8 {
 	None,
@@ -96,12 +97,17 @@ App_State :: struct {
 	drag_state:           cav.Drag_State,
 
 	ask_messages:         [dynamic]ai.Chat_Message,
+	ask_action_pills:     [dynamic]string,
 	ask_prompt_draft:     string,
 	ask_streaming_reply:  string,
 	ask_tool_status:      string,
 	ask_error_text:       string,
 	ask_busy:             bool,
 	ask_drawer_anim_p:    f32,
+	tool_bridge:          Tool_Dispatch_Bridge,
+	ai_turn_profile_id:   i64,
+	ai_turn_mutations:    int,
+	pending_profile_switch_id: i64,
 
 	webview:              sys.WebView_Ops,
 	webview_last_url:     string,
@@ -113,6 +119,38 @@ App_State :: struct {
 	profile_taste:        model.Profile_Taste,
 	has_profile_taste:    bool,
 	job_sources:          [dynamic]model.Job_Source,
+
+	schedules:                  [dynamic]model.Hunt_Schedule,
+	schedule_runs:              [dynamic]model.Schedule_Run,
+	running_schedule_id:        i64,
+	running_schedule_started_at: i64,
+	pending_schedule_audit_id:  i64,
+	pending_schedule_new_roles: int,
+	pending_schedule_new_srcs:  int,
+	pending_schedule_checked:   int,
+	last_schedule_tick_ns:      i64,
+	schedules_checked_once:     bool,
+	sched_name_draft:           string,
+	sched_cadence_draft:        model.Schedule_Cadence,
+	sched_hour_draft:           int,
+	sched_minute_draft:         int,
+	sched_weekday_draft:        int,
+	sched_interval_draft:       int,
+	sched_stale_audit_draft:    bool,
+	sched_queries_draft:        string,
+
+	voice_capture:           sys.Audio_Capture_Ops,
+	voice_stt:               voice.STT_Engine,
+	voice_session:           voice.Voice_Session,
+	voice_dl_session:        voice.Voice_Session,
+	voice_target:            Voice_Target,
+	voice_listening:         bool,
+	voice_transcribing:      bool,
+	voice_rms_level:         f32,
+	voice_elapsed_ms:        int,
+	voice_status_text:       string,
+	voice_model_downloading: bool,
+	voice_model_progress:    f32,
 
 	letter_generating:        bool,
 	letter_received_delta:    bool,
@@ -257,6 +295,26 @@ clear_job_sources :: proc(st: ^App_State) {
 	clear(&st.job_sources)
 }
 
+@(private="file")
+clear_schedules :: proc(st: ^App_State) {
+	for i in 0 ..< len(st.schedules) {
+		model.destroy_hunt_schedule(&st.schedules[i], st.allocator)
+	}
+	clear(&st.schedules)
+	for i in 0 ..< len(st.schedule_runs) {
+		model.destroy_schedule_run(&st.schedule_runs[i], st.allocator)
+	}
+	clear(&st.schedule_runs)
+}
+
+@(private="file")
+clear_ask_action_pills :: proc(st: ^App_State) {
+	for p in st.ask_action_pills {
+		if len(p) > 0 { delete(p, st.allocator) }
+	}
+	clear(&st.ask_action_pills)
+}
+
 app_state_init :: proc(
 	st: ^App_State,
 	db_store: ^store.Store,
@@ -267,6 +325,8 @@ app_state_init :: proc(
 	ai_transport: jnet.Transport = {},
 	acp_override_cmd: []string = nil,
 	webview: sys.WebView_Ops = {},
+	audio: sys.Audio_Capture_Ops = {},
+	stt: voice.STT_Engine = {},
 ) {
 	eff_transport := ai_transport
 	if eff_transport.send == nil {
@@ -286,6 +346,8 @@ app_state_init :: proc(
 		ai_transport          = eff_transport,
 		acp_override_cmd      = override_copy,
 		webview               = webview,
+		voice_capture         = audio,
+		voice_stt             = stt,
 		profiles              = make([dynamic]model.Profile, 0, 4, allocator),
 		roles                 = make([dynamic]model.Role, 0, 16, allocator),
 		visible_role_indices  = make([dynamic]int, 0, 16, allocator),
@@ -295,13 +357,25 @@ app_state_init :: proc(
 		prep_items            = make([dynamic]model.Prep_Item, 0, 8, allocator),
 		vault_items           = make([dynamic]model.Offer_Vault_Item, 0, 8, allocator),
 		ask_messages          = make([dynamic]ai.Chat_Message, 0, 8, allocator),
+		ask_action_pills      = make([dynamic]string, 0, 8, allocator),
 		job_sources           = make([dynamic]model.Job_Source, 0, 8, allocator),
+		schedules             = make([dynamic]model.Hunt_Schedule, 0, 4, allocator),
+		schedule_runs         = make([dynamic]model.Schedule_Run, 0, 12, allocator),
+		sched_cadence_draft   = .Daily,
+		sched_hour_draft      = 8,
+		sched_minute_draft    = 0,
+		sched_weekday_draft   = 1,
+		sched_interval_draft  = 24,
 		prev_text_area_ids    = make([dynamic]scene.Widget_ID, 0, 16, allocator),
 		curr_text_area_ids    = make([dynamic]scene.Widget_ID, 0, 16, allocator),
 		allocator             = allocator,
 	}
+	tool_bridge_init(&st.tool_bridge, allocator)
 	ai.session_init(&st.ai_session, allocator)
 	hunt.runner_init(&st.hunt_runner, allocator)
+	voice.voice_session_init(&st.voice_session, allocator)
+	voice.voice_session_init(&st.voice_dl_session, allocator)
+	set_owned_str(&st.sched_name_draft, "Morning Hunt", allocator)
 	if db_store != nil {
 		loaded, err := store.load_settings(db_store, allocator)
 		if db.error_ok(err) {
@@ -327,8 +401,26 @@ app_state_destroy :: proc(st: ^App_State) {
 		return
 	}
 	a := st.allocator
+	tool_bridge_cancel(&st.tool_bridge)
 	ai.session_destroy(&st.ai_session)
+	tool_bridge_destroy(&st.tool_bridge)
 	hunt.runner_destroy(&st.hunt_runner)
+	voice.voice_session_destroy(&st.voice_session)
+	voice.voice_session_destroy(&st.voice_dl_session)
+	if st.voice_capture.cancel != nil {
+		st.voice_capture.cancel(st.voice_capture.user)
+	}
+	if st.voice_capture.destroy != nil {
+		st.voice_capture.destroy(st.voice_capture.user)
+	}
+	set_owned_str(&st.voice_status_text, "", a)
+	set_owned_str(&st.sched_name_draft, "", a)
+	set_owned_str(&st.sched_queries_draft, "", a)
+	clear_schedules(st)
+	delete(st.schedules)
+	delete(st.schedule_runs)
+	clear_ask_action_pills(st)
+	delete(st.ask_action_pills)
 	if st.webview.set_visible != nil {
 		st.webview.set_visible(st.webview.user, false)
 	}
@@ -445,6 +537,7 @@ app_state_apply_theme_and_motion :: proc(st: ^App_State) {
 	}
 	jatelo.set_theme(cav.tokens_dark() if st.settings.dark_theme else cav.tokens_light())
 	jatelo.set_reduced_motion(st.settings.reduced_motion)
+	jatelo.set_max_fps(60 if st.settings.cap_60hz else 0)
 }
 
 app_state_persist_settings :: proc(st: ^App_State) {
@@ -569,9 +662,33 @@ app_state_reload_roles :: proc(st: ^App_State) {
 		st.has_profile_taste = true
 	}
 
+	app_state_reload_schedules(st)
 	app_state_reload_summaries(st)
 	app_state_recompute_visible_roles(st)
 	app_state_reload_selected_role_details(st)
+}
+
+app_state_reload_schedules :: proc(st: ^App_State) {
+	if st == nil || st.db_store == nil {
+		return
+	}
+	clear_schedules(st)
+	prof, pok := active_profile(st)
+	if !pok {
+		return
+	}
+	if scheds, serr := store.list_schedules(st.db_store, prof.id, st.allocator); db.error_ok(serr) && len(scheds) > 0 {
+		for sc in scheds {
+			append(&st.schedules, sc)
+		}
+		delete(scheds, st.allocator)
+	}
+	if runs, rerr := store.list_schedule_runs(st.db_store, prof.id, 0, 20, st.allocator); db.error_ok(rerr) && len(runs) > 0 {
+		for run in runs {
+			append(&st.schedule_runs, run)
+		}
+		delete(runs, st.allocator)
+	}
 }
 
 app_state_recompute_visible_roles :: proc(st: ^App_State) {
@@ -713,7 +830,13 @@ app_state_select_profile :: proc(st: ^App_State, profile_id: i64) {
 		if p.id == profile_id {
 			app_state_cancel_ai(st)
 			app_state_clear_ask_chat(st)
+			app_state_cancel_voice(st)
+			clear_ask_action_pills(st)
 			hunt.runner_cancel(&st.hunt_runner)
+			st.running_schedule_id = 0
+			st.pending_schedule_audit_id = 0
+			st.schedules_checked_once = false
+			st.pending_profile_switch_id = 0
 			if st.webview.set_visible != nil {
 				st.webview.set_visible(st.webview.user, false)
 			}
@@ -955,7 +1078,27 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		return
 	}
 
+	if cmd_or_ctrl && (.Shift in inp.modifiers) && (.V in inp.keys_pressed) {
+		if !st.settings_modal_open && !st.palette_open && !st.shortcuts_modal_open {
+			target := Voice_Target.Queue_Search
+			if st.ask_drawer_open {
+				target = .Ask_Composer
+			} else if st.view == .Workbench && st.detail_tab == .Notes {
+				target = .Notes_Composer
+			}
+			app_state_toggle_voice(st, target)
+			if fc.sctx.widgets != nil {
+				scene.widget_request_frame_at(&fc.sctx, 1)
+			}
+		}
+		return
+	}
+
 	if .Escape in inp.keys_pressed {
+		if st.voice_listening || st.voice_transcribing {
+			app_state_cancel_voice(st)
+			return
+		}
 		if has_open_select(fc) {
 			return
 		}
@@ -1327,6 +1470,7 @@ app_state_clear_ask_chat :: proc(st: ^App_State) {
 		ai.destroy_chat_message(&st.ask_messages[i], st.allocator)
 	}
 	clear(&st.ask_messages)
+	clear_ask_action_pills(st)
 	set_owned_str(&st.ask_streaming_reply, "", st.allocator)
 	set_owned_str(&st.ask_error_text, "", st.allocator)
 }
@@ -1335,7 +1479,11 @@ app_state_cancel_ai :: proc(st: ^App_State) {
 	if st == nil {
 		return
 	}
+	tool_bridge_cancel(&st.tool_bridge)
 	ai.session_cancel(&st.ai_session)
+	st.ai_turn_profile_id = 0
+	st.ai_turn_mutations = 0
+	st.pending_profile_switch_id = 0
 	st.ask_busy = false
 	if st.letter_generating {
 		prof, pok := active_profile(st)
@@ -1383,6 +1531,7 @@ app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
 		role    = .User,
 		content = strings.clone(trimmed, st.allocator),
 	})
+	clear_ask_action_pills(st)
 	set_owned_str(&st.ask_prompt_draft, "", st.allocator)
 	set_owned_str(&st.ask_streaming_reply, "", st.allocator)
 	set_owned_str(&st.ask_tool_status, "", st.allocator)
@@ -1391,21 +1540,22 @@ app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
 	st.ai_active_purpose = .Ask_Chat
 
 	prof, has_prof := active_profile(st)
+	st.ai_turn_profile_id = prof.id if has_prof else 0
+	st.ai_turn_mutations = 0
+	st.pending_profile_switch_id = 0
+	tool_bridge_reset_for_turn(&st.tool_bridge)
+
 	taste_txt := hunt.format_taste_summary_for_ai(st.profile_taste, context.temp_allocator) if st.has_profile_taste else ""
-	tool_exec := ai.Tool_Executor{}
-	tools: []ai.Tool_Def = nil
-	if !ai.provider_is_acp(cfg.provider) {
-		tctx := new(hunt.Discovery_Tool_Ctx, st.allocator)
-		tctx^ = hunt.Discovery_Tool_Ctx{
-			transport         = st.ai_transport,
-			dns_resolver      = st.ai_session.dns_resolver,
-			dns_resolver_user = st.ai_session.dns_resolver_user,
-			taste_summary     = strings.clone(taste_txt, st.allocator) if len(taste_txt) > 0 else "",
-			profile_subtitle  = strings.clone(prof.subtitle, st.allocator) if (has_prof && len(prof.subtitle) > 0) else "",
-		}
-		tool_exec = hunt.make_discovery_tool_executor(tctx, true)
-		tools = ai.discovery_tool_defs(context.temp_allocator)
+	tctx := new(hunt.Discovery_Tool_Ctx, st.allocator)
+	tctx^ = hunt.Discovery_Tool_Ctx{
+		transport         = st.ai_transport,
+		dns_resolver      = st.ai_session.dns_resolver,
+		dns_resolver_user = st.ai_session.dns_resolver_user,
+		taste_summary     = strings.clone(taste_txt, st.allocator) if len(taste_txt) > 0 else "",
+		profile_subtitle  = strings.clone(prof.subtitle, st.allocator) if (has_prof && len(prof.subtitle) > 0) else "",
 	}
+	tool_exec := make_hybrid_app_tool_executor(st, tctx)
+	tools := ai.all_app_tool_defs(context.temp_allocator)
 
 	ai.session_start_prompt(
 		&st.ai_session,
@@ -1492,12 +1642,22 @@ app_state_test_ai_connection :: proc(st: ^App_State) {
 }
 
 app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
-	if st == nil || st.ai_active_purpose == .None {
+	if st == nil {
+		return
+	}
+	serviced_rpc := tool_bridge_service_main_thread(st)
+	if st.ai_active_purpose == .None {
+		if serviced_rpc && fc != nil && fc.sctx.widgets != nil {
+			scene.widget_request_frame_at(&fc.sctx, 1)
+		}
 		return
 	}
 	evs := make([dynamic]ai.Stream_Event, 0, 8, context.temp_allocator)
 	count, _ := ai.session_poll_events(&st.ai_session, &evs, context.temp_allocator)
 	if count == 0 {
+		if serviced_rpc && fc != nil && fc.sctx.widgets != nil {
+			scene.widget_request_frame_at(&fc.sctx, 1)
+		}
 		return
 	}
 
@@ -1511,7 +1671,9 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				joined := strings.concatenate({st.ask_streaming_reply, ev.text}, context.temp_allocator)
 				set_owned_str(&st.ask_streaming_reply, joined, st.allocator)
 			case .Tool_Use:
-				if len(ev.tool_call.name) > 0 {
+				if len(ev.action_summary) > 0 {
+					set_owned_str(&st.ask_tool_status, ev.action_summary, st.allocator)
+				} else if len(ev.tool_call.name) > 0 {
 					set_owned_str(&st.ask_tool_status, fmt.tprintf("Researching via %s...", ev.tool_call.name), st.allocator)
 				}
 			case .Done:
@@ -1525,12 +1687,22 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				set_owned_str(&st.ask_tool_status, "", st.allocator)
 				st.ask_busy = false
 				st.ai_active_purpose = .None
+				st.ai_turn_profile_id = 0
+				st.ai_turn_mutations = 0
+				if st.pending_profile_switch_id > 0 {
+					next_pid := st.pending_profile_switch_id
+					st.pending_profile_switch_id = 0
+					app_state_select_profile(st, next_pid)
+				}
 			case .Error:
 				set_owned_str(&st.ask_error_text, ev.err_msg, st.allocator)
 				set_owned_str(&st.ask_streaming_reply, "", st.allocator)
 				set_owned_str(&st.ask_tool_status, "", st.allocator)
 				st.ask_busy = false
 				st.ai_active_purpose = .None
+				st.ai_turn_profile_id = 0
+				st.ai_turn_mutations = 0
+				st.pending_profile_switch_id = 0
 			}
 		case .Cover_Letter:
 			prof, pok := active_profile(st)
@@ -2135,7 +2307,25 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				batch.roles,
 			)
 			app_state_reload_roles(st)
-			if !db.error_ok(berr) {
+			if batch.schedule_id > 0 && batch.schedule_id == st.running_schedule_id {
+				sched, sfound, _ := store.get_schedule(st.db_store, prof.id, batch.schedule_id, context.temp_allocator)
+				if sfound && sched.include_stale_audit && db.error_ok(berr) && len(st.roles) > 0 {
+					st.pending_schedule_audit_id = batch.schedule_id
+					st.pending_schedule_new_roles = new_roles
+					st.pending_schedule_new_srcs = new_sources
+					st.pending_schedule_checked = batch.checked_count
+					opts := hunt.Fetch_Options{
+						transport         = st.ai_transport,
+						dns_resolver      = st.ai_session.dns_resolver,
+						dns_resolver_user = st.ai_session.dns_resolver_user,
+					}
+					if !hunt.runner_start_stale_audit(&st.hunt_runner, prof.id, st.roles[:], opts) {
+						finish_scheduled_run(st, prof.id, batch.schedule_id, batch.checked_count, new_roles, new_sources, 0, berr)
+					}
+				} else {
+					finish_scheduled_run(st, prof.id, batch.schedule_id, batch.checked_count, new_roles, new_sources, 0, berr)
+				}
+			} else if !db.error_ok(berr) {
 				show_toast(st, "Could not save discovered roles", "", .Warning)
 			} else if new_roles > 0 {
 				sub := fmt.tprintf("Discovered %d new %s", new_sources, "source" if new_sources == 1 else "sources") if new_sources > 0 else ""
@@ -2197,8 +2387,18 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 	if outcome, ok := hunt.runner_poll_stale_audit(&st.hunt_runner); ok {
 		defer hunt.destroy_stale_audit_outcome(&outcome, st.allocator)
 		if pok && outcome.profile_id == prof.id {
-			if db.error_ok(store.update_roles_stale_status(st.db_store, prof.id, outcome.updates)) {
+			uerr := store.update_roles_stale_status(st.db_store, prof.id, outcome.updates)
+			if db.error_ok(uerr) {
 				app_state_reload_roles(st)
+			}
+			if st.pending_schedule_audit_id > 0 {
+				sid := st.pending_schedule_audit_id
+				nr := st.pending_schedule_new_roles
+				ns := st.pending_schedule_new_srcs
+				ck := st.pending_schedule_checked
+				st.pending_schedule_audit_id = 0
+				finish_scheduled_run(st, prof.id, sid, ck, nr, ns, outcome.stale_count, uerr)
+			} else if db.error_ok(uerr) {
 				if outcome.checked_count == 0 {
 					show_toast(st, "Could not verify links (offline or blocked)", "Try again when connected to the network.", .Warning)
 				} else if outcome.stale_count > 0 {
@@ -2216,6 +2416,207 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 	if (changed || hunt.runner_status(&st.hunt_runner) != .Idle) && fc != nil && fc.sctx.widgets != nil {
 		scene.widget_request_frame_at(&fc.sctx, 1)
 	}
+}
+
+@(private="file")
+finish_scheduled_run :: proc(
+	st: ^App_State,
+	profile_id: i64,
+	schedule_id: i64,
+	checked: int,
+	new_roles: int,
+	new_sources: int,
+	stale_flagged: int,
+	err: db.Error,
+) {
+	now_unix := time.to_unix_seconds(time.now())
+	started := st.running_schedule_started_at if st.running_schedule_started_at > 0 else now_unix
+	st.running_schedule_id = 0
+	st.running_schedule_started_at = 0
+	st.pending_schedule_audit_id = 0
+
+	sched, found, _ := store.get_schedule(st.db_store, profile_id, schedule_id, context.temp_allocator)
+	next_ts := hunt.compute_next_run_unix(sched, now_unix) if found else (now_unix + 86400)
+	status_str := "ok" if db.error_ok(err) else "error"
+	summary := fmt.tprintf("Checked %d sources, %d new roles, %d stale flagged", checked, new_roles, stale_flagged)
+	_, _ = store.record_schedule_run(st.db_store, profile_id, model.Schedule_Run{
+		schedule_id     = schedule_id,
+		started_at      = started,
+		finished_at     = now_unix,
+		status          = status_str,
+		sources_checked = checked,
+		new_roles       = new_roles,
+		new_sources     = new_sources,
+		stale_flagged   = stale_flagged,
+		summary         = summary,
+	}, next_ts)
+	app_state_reload_schedules(st)
+	if db.error_ok(err) {
+		show_toast(st, fmt.tprintf("Scheduled hunt found %d new %s", new_roles, "role" if new_roles == 1 else "roles"), summary, .Success if new_roles > 0 else .Info)
+	} else {
+		show_toast(st, "Scheduled hunt finished with an error", "", .Warning)
+	}
+}
+
+app_state_run_schedule_now :: proc(st: ^App_State, schedule_id: i64) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	if hunt.runner_status(&st.hunt_runner) != .Idle {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	sched, found, gerr := store.get_schedule(st.db_store, prof.id, schedule_id, context.temp_allocator)
+	if !db.error_ok(gerr) || !found {
+		return false
+	}
+	queries := hunt.parse_custom_queries(sched.custom_queries, context.temp_allocator)
+	existing_urls := make([dynamic]string, 0, len(st.roles), context.temp_allocator)
+	existing_keys := make([dynamic]string, 0, len(st.roles), context.temp_allocator)
+	for r in st.roles {
+		if len(r.apply_url) > 0 {
+			append(&existing_urls, r.apply_url)
+		}
+		append(&existing_keys, fmt.tprintf("%s|%s", r.company, r.title))
+	}
+	resume_txt := effective_resume_scoring_text(st)
+	taste := st.profile_taste if st.has_profile_taste else model.Profile_Taste{
+		profile_id          = prof.id,
+		target_titles       = prof.subtitle,
+		preferred_work_mode = .Remote,
+	}
+	opts := hunt.Fetch_Options{
+		transport         = st.ai_transport,
+		dns_resolver      = st.ai_session.dns_resolver,
+		dns_resolver_user = st.ai_session.dns_resolver_user,
+	}
+	if hunt.runner_start_hunt(
+		&st.hunt_runner,
+		prof.id,
+		prof.subtitle,
+		resume_txt,
+		taste,
+		st.job_sources[:],
+		existing_urls[:],
+		existing_keys[:],
+		opts,
+		queries,
+		sched.id,
+	) {
+		st.running_schedule_id = sched.id
+		st.running_schedule_started_at = time.to_unix_seconds(time.now())
+		return true
+	}
+	return false
+}
+
+@(private="package")
+next_schedule_wake_ns :: proc(schedules: []model.Hunt_Schedule, now_unix: i64, now_ns: i64) -> (wake_ns: i64, has_due: bool) {
+	has_min := false
+	min_next: i64 = 0
+	for sc in schedules {
+		if !sc.enabled || sc.next_run_at <= 0 {
+			continue
+		}
+		if !has_min || sc.next_run_at < min_next {
+			min_next = sc.next_run_at
+			has_min = true
+		}
+	}
+	if !has_min {
+		return 0, false
+	}
+	if min_next <= now_unix {
+		return now_ns, true
+	}
+	delta_s: i64
+	if now_unix >= 0 {
+		delta_s = min(min_next - now_unix, i64(3600))
+	} else if min_next < now_unix + 3600 {
+		delta_s = min_next - now_unix
+	} else {
+		delta_s = 3600
+	}
+	offset_ns := delta_s * 1_000_000_000
+	if now_ns > max(i64) - offset_ns {
+		return max(i64), false
+	}
+	return now_ns + offset_ns, false
+}
+
+app_state_tick_schedules :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
+	if st == nil || st.db_store == nil || len(st.schedules) == 0 {
+		return
+	}
+	if hunt.runner_status(&st.hunt_runner) != .Idle {
+		return
+	}
+	now_ns := fc.sctx.now_ns if (fc != nil && fc.sctx.now_ns > 0) else time.now()._nsec
+	now_unix := time.to_unix_seconds(time.now())
+	wake_ns, has_due := next_schedule_wake_ns(st.schedules[:], now_unix, now_ns)
+	if has_due {
+		if st.schedules_checked_once && now_ns >= st.last_schedule_tick_ns && now_ns - st.last_schedule_tick_ns < 15_000_000_000 {
+			if fc != nil && fc.sctx.widgets != nil {
+				scene.widget_request_frame_at(&fc.sctx, st.last_schedule_tick_ns + 15_000_000_000)
+			}
+			return
+		}
+		st.schedules_checked_once = true
+		st.last_schedule_tick_ns = now_ns
+		for sc in st.schedules {
+			if hunt.is_schedule_due(sc, now_unix) {
+				if app_state_run_schedule_now(st, sc.id) {
+					return
+				}
+			}
+		}
+		if fc != nil && fc.sctx.widgets != nil {
+			scene.widget_request_frame_at(&fc.sctx, now_ns + 15_000_000_000)
+		}
+		return
+	}
+	if wake_ns > 0 && fc != nil && fc.sctx.widgets != nil {
+		scene.widget_request_frame_at(&fc.sctx, wake_ns)
+	}
+}
+
+app_state_export_schedule_for_device :: proc(st: ^App_State, schedule_id: i64) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	if st.db_store.db_path == ":memory:" || len(st.db_store.db_path) == 0 {
+		show_toast(st, "Background schedule export requires a saved database file", "Open a non-demo workspace first.", .Warning)
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	sched, found, gerr := store.get_schedule(st.db_store, prof.id, schedule_id, context.temp_allocator)
+	if !db.error_ok(gerr) || !found {
+		return false
+	}
+	data_dir := app_state_voice_data_dir(st, context.temp_allocator)
+	if len(data_dir) == 0 {
+		show_toast(st, "Could not resolve private data directory for schedule export", "", .Warning)
+		return false
+	}
+	out_dir, jerr := os.join_path([]string{data_dir, "schedules"}, context.temp_allocator)
+	if jerr != nil {
+		return false
+	}
+	bin_path := os.args[0] if len(os.args) > 0 else "/opt/working-avocado/working-avocado"
+	paths, ok := sys.export_os_schedule_artifacts(out_dir, bin_path, st.db_store.db_path, prof.slug, sched, sys.detect_host_scheduler_kind(), context.allocator)
+	defer sys.destroy_exported_paths(paths)
+	if !ok || len(paths) == 0 {
+		show_toast(st, "Could not export background schedule config", "", .Warning)
+		return false
+	}
+	show_toast(st, "Exported background schedule for this device", os.base(paths[0]), .Success)
+	return true
 }
 
 sync_embedded_webview :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {

@@ -13,6 +13,8 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 	process_pending_file_pick(st)
 	app_state_poll_ai(st, fc)
 	app_state_poll_hunt(st, fc)
+	app_state_tick_schedules(st, fc)
+	app_state_poll_voice(st, fc)
 
 	clear(&st.prev_text_area_ids)
 	for tid in st.curr_text_area_ids {

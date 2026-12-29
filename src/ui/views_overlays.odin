@@ -12,6 +12,7 @@ import "../model"
 import "../sec"
 import store "../store"
 import "../sys"
+import "../voice"
 
 @(private="file")
 on_onboard_name_change :: proc(val: string, user: rawptr) {
@@ -287,6 +288,14 @@ on_settings_theme_seg :: proc(idx: int, user: rawptr) {
 on_settings_reduced_sw :: proc(val: bool, user: rawptr) {
 	st := cast(^App_State)user
 	st.settings.reduced_motion = val
+	app_state_apply_theme_and_motion(st)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_cap_60hz_sw :: proc(val: bool, user: rawptr) {
+	st := cast(^App_State)user
+	st.settings.cap_60hz = val
 	app_state_apply_theme_and_motion(st)
 	app_state_persist_settings(st)
 }
@@ -776,6 +785,109 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	}
 	prof_list_txt := strings.join(prof_summary[:], " · ", context.temp_allocator) if len(prof_summary) > 0 else "No profiles yet"
 
+	voice_mode_opts := [2]cav.Segmented_Tab_Option{
+		{label = "Local (Private)"},
+		{label = "Cloud (Opt-In)"},
+	}
+	voice_preset_opts := [2]cav.Segmented_Tab_Option{
+		{label = "Tiny (Fast)"},
+		{label = "Base (Accurate)"},
+	}
+	voice_cloud_opts := [2]cav.Segmented_Tab_Option{
+		{label = "OpenAI Whisper"},
+		{label = "Gemini Audio"},
+	}
+	v_data_dir := app_state_voice_data_dir(st, context.temp_allocator)
+	has_vbin, has_vmodel := voice.detect_local_voice_readiness(v_data_dir, st.settings.voice_whisper_bin, st.settings.voice_model_preset)
+	tiny_ready := has_vmodel && st.settings.voice_model_preset == .Tiny_En
+	dl_lbl := fmt.tprintf("Downloading %d%%...", int(st.voice_model_progress * 100.0)) if st.voice_model_downloading else ("Tiny model ready" if tiny_ready else "Download Tiny Model")
+
+	voice_group := cav.settings_group(
+		cav.Settings_Group_Props{
+			eyebrow  = "Voice Input (Speech-to-Text)",
+			title    = "Private On-Device Dictation",
+			subtitle = "Record short prompts with Ctrl+Shift+V or the mic button. Audio stays local on this device unless Cloud fallback is explicitly enabled.",
+		},
+		cav.settings_row(cav.Settings_Row_Props{
+			title          = "Transcription Engine",
+			subtitle       = "Local whisper-cli runs completely offline on this device.",
+			wrap_on_narrow = true,
+			trailing       = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+				key       = "settings-voice-mode-seg",
+				options   = voice_mode_opts[:],
+				active    = 1 if st.settings.voice_stt_mode == .Cloud else 0,
+				on_change = ui.Int_Binding{on_change = on_voice_mode_seg, user = st},
+				height    = 30,
+				min_tab_w = 104,
+				max_width = 248,
+			}),
+		}),
+		cav.settings_row(cav.Settings_Row_Props{
+			title            = "Local Model Preset",
+			subtitle         = "Tiny (~75 MiB) downloads verified by SHA-256; Base can be placed in models/.",
+			show_top_divider = true,
+			wrap_on_narrow   = true,
+			trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+				key       = "settings-voice-preset-seg",
+				options   = voice_preset_opts[:],
+				active    = 1 if st.settings.voice_model_preset == .Base_En else 0,
+				on_change = ui.Int_Binding{on_change = on_voice_preset_seg, user = st},
+				height    = 30,
+				min_tab_w = 104,
+				max_width = 248,
+			}),
+		}),
+		ui.row(
+			cav.pill(cav.Pill_Props{
+				label   = "whisper-cli detected" if has_vbin else "whisper-cli not found",
+				tone    = .Green if has_vbin else .Neutral,
+				compact = true,
+			}),
+			cav.pill(cav.Pill_Props{
+				label   = "Model installed" if has_vmodel else "Model missing",
+				tone    = .Green if has_vmodel else .Yellow,
+				compact = true,
+			}),
+			ui.flex_spacer(),
+			cav.button(cav.Button_Props{
+				key      = "settings-voice-dl-btn",
+				label    = dl_lbl,
+				variant  = .Secondary,
+				size     = .Compact,
+				disabled = st.voice_model_downloading || tiny_ready,
+				on_click = ui.call(on_voice_download_tiny, st),
+			}),
+			st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Center},
+		),
+		cav.settings_row(cav.Settings_Row_Props{
+			title            = "Allow Cloud STT fallback",
+			subtitle         = "Off by default. Sends recorded speech only when turned on and Cloud mode is selected.",
+			show_top_divider = true,
+			wrap_on_narrow   = true,
+			trailing         = cav.toggle_switch(cav.Switch_Props{
+				key       = "settings-voice-cloud-sw",
+				on        = st.settings.voice_cloud_opt_in,
+				compact   = true,
+				on_change = ui.Bool_Binding{on_change = on_voice_cloud_opt_in_sw, user = st},
+			}),
+		}),
+		cav.settings_row(cav.Settings_Row_Props{
+			title            = "Cloud STT Provider",
+			subtitle         = "Uses your saved provider key from System Keychain or 1Password.",
+			show_top_divider = true,
+			wrap_on_narrow   = true,
+			trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+				key       = "settings-voice-cloud-prov-seg",
+				options   = voice_cloud_opts[:],
+				active    = 1 if strings.equal_fold(st.settings.voice_cloud_provider, "gemini") else 0,
+				on_change = ui.Int_Binding{on_change = on_voice_cloud_prov_seg, user = st},
+				height    = 30,
+				min_tab_w = 104,
+				max_width = 248,
+			}),
+		}) if st.settings.voice_cloud_opt_in else ui.box(),
+	)
+
 	body_inner := ui.col(
 		cav.settings_group(
 			cav.Settings_Group_Props{
@@ -785,6 +897,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			},
 			..priv_rows[:],
 		),
+		voice_group,
 		cav.settings_group(
 			cav.Settings_Group_Props{
 				eyebrow  = "Appearance & Motion",
@@ -814,6 +927,18 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 					on        = st.settings.reduced_motion,
 					compact   = true,
 					on_change = ui.Bool_Binding{on_change = on_settings_reduced_sw, user = st},
+				}),
+			}),
+			cav.settings_row(cav.Settings_Row_Props{
+				title            = "Cap animation rate at 60 Hz",
+				subtitle         = "Save battery on 120 Hz ProMotion displays. Off uses your monitor's native refresh rate.",
+				show_top_divider = true,
+				wrap_on_narrow   = true,
+				trailing         = cav.toggle_switch(cav.Switch_Props{
+					key       = "settings-cap-60hz-sw",
+					on        = st.settings.cap_60hz,
+					compact   = true,
+					on_change = ui.Bool_Binding{on_change = on_settings_cap_60hz_sw, user = st},
 				}),
 			}),
 		),
@@ -993,6 +1118,47 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 }
 
 @(private="file")
+on_voice_mode_seg :: proc(idx: int, user: rawptr) {
+	st := cast(^App_State)user
+	if idx == 1 && !st.settings.voice_cloud_opt_in {
+		show_toast(st, "Enable Cloud STT fallback switch first", "Local speech recognition is private on this device.", .Info)
+		return
+	}
+	st.settings.voice_stt_mode = .Cloud if idx == 1 else .Local
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_voice_preset_seg :: proc(idx: int, user: rawptr) {
+	st := cast(^App_State)user
+	st.settings.voice_model_preset = .Base_En if idx == 1 else .Tiny_En
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_voice_cloud_opt_in_sw :: proc(on: bool, user: rawptr) {
+	st := cast(^App_State)user
+	st.settings.voice_cloud_opt_in = on
+	if !on && st.settings.voice_stt_mode == .Cloud {
+		st.settings.voice_stt_mode = .Local
+	}
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_voice_cloud_prov_seg :: proc(idx: int, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.voice_cloud_provider, "gemini" if idx == 1 else "openai", st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_voice_download_tiny :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_start_model_download(st)
+}
+
+@(private="file")
 on_close_shortcuts :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	st.shortcuts_modal_open = false
@@ -1041,6 +1207,7 @@ build_shortcuts_modal :: proc(st: ^App_State) -> ui.Node {
 		shortcut_row("Jump to Notes tab", "N"),
 		shortcut_row("Jump to Offer tab", "O"),
 		shortcut_row("Command Palette", "Ctrl+K"),
+		shortcut_row("Voice dictation", "Ctrl+Shift+V"),
 		shortcut_row("Shortcuts / Close", "? / Esc"),
 		st = ui.Style{flex = f32(1), gap = f32(4), align_items = .Stretch},
 	)
@@ -1084,6 +1251,7 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 	append(&actions, ui.Palette_Action{title = "Export CSV tracker", category = "Data", shortcut = "", icon = .Copy})
 	append(&actions, ui.Palette_Action{title = "Backup workspace now", category = "Backup", shortcut = "", icon = .Check})
 	append(&actions, ui.Palette_Action{title = "Restore encrypted backup", category = "Backup", shortcut = "", icon = .Folder})
+	append(&actions, ui.Palette_Action{title = "Manage scheduled hunts", category = "Discovery", shortcut = "", icon = .Clock})
 
 	fixed_count := len(actions)
 	prof_start := fixed_count
@@ -1182,6 +1350,8 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 				def_dir := st.settings.backup_dir if len(st.settings.backup_dir) > 0 else "~"
 				_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Restore_Backup, prof.id, 0, "Restore Encrypted Backup", def_dir)
 			}
+		case 17:
+			st.view = .Trends
 		case:
 			if idx >= prof_start && idx < role_start {
 				p_idx := idx - prof_start

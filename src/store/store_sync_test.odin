@@ -108,7 +108,7 @@ test_schema_v2_to_v3_upgrade_preserves_data :: proc(t: ^testing.T) {
 
 	ver, verr := schema_version(s.conn)
 	testing.expect(t, db.error_ok(verr))
-	testing.expect_value(t, ver, 3)
+	testing.expect_value(t, ver, CURRENT_SCHEMA_VERSION)
 
 	roles, rerr := list_roles(s, 1)
 	testing.expect(t, db.error_ok(rerr))

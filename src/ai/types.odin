@@ -26,7 +26,13 @@ Prompt_Mode :: enum u8 {
 	Interview_Prep,
 }
 
-DEFAULT_MAX_TOOL_ROUNDS :: 4
+DEFAULT_MAX_TOOL_ROUNDS :: 5
+MAX_MUTATIONS_PER_TURN  :: 8
+
+Tool_Origin :: enum u8 {
+	Direct,
+	ACP,
+}
 
 Chat_Message :: struct {
 	role:          Message_Role,
@@ -59,15 +65,18 @@ Tool_Def :: struct {
 }
 
 Tool_Call :: struct {
-	id:             string,
-	name:           string,
-	arguments_json: string,
+	id:                  string,
+	name:                string,
+	arguments_json:      string,
+	after_untrusted_web: bool,
+	origin:              Tool_Origin,
 }
 
 Tool_Result :: struct {
-	tool_call_id: string,
-	content:      string,
-	is_error:     bool,
+	tool_call_id:   string,
+	content:        string,
+	action_summary: string,
+	is_error:       bool,
 }
 
 Stream_Event_Kind :: enum u8 {
@@ -78,10 +87,11 @@ Stream_Event_Kind :: enum u8 {
 }
 
 Stream_Event :: struct {
-	kind:      Stream_Event_Kind,
-	text:      string,
-	tool_call: Tool_Call,
-	err_msg:   string,
+	kind:           Stream_Event_Kind,
+	text:           string,
+	tool_call:      Tool_Call,
+	action_summary: string,
+	err_msg:        string,
 }
 
 Inference_Config :: struct {
@@ -156,6 +166,7 @@ destroy_tool_result :: proc(tr: ^Tool_Result, alloc := context.allocator) {
 	if tr == nil { return }
 	free_str(&tr.tool_call_id, alloc)
 	free_str(&tr.content, alloc)
+	free_str(&tr.action_summary, alloc)
 }
 
 destroy_chat_message :: proc(m: ^Chat_Message, alloc := context.allocator) {
@@ -176,6 +187,7 @@ destroy_stream_event :: proc(ev: ^Stream_Event, alloc := context.allocator) {
 	if ev == nil { return }
 	free_str(&ev.text, alloc)
 	destroy_tool_call(&ev.tool_call, alloc)
+	free_str(&ev.action_summary, alloc)
 	free_str(&ev.err_msg, alloc)
 }
 
@@ -184,11 +196,14 @@ clone_stream_event :: proc(ev: Stream_Event, alloc := context.allocator) -> Stre
 		kind = ev.kind,
 		text = strings.clone(ev.text, alloc) if len(ev.text) > 0 else "",
 		tool_call = Tool_Call{
-			id             = strings.clone(ev.tool_call.id, alloc) if len(ev.tool_call.id) > 0 else "",
-			name           = strings.clone(ev.tool_call.name, alloc) if len(ev.tool_call.name) > 0 else "",
-			arguments_json = strings.clone(ev.tool_call.arguments_json, alloc) if len(ev.tool_call.arguments_json) > 0 else "",
+			id                  = strings.clone(ev.tool_call.id, alloc) if len(ev.tool_call.id) > 0 else "",
+			name                = strings.clone(ev.tool_call.name, alloc) if len(ev.tool_call.name) > 0 else "",
+			arguments_json      = strings.clone(ev.tool_call.arguments_json, alloc) if len(ev.tool_call.arguments_json) > 0 else "",
+			after_untrusted_web = ev.tool_call.after_untrusted_web,
+			origin              = ev.tool_call.origin,
 		},
-		err_msg = strings.clone(ev.err_msg, alloc) if len(ev.err_msg) > 0 else "",
+		action_summary = strings.clone(ev.action_summary, alloc) if len(ev.action_summary) > 0 else "",
+		err_msg        = strings.clone(ev.err_msg, alloc) if len(ev.err_msg) > 0 else "",
 	}
 }
 

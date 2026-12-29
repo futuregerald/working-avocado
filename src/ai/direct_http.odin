@@ -7,7 +7,7 @@ import "core:sync"
 import jnet "jatelo:net"
 import "../sec"
 
-@(private="file")
+@(private="package")
 ANTHROPIC_MESSAGES_URL :: "https://api.anthropic.com/v1/messages"
 
 @(private="file")
@@ -85,7 +85,7 @@ safe_json_object_literal :: proc(raw: string) -> string {
 	return "{}"
 }
 
-@(private="file")
+@(private="package")
 build_anthropic_body :: proc(model: string, req: Prompt_Request, disable_tool_choice := false, allocator := context.temp_allocator) -> string {
 	max_toks := req.max_tokens if req.max_tokens > 0 else 2048
 	sb: strings.Builder
@@ -186,7 +186,7 @@ build_anthropic_body :: proc(model: string, req: Prompt_Request, disable_tool_ch
 	return strings.to_string(sb)
 }
 
-@(private="file")
+@(private="package")
 build_openai_body :: proc(model: string, req: Prompt_Request, disable_tool_choice := false, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, len(req.system_prompt) + 512, allocator)
@@ -259,7 +259,7 @@ build_openai_body :: proc(model: string, req: Prompt_Request, disable_tool_choic
 	return strings.to_string(sb)
 }
 
-@(private="file")
+@(private="package")
 build_gemini_body :: proc(req: Prompt_Request, disable_tool_choice := false, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, len(req.system_prompt) + 512, allocator)
@@ -354,7 +354,9 @@ build_gemini_body :: proc(req: Prompt_Request, disable_tool_choice := false, all
 		}
 	}
 	if req.max_tokens > 0 {
-		fmt.sbprintf(&sb, `,"generationConfig":{"maxOutputTokens":%d}`, req.max_tokens)
+		strings.write_string(&sb, `,"generationConfig":{"maxOutputTokens":`)
+		strings.write_int(&sb, req.max_tokens)
+		strings.write_byte(&sb, '}')
 	}
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
@@ -948,6 +950,8 @@ direct_run_prompt_with_tools :: proc(
 	}
 
 	total_tool_calls := 0
+	mutations_used := 0
+	saw_untrusted_web := false
 	for round := 0; round <= eff_rounds; round += 1 {
 		if cancel_flag != nil && sync.atomic_load(cancel_flag) {
 			sink(sink_user, Stream_Event{kind = .Done})
@@ -1074,8 +1078,35 @@ direct_run_prompt_with_tools :: proc(
 				})
 				continue
 			}
+			if is_untrusted_web_tool(tc.name) {
+				saw_untrusted_web = true
+			}
+			eff_tc := tc
+			eff_tc.after_untrusted_web = saw_untrusted_web
+			eff_tc.origin = .Direct
+			if is_mutation_tool(tc.name) {
+				if mutations_used >= MAX_MUTATIONS_PER_TURN {
+					wrapped := wrap_untrusted_web_data("Mutation skipped: maximum 8 mutations per turn reached", tc.name, context.allocator)
+					append(&history, Chat_Message{
+						role          = .Tool,
+						content       = wrapped,
+						tool_call_id  = strings.clone(tc.id, context.allocator),
+						tool_name     = strings.clone(tc.name, context.allocator),
+						tool_is_error = true,
+					})
+					continue
+				}
+				mutations_used += 1
+			}
 			total_tool_calls += 1
-			tr := tool_executor.execute(tool_executor.user, tc, cancel_flag, context.allocator)
+			tr := tool_executor.execute(tool_executor.user, eff_tc, cancel_flag, context.allocator)
+			if len(tr.action_summary) > 0 {
+				sink(sink_user, Stream_Event{
+					kind           = .Tool_Use,
+					tool_call      = eff_tc,
+					action_summary = tr.action_summary,
+				})
+			}
 			wrapped := wrap_untrusted_web_data(tr.content, tc.name, context.allocator)
 			call_id := tr.tool_call_id if len(tr.tool_call_id) > 0 else tc.id
 			append(&history, Chat_Message{

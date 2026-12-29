@@ -9,6 +9,7 @@ import "jatelo:db"
 import "jatelo:render"
 import "jatelo:scene"
 import "jatelo:ui"
+import "../ai"
 import store "../store"
 import "../sys"
 
@@ -80,5 +81,44 @@ test_bench_workbench_headless_frame :: proc(t: ^testing.T) {
 		testing.expectf(t, p95 < 2.5, "expected workbench frame p95 < 2.5ms, got %.3fms", p95)
 	} else {
 		testing.expectf(t, p95 < 30.0, "expected debug workbench frame p95 < 30.0ms, got %.3fms", p95)
+	}
+}
+
+@(test)
+test_bench_ai_tool_dispatch_500_mutations :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s)))
+
+	mock: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock)
+	defer sys.mock_platform_destroy(&mock)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock), false)
+	defer app_state_destroy(&st)
+
+	rid := st.roles[0].id
+	stages := [4]string{"Up Next", "Applied", "Interviewing", "Offer"}
+
+	start := time.now()
+	for i in 0 ..< 500 {
+		st.ai_turn_mutations = 0
+		args := fmt.tprintf(`{{"role_id":%d,"stage":"%s"}}`, rid, stages[i & 3])
+		res, pill := execute_app_tool_sync(&st, ai.Tool_Call{
+			id             = "bench",
+			name           = "set_role_stage",
+			arguments_json = args,
+		}, context.temp_allocator)
+		testing.expect(t, !res.is_error)
+		_ = pill
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(start))
+	fmt.printf("ai_tool_dispatch_500_mutations: %.3f ms (budget 25.0 ms)\n", elapsed_ms)
+	when ODIN_OPTIMIZATION_MODE >= .Speed {
+		testing.expectf(t, elapsed_ms < 25.0, "500 AI mutations exceeded 25.0 ms budget: %.3f ms", elapsed_ms)
 	}
 }

@@ -691,6 +691,21 @@ acp_format_error_with_stderr :: proc(base_msg: string, stderr_bytes: []u8, extra
 	return sec.redact_text(raw, extras_slice, allocator)
 }
 
+@(private="file")
+sanitize_xml_attr_name :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, len(raw) + 4, allocator)
+	for i in 0 ..< len(raw) {
+		ch := raw[i]
+		if ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == '&' || ch < 0x20 || ch == 0x7f {
+			continue
+		}
+		strings.write_byte(&sb, ch)
+	}
+	res := strings.trim_space(strings.to_string(sb))
+	return res if len(res) > 0 else "tool"
+}
+
 acp_run_prompt :: proc(
 	cfg: Inference_Config,
 	req: Prompt_Request,
@@ -698,6 +713,8 @@ acp_run_prompt :: proc(
 	sink: Event_Sink_Proc,
 	sink_user: rawptr,
 	override_argv: []string = nil,
+	tool_executor: Tool_Executor = {},
+	max_tool_rounds: int = 0,
 ) {
 	if sink == nil {
 		return
@@ -795,65 +812,168 @@ acp_run_prompt :: proc(
 		}
 	}
 
-	prompt_text := build_acp_prompt_text(req, context.temp_allocator)
-	prompt_params: strings.Builder
-	strings.builder_init_len_cap(&prompt_params, 0, len(prompt_text) + 128, context.temp_allocator)
-	strings.write_string(&prompt_params, `{"sessionId":`)
-	jnet.json_append_escaped(&prompt_params, session_id)
-	strings.write_string(&prompt_params, `,"prompt":[{"type":"text","text":`)
-	jnet.json_append_escaped(&prompt_params, prompt_text)
-	strings.write_string(&prompt_params, `}]}`)
-
-	if !write_all_pipe(sp.in_w, acp_encode_request(3, "session/prompt", strings.to_string(prompt_params), context.temp_allocator)) {
-		sink(sink_user, Stream_Event{kind = .Error, err_msg = "Failed to send ACP session/prompt request"})
-		return
+	eff_rounds := 0
+	if tool_executor.execute != nil {
+		eff_rounds = max_tool_rounds if max_tool_rounds > 0 else DEFAULT_MAX_TOOL_ROUNDS
+		if eff_rounds > 8 {
+			eff_rounds = 8
+		}
 	}
 
-	for {
-		line, got, cancelled, timed_out, eof := acp_read_next_line(&sp, cancel_flag, start, timeout_ms, context.temp_allocator)
-		if cancelled {
-			cancel_params: strings.Builder
-			strings.builder_init_len_cap(&cancel_params, 0, len(session_id) + 32, context.temp_allocator)
-			strings.write_string(&cancel_params, `{"sessionId":`)
-			jnet.json_append_escaped(&cancel_params, session_id)
-			strings.write_byte(&cancel_params, '}')
-			_ = write_all_pipe(sp.in_w, acp_encode_notification("session/cancel", strings.to_string(cancel_params), context.temp_allocator))
-			if !sp.in_closed && sp.in_w != nil {
-				_ = os.close(sp.in_w)
-				sp.in_closed = true
-			}
-			sink(sink_user, Stream_Event{kind = .Done})
-			return
-		}
-		if timed_out {
-			sink(sink_user, Stream_Event{kind = .Error, err_msg = "ACP response timed out"})
-			return
-		}
-		if eof || !got {
-			sink(sink_user, Stream_Event{kind = .Error, err_msg = acp_format_error_with_stderr("ACP process ended unexpectedly", sp.stderr_buf[:], cfg.api_key)})
+	cur_prompt_text := build_acp_prompt_text(req, context.allocator)
+	defer if len(cur_prompt_text) > 0 { delete(cur_prompt_text) }
+
+	req_id: i64 = 3
+	total_tool_calls := 0
+	mutations_used := 0
+	saw_untrusted_web := false
+
+	for round := 0; round <= eff_rounds; round += 1 {
+		prompt_params: strings.Builder
+		strings.builder_init_len_cap(&prompt_params, 0, len(cur_prompt_text) + 128, context.temp_allocator)
+		strings.write_string(&prompt_params, `{"sessionId":`)
+		jnet.json_append_escaped(&prompt_params, session_id)
+		strings.write_string(&prompt_params, `,"prompt":[{"type":"text","text":`)
+		jnet.json_append_escaped(&prompt_params, cur_prompt_text)
+		strings.write_string(&prompt_params, `}]}`)
+
+		if !write_all_pipe(sp.in_w, acp_encode_request(req_id, "session/prompt", strings.to_string(prompt_params), context.temp_allocator)) {
+			sink(sink_user, Stream_Event{kind = .Error, err_msg = "Failed to send ACP session/prompt request"})
 			return
 		}
 
-		msg := acp_parse_line(line, context.temp_allocator)
-		#partial switch msg.kind {
-		case .Server_Request:
-			_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id_raw, msg.id, context.temp_allocator))
-		case .Update_Delta:
-			if len(msg.text) > 0 {
-				sink(sink_user, Stream_Event{kind = .Delta, text = msg.text})
-			}
-		case .Update_Tool_Call:
-			sink(sink_user, Stream_Event{kind = .Tool_Use, tool_call = msg.tool_call})
-		case .Error:
-			sink(sink_user, Stream_Event{kind = .Error, err_msg = acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key)})
-			return
-		case .Result:
-			if msg.id == 3 {
+		round_raw: strings.Builder
+		strings.builder_init_len_cap(&round_raw, 0, 512, context.allocator)
+		defer strings.builder_destroy(&round_raw)
+
+		stream_filter: ACP_Action_Stream_Filter
+		acp_stream_filter_init(&stream_filter, context.allocator)
+		defer acp_stream_filter_destroy(&stream_filter)
+
+		round_done := false
+		for !round_done {
+			line, got, cancelled, timed_out, eof := acp_read_next_line(&sp, cancel_flag, start, timeout_ms, context.temp_allocator)
+			if cancelled {
+				cancel_params: strings.Builder
+				strings.builder_init_len_cap(&cancel_params, 0, len(session_id) + 32, context.temp_allocator)
+				strings.write_string(&cancel_params, `{"sessionId":`)
+				jnet.json_append_escaped(&cancel_params, session_id)
+				strings.write_byte(&cancel_params, '}')
+				_ = write_all_pipe(sp.in_w, acp_encode_notification("session/cancel", strings.to_string(cancel_params), context.temp_allocator))
+				if !sp.in_closed && sp.in_w != nil {
+					_ = os.close(sp.in_w)
+					sp.in_closed = true
+				}
 				sink(sink_user, Stream_Event{kind = .Done})
 				return
 			}
+			if timed_out {
+				sink(sink_user, Stream_Event{kind = .Error, err_msg = "ACP response timed out"})
+				return
+			}
+			if eof || !got {
+				sink(sink_user, Stream_Event{kind = .Error, err_msg = acp_format_error_with_stderr("ACP process ended unexpectedly", sp.stderr_buf[:], cfg.api_key)})
+				return
+			}
+
+			msg := acp_parse_line(line, context.temp_allocator)
+			#partial switch msg.kind {
+			case .Server_Request:
+				_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id_raw, msg.id, context.temp_allocator))
+			case .Update_Delta:
+				if len(msg.text) > 0 {
+					strings.write_string(&round_raw, msg.text)
+					if tool_executor.execute != nil {
+						acp_stream_filter_push(&stream_filter, msg.text, sink, sink_user)
+					} else {
+						sink(sink_user, Stream_Event{kind = .Delta, text = msg.text})
+					}
+				}
+			case .Update_Tool_Call:
+				sink(sink_user, Stream_Event{kind = .Tool_Use, tool_call = msg.tool_call})
+			case .Error:
+				sink(sink_user, Stream_Event{kind = .Error, err_msg = acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key)})
+				return
+			case .Result:
+				if msg.id == req_id {
+					if tool_executor.execute != nil {
+						acp_stream_filter_flush(&stream_filter, sink, sink_user)
+					}
+					round_done = true
+				}
+			}
 		}
+
+		if tool_executor.execute == nil || round >= eff_rounds {
+			sink(sink_user, Stream_Event{kind = .Done})
+			return
+		}
+
+		action_calls, clean_round := extract_acp_action_blocks(strings.to_string(round_raw), context.allocator)
+		if len(clean_round) > 0 {
+			delete(clean_round)
+		}
+		if len(action_calls) == 0 {
+			sink(sink_user, Stream_Event{kind = .Done})
+			return
+		}
+		defer {
+			for i in 0 ..< len(action_calls) {
+				destroy_tool_call(&action_calls[i])
+			}
+			delete(action_calls)
+		}
+
+		res_sb: strings.Builder
+		strings.builder_init_len_cap(&res_sb, 0, 1024, context.allocator)
+		for tc, tc_idx in action_calls {
+			if cancel_flag != nil && sync.atomic_load(cancel_flag) {
+				strings.builder_destroy(&res_sb)
+				sink(sink_user, Stream_Event{kind = .Done})
+				return
+			}
+			safe_attr := sanitize_xml_attr_name(tc.name, context.temp_allocator)
+			if tc_idx >= MAX_TOOL_CALLS_PER_ROUND || total_tool_calls >= MAX_TOTAL_TOOL_CALLS {
+				fmt.sbprintf(&res_sb, "<working_avocado_action_result name=\"%s\" error=\"true\">Tool limit reached for this turn.</working_avocado_action_result>\n", safe_attr)
+				continue
+			}
+			if is_untrusted_web_tool(tc.name) {
+				saw_untrusted_web = true
+			}
+			eff_tc := tc
+			eff_tc.after_untrusted_web = saw_untrusted_web
+			eff_tc.origin = .ACP
+			if is_mutation_tool(tc.name) {
+				if mutations_used >= MAX_MUTATIONS_PER_TURN {
+					fmt.sbprintf(&res_sb, "<working_avocado_action_result name=\"%s\" error=\"true\">Mutation limit reached (max 8 per turn).</working_avocado_action_result>\n", safe_attr)
+					continue
+				}
+				mutations_used += 1
+			}
+			total_tool_calls += 1
+			tr := tool_executor.execute(tool_executor.user, eff_tc, cancel_flag, context.allocator)
+			if len(tr.action_summary) > 0 {
+				sink(sink_user, Stream_Event{
+					kind           = .Tool_Use,
+					tool_call      = eff_tc,
+					action_summary = tr.action_summary,
+				})
+			}
+			safe_body := wrap_untrusted_web_data(tr.content, safe_attr, context.temp_allocator)
+			err_attr := "true" if tr.is_error else "false"
+			fmt.sbprintf(&res_sb, "<working_avocado_action_result name=\"%s\" error=\"%s\">\n%s\n</working_avocado_action_result>\n", safe_attr, err_attr, safe_body)
+			destroy_tool_result(&tr, context.allocator)
+		}
+		strings.write_string(&res_sb, "Continue responding to the user based on the action results above. Emit another <working_avocado_action> only if needed.")
+
+		if len(cur_prompt_text) > 0 {
+			delete(cur_prompt_text)
+		}
+		cur_prompt_text = strings.to_string(res_sb)
+		req_id += 1
 	}
+
+	sink(sink_user, Stream_Event{kind = .Done})
 }
 
 acp_test_connection :: proc(

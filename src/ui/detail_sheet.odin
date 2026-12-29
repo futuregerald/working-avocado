@@ -1506,37 +1506,43 @@ build_notes_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 		cross_align  = .Stretch,
 	)
 
+	note_bar_items := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
+	append(&note_bar_items, cav.toggle_switch(cav.Switch_Props{
+		key       = "new-note-ai-switch",
+		on        = st.new_note_ai_learn,
+		label     = "Let AI learn from this",
+		compact   = true,
+		on_change = ui.Bool_Binding{on_change = on_new_note_ai_change, user = st},
+	}))
+	append(&note_bar_items, ui.flex_spacer())
+	append(&note_bar_items, voice_mic_button(st, .Notes_Composer, "notes-voice-btn", compact = true))
+	append(&note_bar_items, cav.button(cav.Button_Props{
+		key      = "save-note-btn",
+		label    = "Save Note",
+		icon     = .Check,
+		variant  = .Primary,
+		size     = .Compact,
+		on_click = ui.call(on_save_new_note, st),
+	}))
+
 	register_text_area_id(st, fc, "new-note-input")
+	composer_nodes := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
+	append(&composer_nodes, ui.text("Add a Private Note", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}))
+	append(&composer_nodes, ui.text_area(
+		st.new_note_draft,
+		on_change   = ui.String_Binding{on_change = on_new_note_change, user = st},
+		placeholder = "Capture recruiter impressions, referrals, or follow-up reminders...",
+		width       = ta_w,
+		height      = 88,
+		key         = "new-note-input",
+	))
+	append(&composer_nodes, ui.row(..note_bar_items[:], st = ui.Style{gap = f32(8), align_items = .Center}))
+	if npill, has_np := voice_status_pill(st, .Notes_Composer); has_np {
+		append(&composer_nodes, ui.row(npill, st = ui.Style{align_items = .Center}))
+	}
 	composer := cav.card(
 		cav.Card_Props{key = "notes-composer-card", tier = .Hairline, padding = 14, gap = 10},
-		ui.text("Add a Private Note", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
-		ui.text_area(
-			st.new_note_draft,
-			on_change   = ui.String_Binding{on_change = on_new_note_change, user = st},
-			placeholder = "Capture recruiter impressions, referrals, or follow-up reminders...",
-			width       = ta_w,
-			height      = 88,
-			key         = "new-note-input",
-		),
-		ui.row(
-			cav.toggle_switch(cav.Switch_Props{
-				key       = "new-note-ai-switch",
-				on        = st.new_note_ai_learn,
-				label     = "Let AI learn from this",
-				compact   = true,
-				on_change = ui.Bool_Binding{on_change = on_new_note_ai_change, user = st},
-			}),
-			ui.flex_spacer(),
-			cav.button(cav.Button_Props{
-				key      = "save-note-btn",
-				label    = "Save Note",
-				icon     = .Check,
-				variant  = .Primary,
-				size     = .Compact,
-				on_click = ui.call(on_save_new_note, st),
-			}),
-			st = ui.Style{gap = f32(8), align_items = .Center},
-		),
+		..composer_nodes[:],
 	)
 
 	note_cards := make([dynamic]ui.Node, 0, len(st.notes), context.temp_allocator)
