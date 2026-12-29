@@ -1,0 +1,525 @@
+package model
+
+import "core:fmt"
+import "core:mem"
+import "core:strings"
+import "core:unicode/utf8"
+
+Stage :: enum u8 {
+	Up_Next,
+	Applied,
+	Interviewing,
+	Offer,
+}
+
+Fit_Tier :: enum u8 {
+	Solid_Fit,
+	Stretch,
+}
+
+Work_Mode :: enum u8 {
+	Remote,
+	Hybrid,
+	Onsite,
+}
+
+Feedback_Kind :: enum u8 {
+	None,
+	Like,
+	Pass,
+}
+
+Resume_Mode :: enum u8 {
+	File,
+	Paste,
+}
+
+Vault_Kind :: enum u8 {
+	File,
+	Text,
+}
+
+Prep_Kind :: enum u8 {
+	Question,
+	Improvement,
+}
+
+Sort_By :: enum u8 {
+	Best_Match,
+	Newest,
+	Highest_Pay,
+	Company_AZ,
+	Stage,
+}
+
+Fit_Filter :: enum u8 {
+	All,
+	Solid_Fit,
+	Stretch,
+}
+
+Work_Mode_Filter :: enum u8 {
+	Any,
+	Remote,
+	Hybrid,
+}
+
+Recency_Filter :: enum u8 {
+	Any,
+	Days_3,
+	Days_7,
+}
+
+Role_Filter :: struct {
+	search:    string,
+	fit:       Fit_Filter,
+	work_mode: Work_Mode_Filter,
+	recency:   Recency_Filter,
+	stage:     Maybe(Stage),
+	sort:      Sort_By,
+}
+
+Profile :: struct {
+	id:           i64,
+	slug:         string,
+	display_name: string,
+	first_name:   string,
+	email:        string,
+	monogram:     string,
+	subtitle:     string,
+	quote_idx:    int,
+	created_at:   string,
+	updated_at:   string,
+}
+
+Role :: struct {
+	id:                       i64,
+	profile_id:               i64,
+	slug:                     string,
+	company:                  string,
+	title:                    string,
+	comp_display:             string,
+	pay_max_k:                int,
+	location:                 string,
+	work_mode:                Work_Mode,
+	fit_score:                int,
+	fit_tier:                 Fit_Tier,
+	age_label:                string,
+	age_days:                 int,
+	stage:                    Stage,
+	stage_note:               string,
+	source:                   string,
+	org_note:                 string,
+	apply_url:                string,
+	why_fits:                 string,
+	vibe_source:              string,
+	vibe_text:                string,
+	stretch_note:             string,
+	full_jd_mandate:          string,
+	full_jd_responsibilities: string,
+	full_jd_requirements:     string,
+	full_jd_benefits:         string,
+	feedback:                 Feedback_Kind,
+	is_new:                   bool,
+	sort_order:               int,
+	created_at:               string,
+	updated_at:               string,
+}
+
+Role_Note :: struct {
+	id:         i64,
+	profile_id: i64,
+	role_id:    i64,
+	body:       string,
+	ai_learn:   bool,
+	created_at: string,
+	updated_at: string,
+}
+
+Offer_Details :: struct {
+	id:           i64,
+	profile_id:   i64,
+	role_id:      i64,
+	base_salary:  i64,
+	annual_bonus: i64,
+	equity:       string,
+	sign_on:      i64,
+	deadline:     string,
+	benefits:     string,
+	notes:        string,
+	updated_at:   string,
+}
+
+Offer_Vault_Item :: struct {
+	id:         i64,
+	profile_id: i64,
+	role_id:    i64,
+	kind:       Vault_Kind,
+	title:      string,
+	category:   string,
+	meta:       string,
+	file_path:  string,
+	content:    string,
+	ai_learn:   bool,
+	created_at: string,
+}
+
+Resume_Record :: struct {
+	id:         i64,
+	profile_id: i64,
+	label:      string,
+	mode:       Resume_Mode,
+	file_path:  string,
+	body_text:  string,
+	is_primary: bool,
+	updated_at: string,
+}
+
+Cover_Letter :: struct {
+	id:         i64,
+	profile_id: i64,
+	role_id:    i64,
+	body:       string,
+	saved:      bool,
+	updated_at: string,
+}
+
+Prep_Item :: struct {
+	id:         i64,
+	profile_id: i64,
+	role_id:    i64,
+	kind:       Prep_Kind,
+	prompt:     string,
+	hint:       string,
+	user_notes: string,
+	done:       bool,
+	sort_order: int,
+}
+
+Feedback_Event :: struct {
+	id:         i64,
+	profile_id: i64,
+	role_id:    i64,
+	kind:       Feedback_Kind,
+	reason:     string,
+	created_at: string,
+}
+
+App_Settings :: struct {
+	dark_theme:         bool,
+	reduced_motion:     bool,
+	active_profile_id:  i64,
+	open_resume_folder: bool,
+	quote_collapsed:    bool,
+	vault_mode:         string,
+	ai_engine:          string,
+}
+
+Stage_Counts :: struct {
+	up_next:       int,
+	applied:       int,
+	interviewing:  int,
+	offer:         int,
+	total:         int,
+	fresh_up_next: int,
+}
+
+default_settings :: proc(allocator := context.allocator) -> App_Settings {
+	return App_Settings{
+		dark_theme         = false,
+		reduced_motion     = false,
+		active_profile_id  = 0,
+		open_resume_folder = true,
+		quote_collapsed    = false,
+		vault_mode         = strings.clone("keychain", allocator),
+		ai_engine          = strings.clone("acp-claude", allocator),
+	}
+}
+
+stage_label :: proc(s: Stage) -> string {
+	switch s {
+	case .Up_Next:      return "Up Next"
+	case .Applied:      return "Applied"
+	case .Interviewing: return "Interviewing"
+	case .Offer:        return "Offer"
+	}
+	return "Up Next"
+}
+
+stage_from_label :: proc(label: string) -> (Stage, bool) {
+	t := strings.trim_space(label)
+	switch t {
+	case "Up Next", "up_next":           return .Up_Next, true
+	case "Applied", "applied":           return .Applied, true
+	case "Interviewing", "interviewing": return .Interviewing, true
+	case "Offer", "offer":               return .Offer, true
+	}
+	return .Up_Next, false
+}
+
+stage_order :: proc(s: Stage) -> int {
+	switch s {
+	case .Up_Next:      return 0
+	case .Applied:      return 1
+	case .Interviewing: return 2
+	case .Offer:        return 3
+	}
+	return 0
+}
+
+fit_tier_label :: proc(t: Fit_Tier) -> string {
+	switch t {
+	case .Solid_Fit: return "Solid Fit"
+	case .Stretch:   return "Stretch"
+	}
+	return "Solid Fit"
+}
+
+fit_tier_from_label :: proc(label: string) -> Fit_Tier {
+	t := strings.trim_space(label)
+	if t == "Stretch" || t == "stretch" {
+		return .Stretch
+	}
+	return .Solid_Fit
+}
+
+work_mode_label :: proc(m: Work_Mode) -> string {
+	switch m {
+	case .Remote: return "Remote"
+	case .Hybrid: return "Hybrid"
+	case .Onsite: return "Onsite"
+	}
+	return "Remote"
+}
+
+work_mode_from_label :: proc(label: string) -> Work_Mode {
+	t := strings.trim_space(label)
+	switch t {
+	case "Hybrid", "hybrid": return .Hybrid
+	case "Onsite", "onsite": return .Onsite
+	case:                    return .Remote
+	}
+}
+
+feedback_label :: proc(f: Feedback_Kind) -> string {
+	switch f {
+	case .None: return ""
+	case .Like: return "like"
+	case .Pass: return "pass"
+	}
+	return ""
+}
+
+feedback_from_label :: proc(label: string) -> Feedback_Kind {
+	t := strings.trim_space(label)
+	switch t {
+	case "like": return .Like
+	case "pass": return .Pass
+	case:        return .None
+	}
+}
+
+resume_mode_label :: proc(m: Resume_Mode) -> string {
+	return "paste" if m == .Paste else "file"
+}
+
+resume_mode_from_label :: proc(label: string) -> Resume_Mode {
+	return .Paste if strings.trim_space(label) == "paste" else .File
+}
+
+vault_kind_label :: proc(k: Vault_Kind) -> string {
+	return "file" if k == .File else "text"
+}
+
+vault_kind_from_label :: proc(label: string) -> Vault_Kind {
+	return .File if strings.trim_space(label) == "file" else .Text
+}
+
+prep_kind_label :: proc(k: Prep_Kind) -> string {
+	return "improvement" if k == .Improvement else "question"
+}
+
+prep_kind_from_label :: proc(label: string) -> Prep_Kind {
+	return .Improvement if strings.trim_space(label) == "improvement" else .Question
+}
+
+sort_by_label :: proc(s: Sort_By) -> string {
+	switch s {
+	case .Best_Match:  return "Best match"
+	case .Newest:      return "Newest first"
+	case .Highest_Pay: return "Highest pay"
+	case .Company_AZ:  return "Company A-Z"
+	case .Stage:       return "Stage"
+	}
+	return "Best match"
+}
+
+sort_by_from_label :: proc(label: string) -> Sort_By {
+	switch strings.trim_space(label) {
+	case "Newest first": return .Newest
+	case "Highest pay":  return .Highest_Pay
+	case "Company A-Z":  return .Company_AZ
+	case "Stage":        return .Stage
+	case:                return .Best_Match
+	}
+}
+
+offer_total_annual_cash :: proc(o: Offer_Details) -> i64 {
+	b := o.base_salary if o.base_salary > 0 else 0
+	n := o.annual_bonus if o.annual_bonus > 0 else 0
+	return b + n
+}
+
+offer_first_year_cash :: proc(o: Offer_Details) -> i64 {
+	s := o.sign_on if o.sign_on > 0 else 0
+	return offer_total_annual_cash(o) + s
+}
+
+format_usd :: proc(amount: i64, allocator := context.temp_allocator) -> string {
+	val := amount if amount > 0 else 0
+	raw := fmt.tprintf("%d", val)
+	n := len(raw)
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, n + n / 3 + 2, allocator)
+	strings.write_byte(&sb, '$')
+	for i in 0 ..< n {
+		if i > 0 && (n - i) % 3 == 0 {
+			strings.write_byte(&sb, ',')
+		}
+		strings.write_byte(&sb, raw[i])
+	}
+	return strings.to_string(sb)
+}
+
+@(private="file")
+upper_ascii_rune :: proc(r: rune) -> rune {
+	if r >= 'a' && r <= 'z' {
+		return r - 32
+	}
+	return r
+}
+
+make_monogram :: proc(display_name: string, allocator := context.allocator) -> string {
+	trimmed := strings.trim_space(display_name)
+	if len(trimmed) == 0 {
+		return strings.clone("WA", allocator)
+	}
+	parts := strings.fields(trimmed, context.temp_allocator)
+	if len(parts) == 0 {
+		return strings.clone("WA", allocator)
+	}
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, 8, allocator)
+	if len(parts) >= 2 {
+		r1, _ := utf8.decode_rune_in_string(parts[0])
+		r2, _ := utf8.decode_rune_in_string(parts[len(parts) - 1])
+		strings.write_rune(&sb, upper_ascii_rune(r1))
+		strings.write_rune(&sb, upper_ascii_rune(r2))
+	} else {
+		w := parts[0]
+		r1, sz1 := utf8.decode_rune_in_string(w)
+		strings.write_rune(&sb, upper_ascii_rune(r1))
+		if sz1 < len(w) {
+			r2, _ := utf8.decode_rune_in_string(w[sz1:])
+			strings.write_rune(&sb, upper_ascii_rune(r2))
+		}
+	}
+	return strings.to_string(sb)
+}
+
+@(private="file")
+free_str :: proc(s: ^string, alloc: mem.Allocator) {
+	if len(s^) > 0 {
+		delete(s^, alloc)
+		s^ = ""
+	}
+}
+
+destroy_profile :: proc(p: ^Profile, alloc := context.allocator) {
+	if p == nil { return }
+	free_str(&p.slug, alloc)
+	free_str(&p.display_name, alloc)
+	free_str(&p.first_name, alloc)
+	free_str(&p.email, alloc)
+	free_str(&p.monogram, alloc)
+	free_str(&p.subtitle, alloc)
+	free_str(&p.created_at, alloc)
+	free_str(&p.updated_at, alloc)
+}
+
+destroy_role :: proc(r: ^Role, alloc := context.allocator) {
+	if r == nil { return }
+	free_str(&r.slug, alloc)
+	free_str(&r.company, alloc)
+	free_str(&r.title, alloc)
+	free_str(&r.comp_display, alloc)
+	free_str(&r.location, alloc)
+	free_str(&r.age_label, alloc)
+	free_str(&r.stage_note, alloc)
+	free_str(&r.source, alloc)
+	free_str(&r.org_note, alloc)
+	free_str(&r.apply_url, alloc)
+	free_str(&r.why_fits, alloc)
+	free_str(&r.vibe_source, alloc)
+	free_str(&r.vibe_text, alloc)
+	free_str(&r.stretch_note, alloc)
+	free_str(&r.full_jd_mandate, alloc)
+	free_str(&r.full_jd_responsibilities, alloc)
+	free_str(&r.full_jd_requirements, alloc)
+	free_str(&r.full_jd_benefits, alloc)
+	free_str(&r.created_at, alloc)
+	free_str(&r.updated_at, alloc)
+}
+
+destroy_role_note :: proc(n: ^Role_Note, alloc := context.allocator) {
+	if n == nil { return }
+	free_str(&n.body, alloc)
+	free_str(&n.created_at, alloc)
+	free_str(&n.updated_at, alloc)
+}
+
+destroy_offer_details :: proc(o: ^Offer_Details, alloc := context.allocator) {
+	if o == nil { return }
+	free_str(&o.equity, alloc)
+	free_str(&o.deadline, alloc)
+	free_str(&o.benefits, alloc)
+	free_str(&o.notes, alloc)
+	free_str(&o.updated_at, alloc)
+}
+
+destroy_offer_vault_item :: proc(v: ^Offer_Vault_Item, alloc := context.allocator) {
+	if v == nil { return }
+	free_str(&v.title, alloc)
+	free_str(&v.category, alloc)
+	free_str(&v.meta, alloc)
+	free_str(&v.file_path, alloc)
+	free_str(&v.content, alloc)
+	free_str(&v.created_at, alloc)
+}
+
+destroy_resume_record :: proc(r: ^Resume_Record, alloc := context.allocator) {
+	if r == nil { return }
+	free_str(&r.label, alloc)
+	free_str(&r.file_path, alloc)
+	free_str(&r.body_text, alloc)
+	free_str(&r.updated_at, alloc)
+}
+
+destroy_cover_letter :: proc(c: ^Cover_Letter, alloc := context.allocator) {
+	if c == nil { return }
+	free_str(&c.body, alloc)
+	free_str(&c.updated_at, alloc)
+}
+
+destroy_prep_item :: proc(p: ^Prep_Item, alloc := context.allocator) {
+	if p == nil { return }
+	free_str(&p.prompt, alloc)
+	free_str(&p.hint, alloc)
+	free_str(&p.user_notes, alloc)
+}
+
+destroy_settings :: proc(s: ^App_Settings, alloc := context.allocator) {
+	if s == nil { return }
+	free_str(&s.vault_mode, alloc)
+	free_str(&s.ai_engine, alloc)
+}
