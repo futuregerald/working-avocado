@@ -88,8 +88,10 @@ test_onboarding_and_hidden_single_profile_switcher :: proc(t: ^testing.T) {
 	advance_frames(&ta, 8)
 	testing.expect(t, st.settings_modal_open)
 
+	scroll_key_into_view(&ta, "settings-prof-name")
 	testing.expect(t, jatelo.test_app_click(&ta, "settings-prof-name"))
 	jatelo.test_app_type_text(&ta, "Taylor Chen")
+	scroll_key_into_view(&ta, "settings-add-profile-btn")
 	testing.expect(t, jatelo.test_app_click(&ta, "settings-add-profile-btn"))
 	advance_frames(&ta, 6)
 	testing.expect_value(t, len(st.profiles), 2)
@@ -464,7 +466,9 @@ test_keyboard_navigation_overlays_theme_and_reduced_motion :: proc(t: ^testing.T
 
 	testing.expect(t, jatelo.test_app_click(&ta, "rail-settings-btn"))
 	advance_frames(&ta, 8)
+	scroll_key_into_view(&ta, "settings-theme-seg")
 	testing.expect(t, click_segment_index(&ta, "settings-theme-seg", 1, 2))
+	scroll_key_into_view(&ta, "settings-reduced-sw")
 	testing.expect(t, jatelo.test_app_click(&ta, "settings-reduced-sw"))
 	advance_frames(&ta, 14)
 

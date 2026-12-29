@@ -1,6 +1,7 @@
 package wa_ui
 
 import "core:fmt"
+import "core:strings"
 import "jatelo:anim"
 import cav "jatelo:cavendish"
 import "jatelo:render"
@@ -104,6 +105,8 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 
 	fb_w := fc.window_size.x if fc.window_size.x > 0 else f32(1440)
 	fb_h := fc.window_size.y if fc.window_size.y > 0 else f32(900)
+	top_y := min(f32(62), max(f32(0), fb_h - 240))
+	drawer_h := max(f32(200), fb_h - top_y)
 	drawer_w := min(f32(420), max(f32(320), fb_w - 40))
 	inner_w := drawer_w - 32
 
@@ -116,10 +119,10 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		zst := scene.widget_get(&fc.sctx, panel_zone_id, .Click_Zone)
 		drawer_rect := zst.last_rect
 		if drawer_rect.w <= 0 || drawer_rect.h <= 0 {
-			drawer_rect = render.Rect{fb_w - drawer_w, 0, drawer_w, fb_h}
+			drawer_rect = render.Rect{fb_w - drawer_w, top_y, drawer_w, drawer_h}
 		}
 		fc.sctx.widgets.modal_rect = drawer_rect
-		scene.widget_stamp_overlay_rect(fc.sctx.widgets, render.Rect{0, 0, fb_w, fb_h})
+		scene.widget_stamp_overlay_rect(fc.sctx.widgets, render.Rect{0, top_y, fb_w, drawer_h})
 		if was_open && fc.sctx.input != nil && zst.last_rect.w > 0 {
 			if fc.sctx.input.mouse_pressed[.Left] || fc.sctx.input.mouse_pressed_raw[.Left] {
 				if !render.rect_contains_point(zst.last_rect, fc.sctx.input.mouse_pos) {
@@ -175,17 +178,45 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		st = ui.Style{gap = f32(8), align_items = .Center},
 	)
 
-	context_strip := scene.col(
-		ui.row(
-			cav.pill(cav.Pill_Props{label = role_chip_txt, tone = .Yellow if has_role else .Neutral, compact = true}),
-			ui.flex_spacer(),
-			ui.text(count_txt, st = ui.Style{font_size = 11.0, color = p.fg_mute}),
-			st = ui.Style{gap = f32(6), align_items = .Center},
+	chip_bg := p.yellow_soft if has_role else p.bg_subtle
+	chip_fg := p.fg if has_role else p.fg2
+	chip_bdr := p.ochre if has_role else p.line
+	chip_text_max_w := max(f32(120), inner_w - 40)
+	role_chip := scene.row(
+		ui.text(
+			role_chip_txt,
+			max_width = chip_text_max_w,
+			overflow  = .Ellipsis,
+			st        = ui.Style{font_size = 11.0, font_id = fnt_bold, color = chip_fg},
 		),
-		ui.row(
+		padding      = scene.pad_xy(8, 3),
+		min_height   = 20,
+		bg           = chip_bg,
+		radius       = 999,
+		border_width = 1,
+		border_color = chip_bdr,
+		cross_align  = .Center,
+	)
+
+	trust_row: ui.Node
+	if inner_w >= 370 {
+		trust_row = ui.row(
 			cav.pill(cav.Pill_Props{label = "Only opted-in notes & vault items shared", tone = .Green, compact = true}),
-			st = ui.Style{align_items = .Center},
-		),
+			ui.flex_spacer(),
+			ui.text(count_txt, st = ui.Style{font_size = 10.5, color = p.fg_mute}),
+			st = ui.Style{gap = f32(6), align_items = .Center},
+		)
+	} else {
+		trust_row = ui.col(
+			cav.pill(cav.Pill_Props{label = "Only opted-in notes & vault items shared", tone = .Green, compact = true}),
+			ui.text(count_txt, st = ui.Style{font_size = 10.5, color = p.fg_mute}),
+			st = ui.Style{gap = f32(4), align_items = .Start},
+		)
+	}
+
+	context_strip := scene.col(
+		ui.row(role_chip, st = ui.Style{align_items = .Center}),
+		trust_row,
 		spacing      = 6,
 		padding      = scene.pad(10),
 		bg           = p.bg_subtle,
@@ -205,7 +236,6 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 				cav.button(cav.Button_Props{
 					key      = "ask-chip-fit",
 					label    = "Summarize fit & risks",
-					icon     = .Sparkles,
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_ask_quick_fit, st),
@@ -213,7 +243,6 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 				cav.button(cav.Button_Props{
 					key      = "ask-chip-prep",
 					label    = "Prep 3 interview questions",
-					icon     = .Book_Open,
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_ask_quick_prep, st),
@@ -221,7 +250,6 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 				cav.button(cav.Button_Props{
 					key      = "ask-chip-outreach",
 					label    = "Draft outreach note",
-					icon     = .Copy,
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_ask_quick_outreach, st),
@@ -234,8 +262,8 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		for m in st.ask_messages {
 			is_user := m.role == .User
 			lbl := "You" if is_user else "Avocado"
-			bubble_bg := p.bg_subtle if is_user else p.surface
-			bubble_border := p.border if is_user else p.line
+			bubble_bg := p.yellow_callout if is_user else p.bg_subtle
+			bubble_border := p.ochre if is_user else p.line
 			append(&msg_nodes, scene.col(
 				ui.text(lbl, st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
 				ui.text(m.content, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg}),
@@ -259,10 +287,10 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 				ui.text(reply_txt, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg}),
 				spacing      = 4,
 				padding      = scene.pad(10),
-				bg           = p.surface,
+				bg           = p.bg_subtle,
 				radius       = 10,
 				border_width = 1,
-				border_color = p.border,
+				border_color = p.line,
 				cross_align  = .Stretch,
 			))
 		}
@@ -270,11 +298,11 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 
 	if len(st.ask_error_text) > 0 {
 		append(&msg_nodes, scene.col(
-			ui.text("Could not complete request", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.coral}),
-			ui.text(st.ask_error_text, wrap = true, st = ui.Style{font_size = 12.0, color = p.fg}),
+			ui.text("Could not complete request", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.coral_text}),
+			ui.text(st.ask_error_text, wrap = true, st = ui.Style{font_size = 12.0, color = p.coral_text}),
 			spacing      = 4,
 			padding      = scene.pad(10),
-			bg           = p.bg_subtle,
+			bg           = p.coral_tint,
 			radius       = 10,
 			border_width = 1,
 			border_color = p.coral,
@@ -282,11 +310,13 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		))
 	}
 
-	transcript_h := max(f32(200), fb_h - 295)
-	transcript := ui.scroll(
-		ui.col(..msg_nodes[:], st = ui.Style{gap = f32(10), padding_right = f32(6), align_items = .Stretch}),
-		size = {inner_w, transcript_h},
-		key  = "ask-transcript-scroll",
+	transcript := ui.box(
+		ui.scroll(
+			ui.col(..msg_nodes[:], st = ui.Style{gap = f32(10), padding_right = f32(6), align_items = .Stretch}),
+			key = "ask-transcript-scroll",
+			st  = ui.Style{flex = f32(1)},
+		),
+		st = ui.Style{flex = f32(1), align_items = .Stretch},
 	)
 
 	send_or_cancel: ui.Node
@@ -303,12 +333,27 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		send_or_cancel = cav.button(cav.Button_Props{
 			key      = "ask-send-btn",
 			label    = "Send",
-			icon     = .Sparkles,
+			icon     = .Chevron_Right,
 			variant  = .Primary,
 			size     = .Compact,
+			disabled = len(strings.trim_space(st.ask_prompt_draft)) == 0,
 			on_click = ui.call(on_ask_send_click, st),
 		})
 	}
+
+	has_clearable := len(st.ask_messages) > 0 || len(st.ask_streaming_reply) > 0 || len(st.ask_error_text) > 0
+	composer_actions := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+	if has_clearable {
+		append(&composer_actions, cav.button(cav.Button_Props{
+			key      = "ask-clear-btn",
+			label    = "Clear",
+			variant  = .Ghost,
+			size     = .Compact,
+			on_click = ui.call(on_ask_clear_click, st),
+		}))
+	}
+	append(&composer_actions, ui.flex_spacer())
+	append(&composer_actions, send_or_cancel)
 
 	composer := ui.col(
 		ui.input(
@@ -320,18 +365,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 			height      = 34,
 			key         = "ask-prompt-input",
 		),
-		ui.row(
-			cav.button(cav.Button_Props{
-				key      = "ask-clear-btn",
-				label    = "Clear",
-				variant  = .Ghost,
-				size     = .Compact,
-				on_click = ui.call(on_ask_clear_click, st),
-			}),
-			ui.flex_spacer(),
-			send_or_cancel,
-			st = ui.Style{gap = f32(8), align_items = .Center},
-		),
+		ui.row(..composer_actions[:], st = ui.Style{gap = f32(8), align_items = .Center}),
 		st = ui.Style{gap = f32(8), align_items = .Stretch},
 	)
 
@@ -345,16 +379,16 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		spacing     = 10,
 		padding     = scene.pad(16),
 		width       = drawer_w,
-		height      = fb_h,
+		height      = drawer_h,
 		bg          = p.surface,
 		cross_align = .Stretch,
 	)
 
 	drawer_with_div := scene.row(
-		scene.rect({2, fb_h}, p.border),
+		scene.rect({2, drawer_h}, p.border),
 		panel_content,
 		width       = drawer_w + 2,
-		height      = fb_h,
+		height      = drawer_h,
 		cross_align = .Stretch,
 	)
 
@@ -372,14 +406,15 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		scene.spacer(left_x),
 		scene.opacity(max(f32(0.001), drawer_p), zoned),
 		width       = fb_w,
-		height      = fb_h,
+		height      = drawer_h,
 		bg          = scrim_col,
 		cross_align = .Stretch,
 	)
 
 	return scene.overlay(
-		render.Rect{0, 0, fb_w, fb_h},
+		render.Rect{0, top_y - 4, fb_w, 0},
 		backdrop,
+		placement = .Below,
 		opacity   = 1,
 		no_shadow = true,
 		pin       = true,

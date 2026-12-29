@@ -7,6 +7,7 @@ import "jatelo:db"
 import "jatelo:render"
 import "jatelo:scene"
 import "jatelo:ui"
+import "../ai"
 import "../model"
 import store "../store"
 import "../sys"
@@ -936,13 +937,17 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 		}))
 	}
 
+	prov_name := ai.provider_display_name(app_state_active_provider(st))
+	letter_placeholder := fmt.tprintf("Drafting with %s...", prov_name) if is_drafting_this_role else "Write or draft a concise, tailored cover letter..."
+	letter_empty := len(strings.trim_space(st.cover_letter_draft)) == 0
+
 	letter_card := cav.card(
 		cav.Card_Props{key = "cover-letter-card", tier = .Hairline, padding = 14, gap = 10},
 		ui.row(..letter_hdr_actions[:], st = ui.Style{gap = f32(8), align_items = .Center}),
 		ui.text_area(
 			st.cover_letter_draft,
 			on_change   = ui.String_Binding{on_change = on_cover_letter_change, user = st},
-			placeholder = "Write or draft a concise, tailored cover letter...",
+			placeholder = letter_placeholder,
 			width       = ta_w,
 			height      = 176,
 			key         = "cover-letter-area",
@@ -955,14 +960,16 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 				icon     = .Copy,
 				variant  = .Secondary,
 				size     = .Compact,
+				disabled = is_drafting_this_role || letter_empty,
 				on_click = ui.call(on_copy_cover_letter, st),
 			}),
 			cav.button(cav.Button_Props{
 				key      = "letter-save-btn",
-				label    = "Save Draft",
+				label    = "Save Letter",
 				icon     = .Check,
 				variant  = .Primary,
 				size     = .Compact,
+				disabled = is_drafting_this_role,
 				on_click = ui.call(on_save_cover_letter, st),
 			}),
 			st = ui.Style{gap = f32(8)},

@@ -430,6 +430,7 @@ on_add_profile_submit :: proc(user: rawptr) {
 }
 
 build_settings_modal :: proc(st: ^App_State) -> ui.Node {
+	fc := ui.current_ctx()
 	th := cav.use_theme()
 	p := th.palette
 
@@ -443,22 +444,24 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	is_direct := !ai.provider_is_acp(active_prov)
 	cur_engine := ai.provider_display_name(active_prov)
 	engine_opts := direct_opts[:] if is_direct else acp_opts[:]
-	field_w := f32(468)
+	field_w := f32(500)
 
 	is_db_enc := store.is_encrypted(st.db_store)
 	is_mem_db := st.db_store == nil || st.db_store.db_path == ":memory:"
-	enc_label := "Encrypted · XChaCha20-Poly1305" if is_db_enc else ("Unencrypted (in-memory)" if is_mem_db else "Unencrypted (Keychain unavailable)")
+	enc_label := "Encrypted at rest" if is_db_enc else ("Unencrypted (in-memory)" if is_mem_db else "Unencrypted (Keychain unavailable)")
 	enc_tone := cav.Pill_Tone.Green if is_db_enc else (cav.Pill_Tone.Neutral if is_mem_db else cav.Pill_Tone.Coral)
 
 	priv_rows := make([dynamic]ui.Node, 0, 12, context.temp_allocator)
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
-		title    = "Local Vault Encryption",
-		subtitle = "Resumes, cover letters, notes, and offer vault columns encrypted at rest.",
-		trailing = cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
+		title          = "Local Vault Encryption",
+		subtitle       = "Resumes, cover letters, notes, and offer vault items encrypted at rest.",
+		trailing       = cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
+		wrap_on_narrow = true,
 	}))
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
 		title            = "Credential Vault",
 		show_top_divider = true,
+		wrap_on_narrow   = true,
 		trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
 			key       = "settings-vault-seg",
 			options   = vault_opts[:],
@@ -472,6 +475,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
 		title            = "Inference Mode",
 		show_top_divider = true,
+		wrap_on_narrow   = true,
 		trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
 			key       = "settings-provider-mode-seg",
 			options   = mode_opts[:],
@@ -485,6 +489,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
 		title            = "Provider Preset",
 		show_top_divider = true,
+		wrap_on_narrow   = true,
 		trailing         = ui.select(cur_engine, engine_opts, on_change = ui.String_Binding{on_change = on_settings_engine_select, user = st}, width = 196, key = "settings-engine-select"),
 	}))
 
@@ -548,7 +553,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				ui.input(
 					st.settings_api_key_draft,
 					on_change   = ui.String_Binding{on_change = on_settings_api_key_change, user = st},
-					placeholder = "Paste API key (never written to SQLite)",
+					placeholder = "Paste API key (stored only in System Keychain)",
 					password    = true,
 					width       = field_w,
 					height      = 32,
@@ -593,6 +598,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				title            = "Allow local loopback",
 				subtitle         = "Permit plain HTTP strictly to 127.0.0.1, localhost, or [::1] for local models.",
 				show_top_divider = true,
+				wrap_on_narrow   = true,
 				trailing         = cav.toggle_switch(cav.Switch_Props{
 					key       = "settings-loopback-sw",
 					on        = st.settings.allow_local_endpoint,
@@ -607,7 +613,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	append(&conn_children, cav.button(cav.Button_Props{
 		key      = "settings-test-conn-btn",
 		label    = "Testing..." if st.settings_conn_testing else "Test connection",
-		icon     = .Sparkles,
+		icon     = .Check,
 		variant  = .Secondary,
 		size     = .Compact,
 		on_click = ui.call(on_settings_test_conn, st),
@@ -626,7 +632,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	if len(st.settings_conn_status) > 0 {
 		detail_col := p.fg2
 		if ok_val, has_ok := st.settings_conn_ok.?; has_ok && !ok_val {
-			detail_col = p.coral
+			detail_col = p.coral_text
 		}
 		append(&conn_block, ui.text(st.settings_conn_status, wrap = true, st = ui.Style{font_size = 11.5, color = detail_col}))
 	}
@@ -666,14 +672,23 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	body_inner := ui.col(
 		cav.settings_group(
 			cav.Settings_Group_Props{
+				eyebrow  = "Privacy & AI Connection",
+				title    = "Private on This Device",
+				subtitle = "Encrypted local vault on this device, unlocked via System Keychain or 1Password (op://). Notes and Offer Vault items stay OFF by default.",
+			},
+			..priv_rows[:],
+		),
+		cav.settings_group(
+			cav.Settings_Group_Props{
 				eyebrow  = "Appearance & Motion",
 				title    = "Desk Lighting & Accessibility",
 				subtitle = "Persisted locally on this device.",
 			},
 			cav.settings_row(cav.Settings_Row_Props{
-				title    = "Theme",
-				subtitle = "Switch between Cavendish Press Light and Dark.",
-				trailing = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+				title          = "Theme",
+				subtitle       = "Choose light or dark lighting for your desk.",
+				wrap_on_narrow = true,
+				trailing       = cav.segmented_tabs(cav.Segmented_Tabs_Props{
 					key       = "settings-theme-seg",
 					options   = theme_opts[:],
 					active    = 1 if st.settings.dark_theme else 0,
@@ -684,8 +699,9 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			}),
 			cav.settings_row(cav.Settings_Row_Props{
 				title            = "Reduced Motion",
-				subtitle         = "Collapse transitions to 0ms, straighten stickers, and suppress radial action lines.",
+				subtitle         = "Turn off animations, tilted badges, and click bursts.",
 				show_top_divider = true,
+				wrap_on_narrow   = true,
 				trailing         = cav.toggle_switch(cav.Switch_Props{
 					key       = "settings-reduced-sw",
 					on        = st.settings.reduced_motion,
@@ -702,8 +718,8 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			},
 			ui.col(
 				ui.row(
-					ui.input(st.new_prof_name_draft, on_change = ui.String_Binding{on_change = on_new_prof_name_change, user = st}, placeholder = "New profile name", width = 180, height = 32, key = "settings-prof-name"),
-					ui.input(st.new_prof_sub_draft, on_change = ui.String_Binding{on_change = on_new_prof_sub_change, user = st}, placeholder = "Target role (optional)", width = 170, height = 32, key = "settings-prof-sub"),
+					ui.input(st.new_prof_name_draft, on_change = ui.String_Binding{on_change = on_new_prof_name_change, user = st}, placeholder = "New profile name", width = 196, height = 32, key = "settings-prof-name"),
+					ui.input(st.new_prof_sub_draft, on_change = ui.String_Binding{on_change = on_new_prof_sub_change, user = st}, placeholder = "Target role (optional)", width = 188, height = 32, key = "settings-prof-sub"),
 					cav.button(cav.Button_Props{
 						key      = "settings-add-profile-btn",
 						label    = "Add",
@@ -717,37 +733,35 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				st = ui.Style{padding_top = f32(8)},
 			),
 		),
-		cav.settings_group(
-			cav.Settings_Group_Props{
-				eyebrow  = "Privacy & AI Connection",
-				title    = "Private on This Device",
-				subtitle = "Encrypted local vault on this device, unlocked via System Keychain or 1Password (op://). Notes and Offer Vault items stay OFF by default.",
-			},
-			..priv_rows[:],
-		),
-		st = ui.Style{gap = f32(12), padding_right = f32(6), align_items = .Stretch},
+		st = ui.Style{gap = f32(12), padding_right = f32(14), align_items = .Stretch},
 	)
 
-	body := ui.scroll(body_inner, size = {508, 460}, key = "settings-modal-scroll")
+	fb_h := fc.window_size.y if (fc != nil && fc.window_size.y > 0) else f32(900)
+	scroll_h := clamp(fb_h - 240, f32(300), f32(540))
+	body := ui.scroll(body_inner, size = {548, scroll_h}, key = "settings-modal-scroll")
 
 	return cav.modal_sheet(
 		st.settings_modal_open,
 		"Private & Local",
 		body,
-		footer = ui.row(
-			ui.text("Private local vault protected on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-			ui.flex_spacer(),
-			cav.button(cav.Button_Props{
-				key      = "settings-close-btn",
-				label    = "Done",
-				variant  = .Primary,
-				size     = .Compact,
-				on_click = ui.call(on_close_settings, st),
-			}),
-			st = ui.Style{align_items = .Center},
+		footer = ui.col(
+			scene.rect({0, 1}, p.line),
+			ui.row(
+				ui.text("Private local vault protected on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+				ui.flex_spacer(),
+				cav.button(cav.Button_Props{
+					key      = "settings-close-btn",
+					label    = "Done",
+					variant  = .Primary,
+					size     = .Compact,
+					on_click = ui.call(on_close_settings, st),
+				}),
+				st = ui.Style{align_items = .Center},
+			),
+			st = ui.Style{gap = f32(12), align_items = .Stretch},
 		),
 		on_dismiss = ui.call(on_close_settings, st),
-		width      = 560,
+		width      = 600,
 		key        = "settings-modal",
 	)
 }

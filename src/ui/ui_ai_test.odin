@@ -11,6 +11,7 @@ import jatelo "jatelo:."
 import cav "jatelo:cavendish"
 import "jatelo:db"
 import jnet "jatelo:net"
+import "jatelo:scene"
 import "jatelo:ui"
 import "../ai"
 import "../sec"
@@ -47,17 +48,17 @@ step_until_ai_idle :: proc(ta: ^jatelo.Test_App, st: ^App_State, max_iters := 12
 	}
 }
 
-@(private="file")
+@(private="package")
 scroll_key_into_view :: proc(ta: ^jatelo.Test_App, key: string) {
-	for _ in 0 ..< 24 {
+	for _ in 0 ..< 32 {
 		id, ok := jatelo.test_app_find_by_key(ta, key)
 		if ok {
 			rect, rok := jatelo.test_app_rect_for_id(ta, id)
 			if rok && rect.h > 0 {
-				if rect.y >= 260 && rect.y + rect.h <= 620 {
+				if rect.y >= 240 && rect.y + rect.h <= 640 {
 					return
 				}
-				dy := f32(-3) if rect.y + rect.h > 620 else f32(3)
+				dy := f32(-3) if rect.y + rect.h > 640 else f32(3)
 				jatelo.test_app_scroll(ta, {720, 450}, {0, dy})
 				jatelo.test_app_advance_ms(ta, 16)
 				continue
@@ -147,6 +148,19 @@ test_ask_avocado_drawer_stream_privacy_and_profile_isolation :: proc(t: ^testing
 	testing.expect(t, st.ask_drawer_open)
 	jatelo.test_app_expect_text(t, &ta, "Only opted-in notes & vault items shared")
 
+	_, has_clear_empty := jatelo.test_app_find_by_key(&ta, "ask-clear-btn")
+	testing.expect(t, !has_clear_empty)
+
+	if close_id, cok := jatelo.test_app_find_by_key(&ta, "ask-close-btn"); cok {
+		if close_rect, rok := jatelo.test_app_rect_for_id(&ta, close_id); rok {
+			testing.expect(t, close_rect.y >= 62)
+		}
+	}
+
+	_ = jatelo.test_app_click(&ta, "ask-send-btn")
+	jatelo.test_app_advance_ms(&ta, 16)
+	testing.expect_value(t, len(st.ask_messages), 0)
+
 	set_owned_str(&st.ask_prompt_draft, "Summarize fit and risks", st.allocator)
 	jatelo.test_app_step_frame(&ta)
 	testing.expect(t, jatelo.test_app_click(&ta, "ask-send-btn"))
@@ -170,9 +184,19 @@ test_ask_avocado_drawer_stream_privacy_and_profile_isolation :: proc(t: ^testing
 	step_until_ai_idle(&ta, &st)
 	testing.expect_value(t, len(st.ask_messages), 2)
 
+	clear_id, has_clear_id := jatelo.test_app_find_by_key(&ta, "ask-clear-btn")
+	testing.expect(t, has_clear_id)
 	testing.expect(t, jatelo.test_app_click(&ta, "ask-clear-btn"))
 	jatelo.test_app_advance_ms(&ta, 16)
+	jatelo.test_app_step_frame(&ta)
 	testing.expect_value(t, len(st.ask_messages), 0)
+	clear_still_visible := false
+	for n in scene.a11y_cur_nodes(&ta.bundle.a11y) {
+		if n.id == clear_id {
+			clear_still_visible = true
+		}
+	}
+	testing.expect(t, !clear_still_visible)
 
 	testing.expect(t, jatelo.test_app_click(&ta, "ask-prompt-input"))
 	jatelo.test_app_advance_ms(&ta, 16)
@@ -253,6 +277,7 @@ test_cover_letter_ai_draft_encrypts_to_sqlite_and_copies :: proc(t: ^testing.T) 
 	jatelo.test_app_press_key(&ta, .N2)
 	for _ in 0 ..< 6 { jatelo.test_app_advance_ms(&ta, 16) }
 	testing.expect_value(t, st.detail_tab, Detail_Tab.Resume_Letter)
+	jatelo.test_app_expect_text(t, &ta, "Save Letter")
 
 	testing.expect(t, jatelo.test_app_click(&ta, "letter-draft-btn"))
 	step_until_ai_idle(&ta, &st)
