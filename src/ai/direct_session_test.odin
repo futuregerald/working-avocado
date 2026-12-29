@@ -1,0 +1,336 @@
+package ai
+
+import "core:mem"
+import "core:net"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "core:time"
+import jnet "jatelo:net"
+
+@(private="file")
+Direct_Collector :: struct {
+	mu:       sync.Mutex,
+	deltas:   [dynamic]string,
+	tools:    [dynamic]Tool_Call,
+	got_done: bool,
+	got_err:  bool,
+	err_msg:  string,
+}
+
+@(private="file")
+direct_test_sink :: proc(user: rawptr, ev: Stream_Event) {
+	c := cast(^Direct_Collector)user
+	sync.mutex_lock(&c.mu)
+	defer sync.mutex_unlock(&c.mu)
+	switch ev.kind {
+	case .Delta:
+		append(&c.deltas, strings.clone(ev.text))
+	case .Tool_Use:
+		append(&c.tools, Tool_Call{
+			id             = strings.clone(ev.tool_call.id),
+			name           = strings.clone(ev.tool_call.name),
+			arguments_json = strings.clone(ev.tool_call.arguments_json),
+		})
+	case .Done:
+		c.got_done = true
+	case .Error:
+		c.got_err = true
+		if len(c.err_msg) > 0 { delete(c.err_msg) }
+		c.err_msg = strings.clone(ev.err_msg)
+	}
+}
+
+@(private="file")
+destroy_direct_collector :: proc(c: ^Direct_Collector) {
+	for d in c.deltas { delete(d) }
+	delete(c.deltas)
+	for &tc in c.tools { destroy_tool_call(&tc) }
+	delete(c.tools)
+	if len(c.err_msg) > 0 { delete(c.err_msg) }
+}
+
+@(private="file")
+pub_dns_resolver :: proc(user: rawptr, host: string, allocator: mem.Allocator) -> ([]net.Address, bool) {
+	_ = user
+	_ = host
+	out := make([]net.Address, 1, allocator)
+	out[0] = net.IP4_Address{104, 18, 7, 192}
+	return out, true
+}
+
+@(test)
+test_direct_anthropic_json_sse_and_tool_use :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	fake_key := strings.concatenate({"sk-", "ant-", "test-key-0123456789abcdef"}, context.temp_allocator)
+	jnet.mock_on(
+		&mt,
+		.Post,
+		"https://api.anthropic.com/v1/messages",
+		status_code = 200,
+		body = `{"id":"msg_1","type":"message","content":[{"type":"text","text":"Strong systems match."},{"type":"tool_use","id":"toolu_1","name":"search_notes","input":{"q":"comp"}}]}`,
+	)
+
+	col: Direct_Collector
+	defer destroy_direct_collector(&col)
+	msgs := [1]Chat_Message{{role = .User, content = "How do I fit?"}}
+	cancel := false
+	direct_run_prompt(
+		Inference_Config{provider = .Direct_Anthropic, api_key = fake_key, model = "claude-sonnet-4-20250514"},
+		Prompt_Request{system_prompt = "Helpful desk assistant", messages = msgs[:], max_tokens = 512},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		direct_test_sink,
+		&col,
+		pub_dns_resolver,
+		nil,
+	)
+
+	testing.expect(t, col.got_done)
+	testing.expect(t, !col.got_err)
+	testing.expect_value(t, strings.concatenate(col.deltas[:], context.temp_allocator), "Strong systems match.")
+	testing.expect_value(t, len(col.tools), 1)
+	testing.expect_value(t, col.tools[0].id, "toolu_1")
+	testing.expect_value(t, col.tools[0].name, "search_notes")
+
+	got_key, has_key := jnet.mock_last_captured_header(&mt, "x-api-key", context.temp_allocator)
+	testing.expect(t, has_key)
+	testing.expect_value(t, got_key, fake_key)
+	got_ver, has_ver := jnet.mock_last_captured_header(&mt, "anthropic-version", context.temp_allocator)
+	testing.expect(t, has_ver)
+	testing.expect_value(t, got_ver, "2023-06-01")
+
+	sse_body := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Part A \"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Part B\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n"
+	col_sse: Direct_Collector
+	defer destroy_direct_collector(&col_sse)
+	parse_sse_stream(.Direct_Anthropic, sse_body, direct_test_sink, &col_sse)
+	testing.expect_value(t, strings.concatenate(col_sse.deltas[:], context.temp_allocator), "Part A Part B")
+}
+
+@(test)
+test_direct_openai_local_and_gemini_and_error_redaction :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	oai_key := strings.concatenate({"sk-", "proj-", "0123456789abcdefABCDEF"}, context.temp_allocator)
+	jnet.mock_on(
+		&mt,
+		.Post,
+		"http://127.0.0.1:11434/v1/chat/completions",
+		status_code = 200,
+		body = `{"choices":[{"message":{"role":"assistant","content":"Local model reply.","tool_calls":[{"id":"call_1","type":"function","function":{"name":"draft_note","arguments":"{\"topic\":\"offer\"}"}}]}}]}`,
+	)
+
+	msgs := [1]Chat_Message{{role = .User, content = "Summarize"}}
+	cancel := false
+
+	col_blocked: Direct_Collector
+	defer destroy_direct_collector(&col_blocked)
+	direct_run_prompt(
+		Inference_Config{provider = .Direct_OpenAI, api_key = oai_key, base_url = "http://127.0.0.1:11434/v1", allow_local_loopback = false},
+		Prompt_Request{messages = msgs[:]},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		direct_test_sink,
+		&col_blocked,
+		pub_dns_resolver,
+		nil,
+	)
+	testing.expect(t, col_blocked.got_err)
+	testing.expect_value(t, jnet.mock_captured_count(&mt), 0)
+
+	col_local: Direct_Collector
+	defer destroy_direct_collector(&col_local)
+	direct_run_prompt(
+		Inference_Config{provider = .Direct_OpenAI, api_key = oai_key, base_url = "http://127.0.0.1:11434/v1", allow_local_loopback = true},
+		Prompt_Request{messages = msgs[:]},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		direct_test_sink,
+		&col_local,
+		pub_dns_resolver,
+		nil,
+	)
+	testing.expect(t, col_local.got_done)
+	testing.expect_value(t, strings.concatenate(col_local.deltas[:], context.temp_allocator), "Local model reply.")
+	testing.expect_value(t, len(col_local.tools), 1)
+	testing.expect_value(t, col_local.tools[0].name, "draft_note")
+	auth_hdr, has_auth := jnet.mock_last_captured_header(&mt, "Authorization", context.temp_allocator)
+	testing.expect(t, has_auth)
+	testing.expect(t, strings.has_prefix(auth_hdr, "Bearer "))
+
+	gem_key := strings.concatenate({"AIza", "Sy", "TestGeminiKey1234567890ABCD"}, context.temp_allocator)
+	gem_url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+	jnet.mock_on(
+		&mt,
+		.Post,
+		gem_url,
+		status_code = 200,
+		body = `{"candidates":[{"content":{"parts":[{"text":"Gemini response."},{"functionCall":{"name":"check_fit","args":{"role":"em"}}}]}}]}`,
+	)
+	col_gem: Direct_Collector
+	defer destroy_direct_collector(&col_gem)
+	direct_run_prompt(
+		Inference_Config{provider = .Direct_Gemini, api_key = gem_key, model = "gemini-2.5-flash"},
+		Prompt_Request{system_prompt = "Desk", messages = msgs[:]},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		direct_test_sink,
+		&col_gem,
+		pub_dns_resolver,
+		nil,
+	)
+	testing.expect(t, col_gem.got_done)
+	testing.expect_value(t, strings.concatenate(col_gem.deltas[:], context.temp_allocator), "Gemini response.")
+	testing.expect_value(t, len(col_gem.tools), 1)
+	testing.expect_value(t, col_gem.tools[0].name, "check_fit")
+	g_hdr, has_g := jnet.mock_last_captured_header(&mt, "x-goog-api-key", context.temp_allocator)
+	testing.expect(t, has_g)
+	testing.expect_value(t, g_hdr, gem_key)
+	last_url := mt.captured[len(mt.captured) - 1].url
+	testing.expect(t, !strings.contains(last_url, gem_key))
+
+	err_secret := strings.concatenate({"sk-", "ant-", "secret-leak-in-401-body-9999"}, context.temp_allocator)
+	jnet.mock_on(
+		&mt,
+		.Post,
+		"https://api.anthropic.com/v1/messages",
+		status_code = 401,
+		body = strings.concatenate({`{"error":{"message":"Invalid key `, err_secret, `"}}`}, context.temp_allocator),
+	)
+	col_err: Direct_Collector
+	defer destroy_direct_collector(&col_err)
+	direct_run_prompt(
+		Inference_Config{provider = .Direct_Anthropic, api_key = err_secret},
+		Prompt_Request{messages = msgs[:]},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		direct_test_sink,
+		&col_err,
+		pub_dns_resolver,
+		nil,
+	)
+	testing.expect(t, col_err.got_err)
+	testing.expect(t, !strings.contains(col_err.err_msg, err_secret))
+	testing.expect(t, strings.contains(col_err.err_msg, "[REDACTED]"))
+}
+
+@(test)
+test_async_session_streaming_cancel_and_health_check :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	fake_key := strings.concatenate({"sk-", "ant-", "session-key-1234567890ab"}, context.temp_allocator)
+	jnet.mock_on(
+		&mt,
+		.Post,
+		"https://api.anthropic.com/v1/messages",
+		status_code = 200,
+		body = `{"content":[{"type":"text","text":"Async reply OK"}]}`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://api.anthropic.com/v1/models",
+		status_code = 200,
+		body = `{"data":[{"id":"claude-sonnet-4-20250514"}]}`,
+	)
+
+	sess: Async_Session
+	session_init(&sess)
+	defer session_destroy(&sess)
+	sess.dns_resolver = pub_dns_resolver
+
+	msgs := [1]Chat_Message{{role = .User, content = "Ping"}}
+	session_start_prompt(
+		&sess,
+		Inference_Config{provider = .Direct_Anthropic, api_key = fake_key},
+		Prompt_Request{system_prompt = "Sys", messages = msgs[:]},
+		jnet.mock_transport_as_transport(&mt),
+	)
+
+	evs := make([dynamic]Stream_Event, 0, 8, context.temp_allocator)
+	got_text: strings.Builder
+	strings.builder_init(&got_text, context.temp_allocator)
+	done := false
+	for _ in 0 ..< 400 {
+		clear(&evs)
+		_, st := session_poll_events(&sess, &evs, context.temp_allocator)
+		for ev in evs {
+			if ev.kind == .Delta {
+				strings.write_string(&got_text, ev.text)
+			} else if ev.kind == .Done {
+				done = true
+			}
+		}
+		if done || st == .Done || st == .Error {
+			break
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, done)
+	testing.expect_value(t, strings.to_string(got_text), "Async reply OK")
+
+	session_start_health_check(
+		&sess,
+		Inference_Config{provider = .Direct_Anthropic, api_key = fake_key},
+		jnet.mock_transport_as_transport(&mt),
+	)
+	hc_done := false
+	hc_ok := false
+	for _ in 0 ..< 400 {
+		clear(&evs)
+		_, st := session_poll_events(&sess, &evs, context.temp_allocator)
+		for ev in evs {
+			if ev.kind == .Delta && len(ev.text) > 0 {
+				hc_ok = true
+			} else if ev.kind == .Done {
+				hc_done = true
+			}
+		}
+		if hc_done || st == .Done || st == .Error {
+			break
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, hc_done)
+	testing.expect(t, hc_ok)
+
+	env_bin := strings.trim_space(os.get_env("WA_MOCK_ACP_BIN", context.temp_allocator))
+	if len(env_bin) == 0 && os.exists("./build/mock-acp") {
+		env_bin = "./build/mock-acp"
+	}
+	if len(env_bin) > 0 && os.exists(env_bin) {
+		acp_argv := [1]string{env_bin}
+		slow_msgs := [1]Chat_Message{{role = .User, content = "SLOW_STREAM"}}
+		session_start_prompt(
+			&sess,
+			Inference_Config{provider = .ACP_Custom, timeout_ms = 5000},
+			Prompt_Request{messages = slow_msgs[:]},
+			jnet.mock_transport_as_transport(&mt),
+			acp_argv[:],
+		)
+		time.sleep(40 * time.Millisecond)
+		session_cancel(&sess)
+		for _ in 0 ..< 200 {
+			clear(&evs)
+			_, st := session_poll_events(&sess, &evs, context.temp_allocator)
+			if st != .Running && st != .Cancelling {
+				break
+			}
+			time.sleep(5 * time.Millisecond)
+		}
+	}
+}
