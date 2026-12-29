@@ -235,7 +235,7 @@ test_detail_tabs_resume_notes_and_offer_vault_privacy_defaults :: proc(t: ^testi
 	testing.expect(t, click_segment_index(&ta, "overview-mode-seg", 2, 3))
 	advance_frames(&ta, 3)
 	testing.expect_value(t, st.overview_sub, Overview_Sub_View.In_App_Browser)
-	jatelo.test_app_expect_text(t, &ta, "System AutoFill")
+	jatelo.test_app_expect_text(t, &ta, "In-app browser isn't available here")
 
 	testing.expect(t, click_segment_index(&ta, "overview-mode-seg", 0, 3))
 	advance_frames(&ta, 3)

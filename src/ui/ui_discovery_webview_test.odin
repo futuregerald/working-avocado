@@ -456,3 +456,89 @@ test_ask_avocado_executes_native_discovery_tool_call :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(st.ask_messages), 2)
 	testing.expect(t, strings.contains(st.ask_messages[1].content, "Acme Cloud"))
 }
+
+@(test)
+test_browser_mark_applied_guard_and_autofill_banner_visibility :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s)))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+	tl_disc_state = &st
+	defer tl_disc_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = disc_test_view,
+	}, viewport = {1440, 900}))
+	defer jatelo.test_app_destroy(&ta)
+
+	st.overview_sub = .In_App_Browser
+	step_frames(&ta, 3)
+	testing.expect(t, !jatelo.test_app_has_text(&ta, "System AutoFill works here"))
+	jatelo.test_app_expect_text(t, &ta, "In-app browser isn't available here")
+
+	st.webview_state.available = true
+	step_frames(&ta, 3)
+	jatelo.test_app_expect_text(t, &ta, "System AutoFill works here")
+
+	up_next_id: i64 = 0
+	interviewing_id: i64 = 0
+	for r in st.roles {
+		if r.stage == .Up_Next && up_next_id == 0 {
+			up_next_id = r.id
+		}
+		if r.stage == .Interviewing && interviewing_id == 0 {
+			interviewing_id = r.id
+		}
+	}
+	testing.expect(t, up_next_id > 0)
+	testing.expect(t, interviewing_id > 0)
+
+	app_state_select_role(&st, interviewing_id)
+	st.overview_sub = .In_App_Browser
+	step_frames(&ta, 3)
+	testing.expect(t, !jatelo.test_app_has_text(&ta, "Mark Applied"))
+	on_mark_applied(&st)
+	step_frames(&ta, 2)
+	int_role, ok_int := selected_role(&st)
+	testing.expect(t, ok_int)
+	testing.expect_value(t, int_role.stage, model.Stage.Interviewing)
+
+	app_state_select_role(&st, up_next_id)
+	st.overview_sub = .In_App_Browser
+	step_frames(&ta, 3)
+	jatelo.test_app_expect_text(t, &ta, "Mark Applied")
+	testing.expect(t, jatelo.test_app_click(&ta, "browser-mark-applied-btn"))
+	step_frames(&ta, 3)
+	applied_role, ok_app := selected_role(&st)
+	testing.expect(t, ok_app)
+	testing.expect_value(t, applied_role.stage, model.Stage.Applied)
+	testing.expect(t, !jatelo.test_app_has_text(&ta, "Mark Applied"))
+
+	st.overview_sub = .Full_JD
+	step_frames(&ta, 2)
+	jatelo.test_app_expect_text(t, &ta, "Saved offline & searchable")
+	jatelo.test_app_expect_text(t, &ta, "Refresh description")
+	jatelo.test_app_expect_text(t, &ta, "Open original posting")
+
+	if cur_r, ok_r := selected_role(&st); ok_r {
+		set_owned_str(&cur_r.full_jd_mandate, "", st.allocator)
+		set_owned_str(&cur_r.full_jd_responsibilities, "", st.allocator)
+		set_owned_str(&cur_r.full_jd_requirements, "", st.allocator)
+	}
+	step_frames(&ta, 2)
+	testing.expect(t, !jatelo.test_app_has_text(&ta, "Saved offline & searchable"))
+	jatelo.test_app_expect_text(t, &ta, "Not saved yet")
+}

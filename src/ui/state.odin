@@ -1697,7 +1697,7 @@ app_state_start_hunt :: proc(st: ^App_State) {
 		existing_keys[:],
 		opts,
 	) {
-		show_toast(st, fmt.tprintf("Checking %d sources...", enabled_count), "", .Info)
+		show_toast(st, fmt.tprintf("Checking %d %s...", enabled_count, "source" if enabled_count == 1 else "sources"), "", .Info)
 	}
 }
 
@@ -1749,10 +1749,10 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 			if !db.error_ok(berr) {
 				show_toast(st, "Could not save discovered roles", "", .Warning)
 			} else if new_roles > 0 {
-				sub := fmt.tprintf("Discovered %d new sources", new_sources) if new_sources > 0 else ""
-				show_toast(st, fmt.tprintf("Found %d new roles", new_roles), sub, .Success)
+				sub := fmt.tprintf("Discovered %d new %s", new_sources, "source" if new_sources == 1 else "sources") if new_sources > 0 else ""
+				show_toast(st, fmt.tprintf("Found %d new %s", new_roles, "role" if new_roles == 1 else "roles"), sub, .Success)
 			} else {
-				show_toast(st, fmt.tprintf("Checked %d sources - no new roles", batch.checked_count), "", .Info)
+				show_toast(st, fmt.tprintf("Checked %d %s - no new roles", batch.checked_count, "source" if batch.checked_count == 1 else "sources"), "", .Info)
 			}
 			changed = true
 		}

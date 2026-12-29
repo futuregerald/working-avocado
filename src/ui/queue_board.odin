@@ -351,20 +351,21 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 	)
 
 	counts := model.compute_stage_counts(st.roles[:])
-	whisper_txt: string
-	if cur_st, has_st := st.filter.stage.?; has_st {
-		whisper_txt = fmt.tprintf("%d in %s", len(st.visible_role_indices), model.stage_label(cur_st))
-	} else {
-		whisper_txt = fmt.tprintf("%d fresh matches ready", counts.fresh_up_next)
-	}
-
-	sort_opts := [5]string{"Best match", "Newest first", "Highest pay", "Company A-Z", "Stage"}
-	hunting_now := hunt.runner_status(&st.hunt_runner) == .Hunting
 	enabled_sources := 0
 	for s in st.job_sources {
 		if s.enabled { enabled_sources += 1 }
 	}
-	discover_row := ui.row(
+	src_word := "source" if enabled_sources == 1 else "sources"
+	whisper_txt: string
+	if cur_st, has_st := st.filter.stage.?; has_st {
+		whisper_txt = fmt.tprintf("%d in %s · %d %s", len(st.visible_role_indices), model.stage_label(cur_st), enabled_sources, src_word)
+	} else {
+		whisper_txt = fmt.tprintf("%d fresh · %d %s", counts.fresh_up_next, enabled_sources, src_word)
+	}
+
+	sort_opts := [5]string{"Best match", "Newest first", "Highest pay", "Company A-Z", "Stage"}
+	hunting_now := hunt.runner_status(&st.hunt_runner) == .Hunting
+	discover_sort_row := ui.row(
 		cav.button(cav.Button_Props{
 			key      = "queue-find-roles-btn",
 			label    = "Hunting..." if hunting_now else "Find roles",
@@ -375,12 +376,6 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 			on_click = ui.call(on_find_roles_click, st),
 		}),
 		ui.flex_spacer(),
-		ui.text(fmt.tprintf("%d sources", enabled_sources), st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-		st = ui.Style{gap = f32(8), align_items = .Center},
-	)
-	whisper_row := ui.row(
-		ui.text(whisper_txt, st = ui.Style{font_size = 12.0, color = p.fg_mute}),
-		ui.flex_spacer(),
 		ui.select(
 			model.sort_by_label(st.filter.sort),
 			sort_opts[:],
@@ -390,6 +385,11 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 			a11y_label = "Sort roles",
 		),
 		st = ui.Style{gap = f32(8), align_items = .Center},
+	)
+	whisper_row := ui.row(
+		ui.text(whisper_txt, max_width = inner_w, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+		ui.flex_spacer(),
+		st = ui.Style{align_items = .Center},
 	)
 
 	list_items := make([dynamic]ui.Node, 0, max(1, len(st.visible_role_indices)), context.temp_allocator)
@@ -467,10 +467,10 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 		quote_card,
 		search_input,
 		controls_row,
-		discover_row,
+		discover_sort_row,
 		whisper_row,
-		spacing     = 8,
-		padding     = [4]f32{12, 12, 8, 12},
+		spacing     = 6,
+		padding     = [4]f32{10, 12, 8, 12},
 		cross_align = .Stretch,
 	)
 

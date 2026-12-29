@@ -100,12 +100,12 @@ on_popout_browser :: proc(user: rawptr) {
 	}
 }
 
-@(private="file")
+@(private="package")
 on_mark_applied :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	prof, pok := active_profile(st)
 	role, rok := selected_role(st)
-	if !pok || !rok || st.db_store == nil {
+	if !pok || !rok || st.db_store == nil || role.stage != .Up_Next {
 		return
 	}
 	if db.error_ok(store.update_role_stage(st.db_store, prof.id, role.id, .Applied, "Applied via portal")) {
@@ -681,6 +681,18 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		mode_idx = 2
 	}
 
+	has_saved_jd := len(strings.trim_space(role.full_jd_mandate)) > 0 ||
+		len(strings.trim_space(role.full_jd_responsibilities)) > 0 ||
+		len(strings.trim_space(role.full_jd_requirements)) > 0
+	jd_status_pill: ui.Node
+	if st.overview_sub == .Full_JD {
+		if has_saved_jd {
+			jd_status_pill = cav.pill(cav.Pill_Props{label = "Saved offline & searchable", tone = .Green, icon = .Check, compact = true})
+		} else {
+			jd_status_pill = cav.pill(cav.Pill_Props{label = "Not saved yet", tone = .Neutral, compact = true})
+		}
+	}
+
 	bar_items := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
 	append(&bar_items, cav.segmented_tabs(cav.Segmented_Tabs_Props{
 		key       = "overview-mode-seg",
@@ -691,9 +703,10 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		min_tab_w = 100,
 		max_width = inner_w,
 	}))
-	if st.overview_sub == .Full_JD {
+	wrap_jd_pill := st.overview_sub == .Full_JD && inner_w < 580
+	if st.overview_sub == .Full_JD && !wrap_jd_pill {
 		append(&bar_items, ui.flex_spacer())
-		append(&bar_items, cav.pill(cav.Pill_Props{label = "Saved offline & searchable", tone = .Green, icon = .Check, compact = true}))
+		append(&bar_items, jd_status_pill)
 	}
 
 	body: ui.Node
@@ -773,7 +786,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 			ui.row(
 				cav.button(cav.Button_Props{
 					key      = "jd-refresh-btn",
-					label    = "Refreshing..." if fetching_jd else "Refresh JD",
+					label    = "Refreshing..." if fetching_jd else "Refresh description",
 					variant  = .Secondary,
 					size     = .Compact,
 					disabled = fetching_jd || len(role.apply_url) == 0,
@@ -782,7 +795,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 				ui.flex_spacer(),
 				cav.button(cav.Button_Props{
 					key      = "jd-source-link-btn",
-					label    = "Open Source Link",
+					label    = "Open original posting",
 					icon     = .External_Link,
 					variant  = .Ghost,
 					size     = .Compact,
@@ -793,22 +806,22 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 			),
 			cav.card(
 				cav.Card_Props{key = "jd-mandate", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("THE MANDATE", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
-				ui.text(role.full_jd_mandate if len(role.full_jd_mandate) > 0 else "No saved description yet. Click Refresh JD to pull the latest posting.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg}),
+				ui.text("THE MANDATE", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+				ui.text(role.full_jd_mandate if len(role.full_jd_mandate) > 0 else "No saved description yet. Click Refresh description to pull the latest posting.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg}),
 			),
 			cav.card(
 				cav.Card_Props{key = "jd-resp", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("RESPONSIBILITIES", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				ui.text("RESPONSIBILITIES", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
 				ui.text(role.full_jd_responsibilities if len(role.full_jd_responsibilities) > 0 else "See full employer posting.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
 			),
 			cav.card(
 				cav.Card_Props{key = "jd-req", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("REQUIREMENTS", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				ui.text("REQUIREMENTS", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
 				ui.text(role.full_jd_requirements if len(role.full_jd_requirements) > 0 else "See full employer posting.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
 			),
 			cav.card(
 				cav.Card_Props{key = "jd-ben", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("COMPENSATION & WORK MODE", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				ui.text("COMPENSATION & WORK MODE", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
 				ui.text(comp_mode_txt, wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
 			),
 			st = ui.Style{gap = f32(10), align_items = .Stretch},
@@ -853,8 +866,8 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 			)
 		} else {
 			viewport_inner = scene.col(
-				ui.text("Embedded browser surface unavailable in this mode", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
-				ui.text("Use Open in main browser above to complete the application in your default browser, then return here to mark Applied.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
+				ui.text("In-app browser isn't available here", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
+				ui.text("Open the role in your main browser to apply, then mark it Applied when you return.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
 				ui.col(
 					ui.text(fmt.tprintf("Applicant: %s (%s)", prefill_name, prefill_email), st = ui.Style{font_size = 12.5, font_id = fnt_semi, color = p.fg}),
 					ui.text(fmt.tprintf("Resume ready: %s", resume_file), st = ui.Style{font_size = 12.0, color = p.fg2}),
@@ -910,8 +923,9 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		append(&toolbar_items, scene.row(
 			ui.text(shown_url, max_width = url_max_w, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, font_id = fnt_semi, color = p.fg2}),
 			padding      = scene.pad_xy(9, 5),
+			min_height   = 30,
 			bg           = p.bg_subtle,
-			radius       = 8,
+			radius       = 9,
 			border_width = 1,
 			border_color = p.line,
 			cross_align  = .Center,
@@ -922,14 +936,23 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		}
 
 		action_row_items := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
-		append(&action_row_items, cav.button(cav.Button_Props{
-			key      = "browser-mark-applied-btn",
-			label    = "Mark Applied",
-			icon     = .Check,
-			variant  = .Primary,
-			size     = .Compact,
-			on_click = ui.call(on_mark_applied, st),
-		}))
+		if role.stage == .Up_Next {
+			append(&action_row_items, cav.button(cav.Button_Props{
+				key      = "browser-mark-applied-btn",
+				label    = "Mark Applied",
+				icon     = .Check,
+				variant  = .Secondary,
+				size     = .Compact,
+				on_click = ui.call(on_mark_applied, st),
+			}))
+		} else {
+			append(&action_row_items, cav.pill(cav.Pill_Props{
+				label   = model.stage_label(role.stage),
+				tone    = stage_pill_tone(role.stage),
+				icon    = .Check,
+				compact = true,
+			}))
+		}
 		append(&action_row_items, ui.flex_spacer())
 		if !compact_toolbar {
 			append(&action_row_items, ui.text("HTTPS-only embedded view · your profile stays on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}))
@@ -937,10 +960,10 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 			append(&action_row_items, popout_btn)
 		}
 
-		body = cav.card(
-			cav.Card_Props{key = "ov-browser-card", tier = .Hairline, padding = 12, gap = 10},
-			ui.row(..toolbar_items[:], st = ui.Style{gap = f32(6), align_items = .Center}),
-			scene.col(
+		browser_card_items := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
+		append(&browser_card_items, ui.row(..toolbar_items[:], st = ui.Style{gap = f32(6), align_items = .Center}))
+		if wv_avail {
+			append(&browser_card_items, scene.col(
 				ui.text("System AutoFill works here; for browser password extensions, open in your main browser.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
 				padding      = scene.pad_xy(10, 8),
 				bg           = p.yellow_callout,
@@ -948,14 +971,28 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 				border_width = 1,
 				border_color = p.line,
 				cross_align  = .Stretch,
-			),
-			ui.row(..action_row_items[:], st = ui.Style{gap = f32(8), align_items = .Center}),
-			viewport_node,
+			))
+		}
+		append(&browser_card_items, ui.row(..action_row_items[:], st = ui.Style{gap = f32(8), align_items = .Center}))
+		append(&browser_card_items, viewport_node)
+
+		body = cav.card(
+			cav.Card_Props{key = "ov-browser-card", tier = .Hairline, padding = 12, gap = 10},
+			..browser_card_items[:],
+		)
+	}
+
+	header_bar := ui.row(..bar_items[:], st = ui.Style{gap = f32(8), align_items = .Center})
+	if wrap_jd_pill {
+		header_bar = ui.col(
+			header_bar,
+			ui.row(jd_status_pill, ui.flex_spacer(), st = ui.Style{align_items = .Center}),
+			st = ui.Style{gap = f32(6), align_items = .Stretch},
 		)
 	}
 
 	return ui.col(
-		ui.row(..bar_items[:], st = ui.Style{gap = f32(8), align_items = .Center}),
+		header_bar,
 		body,
 		st = ui.Style{gap = f32(12), align_items = .Stretch},
 	)
