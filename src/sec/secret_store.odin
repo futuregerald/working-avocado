@@ -1,9 +1,8 @@
 package sec
 
-import "core:crypto"
 import "core:mem"
-import "core:strings"
 import "core:sync"
+import "jatelo:keychain"
 
 SERVICE_NAME :: "com.workingavocado.app"
 
@@ -33,63 +32,107 @@ Secret_Store :: struct {
 	backend_name: Secret_Backend_Proc,
 }
 
-validate_secret_label :: proc(s: string) -> bool {
-	if len(s) == 0 || len(s) > 128 {
-		return false
+validate_secret_label :: keychain.validate_label
+wipe_string           :: keychain.wipe_string
+wipe_bytes            :: keychain.wipe_bytes
+
+map_keychain_error :: proc(err: keychain.Keychain_Error) -> Sec_Error {
+	switch err {
+	case .None:
+		return .None
+	case .Not_Found:
+		return .Not_Found
+	case .Invalid_Input:
+		return .Invalid_Input
+	case .Access_Denied:
+		return .Access_Denied
+	case .Backend_Unavailable:
+		return .Backend_Unavailable
+	case .Timeout:
+		return .Timeout
+	case .Process_Failed:
+		return .Process_Failed
 	}
-	if s[0] == '-' || s == "." || s == ".." {
-		return false
-	}
-	for i in 0 ..< len(s) {
-		ch := s[i]
-		ok := (ch >= 'a' && ch <= 'z') ||
-			(ch >= 'A' && ch <= 'Z') ||
-			(ch >= '0' && ch <= '9') ||
-			ch == '.' || ch == '_' || ch == '-'
-		if !ok {
-			return false
-		}
-	}
-	return true
+	return .Backend_Unavailable
 }
 
-wipe_string :: proc(s: ^string, alloc: mem.Allocator) {
-	if s == nil || len(s^) == 0 {
-		return
+@(private="file")
+g_os_store_mu: sync.Mutex
+
+@(private="file")
+g_os_store_inited: bool
+
+@(private="file")
+g_os_store: keychain.OS_Store
+
+@(private="file")
+g_os_store_vtable: keychain.Secret_Store
+
+@(private="file")
+ensure_os_store_inited :: proc() -> keychain.Secret_Store {
+	sync.mutex_lock(&g_os_store_mu)
+	defer sync.mutex_unlock(&g_os_store_mu)
+	if !g_os_store_inited {
+		_ = keychain.os_store_init(&g_os_store, "Working Avocado", "WorkingAvocado")
+		g_os_store_vtable = keychain.os_store_as_store(&g_os_store)
+		g_os_store_inited = true
 	}
-	raw := transmute([]u8)(s^)
-	crypto.zero_explicit(raw_data(raw), len(raw))
-	delete(s^, alloc)
-	s^ = ""
+	return g_os_store_vtable
 }
 
-wipe_bytes :: proc(b: []u8) {
-	if len(b) == 0 {
-		return
-	}
-	crypto.zero_explicit(raw_data(b), len(b))
+@(private="file")
+os_adapter_get :: proc(user: rawptr, service, account: string, allocator: mem.Allocator) -> (string, Sec_Error) {
+	_ = user
+	st := ensure_os_store_inited()
+	val, err := st.get(st.user, service, account, allocator)
+	return val, map_keychain_error(err)
+}
+
+@(private="file")
+os_adapter_set :: proc(user: rawptr, service, account, secret: string) -> Sec_Error {
+	_ = user
+	st := ensure_os_store_inited()
+	return map_keychain_error(st.set(st.user, service, account, secret))
+}
+
+@(private="file")
+os_adapter_del :: proc(user: rawptr, service, account: string) -> Sec_Error {
+	_ = user
+	st := ensure_os_store_inited()
+	return map_keychain_error(st.del(st.user, service, account))
+}
+
+@(private="file")
+os_adapter_backend_name :: proc(user: rawptr) -> string {
+	_ = user
+	st := ensure_os_store_inited()
+	return st.backend_name(st.user)
 }
 
 production_secret_store :: proc() -> Secret_Store {
-	return os_secret_store()
+	_ = ensure_os_store_inited()
+	return Secret_Store{
+		user         = nil,
+		get          = os_adapter_get,
+		set          = os_adapter_set,
+		del          = os_adapter_del,
+		backend_name = os_adapter_backend_name,
+	}
 }
 
 Mock_Secret_Store :: struct {
-	mu:        sync.Mutex,
-	entries:   map[string]string,
-	fail_get:  Sec_Error,
-	fail_set:  Sec_Error,
-	allocator: mem.Allocator,
+	mu:       sync.Mutex,
+	inner:    keychain.Mock_Store,
+	fail_get: Sec_Error,
+	fail_set: Sec_Error,
 }
 
 mock_secret_store_init :: proc(m: ^Mock_Secret_Store, allocator := context.allocator) {
 	if m == nil {
 		return
 	}
-	m^ = Mock_Secret_Store{
-		entries   = make(map[string]string, 8, allocator),
-		allocator = allocator,
-	}
+	m^ = {}
+	keychain.mock_store_init(&m.inner, allocator)
 }
 
 mock_secret_store_destroy :: proc(m: ^Mock_Secret_Store) {
@@ -97,20 +140,10 @@ mock_secret_store_destroy :: proc(m: ^Mock_Secret_Store) {
 		return
 	}
 	sync.mutex_lock(&m.mu)
-	alloc := m.allocator
-	for k, v in m.entries {
-		v_mut := v
-		wipe_string(&v_mut, alloc)
-		delete(k, alloc)
-	}
-	delete(m.entries)
-	m.entries = nil
+	keychain.mock_store_destroy(&m.inner)
+	m.fail_get = .None
+	m.fail_set = .None
 	sync.mutex_unlock(&m.mu)
-}
-
-@(private="file")
-mock_make_key :: proc(service, account: string, allocator := context.temp_allocator) -> string {
-	return strings.concatenate({service, "\x1f", account}, allocator)
 }
 
 @(private="file")
@@ -123,16 +156,14 @@ mock_store_get :: proc(user: rawptr, service, account: string, allocator: mem.Al
 		return "", .Backend_Unavailable
 	}
 	sync.mutex_lock(&m.mu)
-	defer sync.mutex_unlock(&m.mu)
-	if m.fail_get != .None {
-		return "", m.fail_get
+	fg := m.fail_get
+	sync.mutex_unlock(&m.mu)
+	if fg != .None {
+		return "", fg
 	}
-	k := mock_make_key(service, account, context.temp_allocator)
-	val, ok := m.entries[k]
-	if !ok {
-		return "", .Not_Found
-	}
-	return strings.clone(val, allocator), .None
+	st := keychain.mock_store_as_store(&m.inner)
+	val, err := st.get(st.user, service, account, allocator)
+	return val, map_keychain_error(err)
 }
 
 @(private="file")
@@ -145,20 +176,13 @@ mock_store_set :: proc(user: rawptr, service, account, secret: string) -> Sec_Er
 		return .Backend_Unavailable
 	}
 	sync.mutex_lock(&m.mu)
-	defer sync.mutex_unlock(&m.mu)
-	if m.fail_set != .None {
-		return m.fail_set
+	fs := m.fail_set
+	sync.mutex_unlock(&m.mu)
+	if fs != .None {
+		return fs
 	}
-	k_tmp := mock_make_key(service, account, context.temp_allocator)
-	if old_val, ok := m.entries[k_tmp]; ok {
-		old_mut := old_val
-		wipe_string(&old_mut, m.allocator)
-		m.entries[k_tmp] = strings.clone(secret, m.allocator)
-		return .None
-	}
-	k_owned := mock_make_key(service, account, m.allocator)
-	m.entries[k_owned] = strings.clone(secret, m.allocator)
-	return .None
+	st := keychain.mock_store_as_store(&m.inner)
+	return map_keychain_error(st.set(st.user, service, account, secret))
 }
 
 @(private="file")
@@ -170,23 +194,18 @@ mock_store_del :: proc(user: rawptr, service, account: string) -> Sec_Error {
 	if m == nil {
 		return .Backend_Unavailable
 	}
-	sync.mutex_lock(&m.mu)
-	defer sync.mutex_unlock(&m.mu)
-	k_tmp := mock_make_key(service, account, context.temp_allocator)
-	if !(k_tmp in m.entries) {
-		return .Not_Found
-	}
-	k_found, val_found := delete_key(&m.entries, k_tmp)
-	v_mut := val_found
-	wipe_string(&v_mut, m.allocator)
-	delete(k_found, m.allocator)
-	return .None
+	st := keychain.mock_store_as_store(&m.inner)
+	return map_keychain_error(st.del(st.user, service, account))
 }
 
 @(private="file")
 mock_store_backend_name :: proc(user: rawptr) -> string {
-	_ = user
-	return "System Keychain"
+	m := cast(^Mock_Secret_Store)user
+	if m == nil {
+		return "System Keychain"
+	}
+	st := keychain.mock_store_as_store(&m.inner)
+	return st.backend_name(st.user)
 }
 
 mock_secret_store_as_store :: proc(m: ^Mock_Secret_Store) -> Secret_Store {
