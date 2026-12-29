@@ -24,6 +24,7 @@ Source_Run_Outcome :: struct {
 
 Hunt_Batch_Result :: struct {
 	profile_id:         i64,
+	schedule_id:        i64,
 	roles:              []model.Role,
 	discovered_sources: []model.Job_Source,
 	source_outcomes:    []Source_Run_Outcome,
@@ -114,11 +115,13 @@ Runner_Job :: struct {
 	kind:             Job_Kind,
 	generation:       u64,
 	profile_id:       i64,
+	schedule_id:      i64,
 	role_id:          i64,
 	profile_subtitle: string,
 	resume_text:      string,
 	taste:            model.Profile_Taste,
 	sources:          []model.Job_Source,
+	custom_queries:   []string,
 	existing_urls:    []string,
 	existing_keys:    []string,
 	raw_url:          string,
@@ -195,6 +198,8 @@ destroy_runner_job :: proc(job: ^Runner_Job) {
 		model.destroy_job_source(&job.sources[i], alloc)
 	}
 	delete(job.sources, alloc)
+	for s in job.custom_queries { if len(s) > 0 { delete(s, alloc) } }
+	delete(job.custom_queries, alloc)
 	for s in job.existing_urls { if len(s) > 0 { delete(s, alloc) } }
 	delete(job.existing_urls, alloc)
 	for s in job.existing_keys { if len(s) > 0 { delete(s, alloc) } }
@@ -337,47 +342,73 @@ runner_destroy :: proc(r: ^Async_Runner) {
 	sync.mutex_unlock(&r.mu)
 }
 
-@(private="file")
-execute_hunt_job :: proc(job: ^Runner_Job) -> Hunt_Batch_Result {
-	alloc := job.allocator
-	opts := job.opts
-	opts.cancel_flag = &job.runner.cancel_flag
+run_hunt_sync :: proc(
+	profile_id: i64,
+	profile_subtitle: string,
+	resume_text: string,
+	taste: model.Profile_Taste,
+	sources: []model.Job_Source,
+	custom_queries: []string,
+	existing_urls: []string,
+	existing_keys: []string,
+	opts: Fetch_Options,
+	schedule_id: i64 = 0,
+	allocator := context.allocator,
+) -> Hunt_Batch_Result {
+	alloc := allocator
 
-	seen_urls := make(map[string]bool, len(job.existing_urls) + 32, context.temp_allocator)
-	for u in job.existing_urls {
+	seen_urls := make(map[string]bool, len(existing_urls) + 32, context.temp_allocator)
+	for u in existing_urls {
 		cu := canonicalize_job_url(u, context.temp_allocator)
 		if len(cu) > 0 {
 			seen_urls[cu] = true
 		}
 	}
-	seen_keys := make(map[string]bool, len(job.existing_keys) + 32, context.temp_allocator)
-	for k in job.existing_keys {
+	seen_keys := make(map[string]bool, len(existing_keys) + 32, context.temp_allocator)
+	for k in existing_keys {
 		lk := strings.to_lower(strings.trim_space(k), context.temp_allocator)
 		if len(lk) > 0 {
 			seen_keys[lk] = true
 		}
 	}
-	seen_srcs := make(map[string]bool, len(job.sources) + 16, context.temp_allocator)
-	for s in job.sources {
+	seen_srcs := make(map[string]bool, len(sources) + 16, context.temp_allocator)
+	for s in sources {
 		sk := fmt.tprintf("%s:%s", model.job_source_kind_label(s.kind), strings.to_lower(strings.trim_space(s.slug_or_url), context.temp_allocator))
 		seen_srcs[sk] = true
 	}
 
 	sctx: Scorer_Context
-	scorer_context_init(&sctx, job.resume_text, job.profile_subtitle, job.taste, context.temp_allocator)
+	scorer_context_init(&sctx, resume_text, profile_subtitle, taste, context.temp_allocator)
 	defer scorer_context_destroy(&sctx)
 
 	roles_out := make([dynamic]model.Role, 0, 16, alloc)
 	srcs_out := make([dynamic]model.Job_Source, 0, 8, alloc)
-	outcomes := make([dynamic]Source_Run_Outcome, 0, len(job.sources), alloc)
+	outcomes := make([dynamic]Source_Run_Outcome, 0, len(sources), alloc)
 	checked := 0
 
-	for src in job.sources {
-		if sync.atomic_load(&job.runner.cancel_flag) {
-			break
+	all_tasks := make([dynamic]model.Job_Source, 0, len(sources) + len(custom_queries), context.temp_allocator)
+	for src in sources {
+		if src.enabled {
+			append(&all_tasks, src)
 		}
-		if !src.enabled {
-			continue
+	}
+	for cq in custom_queries {
+		trimmed_cq := strings.trim_space(cq)
+		if len(trimmed_cq) > 0 {
+			append(&all_tasks, model.Job_Source{
+				id          = 0,
+				profile_id  = profile_id,
+				kind        = .HN_Algolia,
+				slug_or_url = trimmed_cq,
+				label       = trimmed_cq,
+				enabled     = true,
+			})
+		}
+	}
+
+	for src in all_tasks {
+		if opts.cancel_flag != nil && sync.atomic_load(opts.cancel_flag) {
+			break
 		}
 		checked += 1
 		disc_roles: []Discovered_Role
@@ -398,10 +429,12 @@ execute_hunt_job :: proc(job: ^Runner_Job) -> Hunt_Batch_Result {
 			disc_roles, disc_srcs, err_msg, ok = fetch_rss_or_careers_source(src.slug_or_url, src.label, opts, context.temp_allocator)
 		}
 
-		append(&outcomes, Source_Run_Outcome{
-			source_id = src.id,
-			err_msg   = strings.clone(err_msg, alloc) if (!ok && len(err_msg) > 0) else "",
-		})
+		if src.id > 0 {
+			append(&outcomes, Source_Run_Outcome{
+				source_id = src.id,
+				err_msg   = strings.clone(err_msg, alloc) if (!ok && len(err_msg) > 0) else "",
+			})
+		}
 
 		if !ok {
 			continue
@@ -417,7 +450,7 @@ execute_hunt_job :: proc(job: ^Runner_Job) -> Hunt_Batch_Result {
 			}
 			seen_srcs[sk] = true
 			append(&srcs_out, model.Job_Source{
-				profile_id      = job.profile_id,
+				profile_id      = profile_id,
 				kind            = ns.kind,
 				slug_or_url     = strings.clone(ns.slug_or_url, alloc),
 				label           = strings.clone(ns.label, alloc),
@@ -439,7 +472,7 @@ execute_hunt_job :: proc(job: ^Runner_Job) -> Hunt_Batch_Result {
 			if len(key) > 0 { seen_keys[key] = true }
 
 			cand := model.Role{
-				profile_id               = job.profile_id,
+				profile_id               = profile_id,
 				company                  = dr.company,
 				title                    = dr.title,
 				comp_display             = dr.comp_display,
@@ -464,7 +497,7 @@ execute_hunt_job :: proc(job: ^Runner_Job) -> Hunt_Batch_Result {
 			vibe_txt := dr.vibe_text if len(dr.vibe_text) > 0 else scored.company_vibe_signals
 
 			append(&roles_out, model.Role{
-				profile_id               = job.profile_id,
+				profile_id               = profile_id,
 				company                  = strings.clone(dr.company, alloc),
 				title                    = strings.clone(dr.title, alloc),
 				comp_display             = strings.clone(dr.comp_display, alloc) if len(dr.comp_display) > 0 else "",
@@ -493,12 +526,32 @@ execute_hunt_job :: proc(job: ^Runner_Job) -> Hunt_Batch_Result {
 	}
 
 	return Hunt_Batch_Result{
-		profile_id         = job.profile_id,
+		profile_id         = profile_id,
+		schedule_id        = schedule_id,
 		roles              = roles_out[:],
 		discovered_sources = srcs_out[:],
 		source_outcomes    = outcomes[:],
 		checked_count      = checked,
 	}
+}
+
+@(private="file")
+execute_hunt_job :: proc(job: ^Runner_Job) -> Hunt_Batch_Result {
+	opts := job.opts
+	opts.cancel_flag = &job.runner.cancel_flag
+	return run_hunt_sync(
+		job.profile_id,
+		job.profile_subtitle,
+		job.resume_text,
+		job.taste,
+		job.sources,
+		job.custom_queries,
+		job.existing_urls,
+		job.existing_keys,
+		opts,
+		job.schedule_id,
+		job.allocator,
+	)
 }
 
 @(private="file")
@@ -673,6 +726,8 @@ runner_start_hunt :: proc(
 	existing_urls: []string,
 	existing_keys: []string,
 	opts: Fetch_Options,
+	custom_queries: []string = nil,
+	schedule_id: i64 = 0,
 ) -> bool {
 	if r == nil {
 		return false
@@ -698,10 +753,12 @@ runner_start_hunt :: proc(
 		kind             = .Hunt,
 		generation       = gen,
 		profile_id       = profile_id,
+		schedule_id      = schedule_id,
 		profile_subtitle = strings.clone(profile_subtitle, alloc) if len(profile_subtitle) > 0 else "",
 		resume_text      = strings.clone(resume_text, alloc) if len(resume_text) > 0 else "",
 		taste            = clone_taste(taste, alloc),
 		sources          = clone_job_sources(sources, alloc),
+		custom_queries   = clone_string_slice(custom_queries, alloc),
 		existing_urls    = clone_string_slice(existing_urls, alloc),
 		existing_keys    = clone_string_slice(existing_keys, alloc),
 		opts             = opts,
