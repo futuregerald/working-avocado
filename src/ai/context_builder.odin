@@ -6,14 +6,21 @@ import "core:strings"
 import "../model"
 
 Role_Prompt_Context :: struct {
-	profile:       model.Profile,
-	role:          model.Role,
-	has_role:      bool,
-	resume:        model.Resume_Record,
-	has_resume:    bool,
-	notes:         []model.Role_Note,
-	vault_items:   []model.Offer_Vault_Item,
-	taste_summary: string,
+	profile:                model.Profile,
+	agent_instructions:     string,
+	blocklist_rules:        []model.Blocklist_Rule,
+	job_sources:            []model.Job_Source,
+	role:                   model.Role,
+	has_role:               bool,
+	resume:                 model.Resume_Record,
+	has_resume:             bool,
+	resume_file_name:       string,
+	cover_letter:           model.Cover_Letter,
+	has_cover_letter:       bool,
+	cover_letter_file_name: string,
+	notes:                  []model.Role_Note,
+	vault_items:            []model.Offer_Vault_Item,
+	taste_summary:          string,
 }
 
 Built_Context :: struct {
@@ -38,8 +45,15 @@ build_role_prompt_context :: proc(
 	switch mode {
 	case .Ask_Avocado:
 		strings.write_string(&sb, "You are Working Avocado, a calm, candid job search assistant with full workspace Q&A and app-control tools.\n")
-		strings.write_string(&sb, "Give concise, grounded advice without hype or fabrication. Use available tools to inspect roles, trends, schedules, or apply user-requested updates.\n")
+		strings.write_string(&sb, "Give concise, grounded advice without hype or fabrication. Prefer deterministic built-in tools over prose.\n")
+		strings.write_string(&sb, "Tool routing: call search_app_docs for any question about Working Avocado features, settings, shortcuts, or troubleshooting; call import_role_from_url for direct job posting URLs; call run_stale_link_audit for stale-link checks; call get_agent_context, update_agent_instructions, or manage_blocklist for profile rules; and when importing spreadsheets (.csv/.tsv/.xlsx/.json), ALWAYS call inspect_import_file first followed by import_spreadsheet_file (never row-by-row create_role).\n")
 		strings.write_string(&sb, "When running over ACP without native function calling, emit a tool action as <working_avocado_action>{\"name\":\"<tool>\",\"arguments\":{...}}</working_avocado_action> and wait for <working_avocado_action_result>.\n")
+	case .Job_Search:
+		strings.write_string(&sb, "You are Working Avocado running an active multi-channel job search grounded in the candidate's resume, custom instructions, and blocklist.\n")
+		strings.write_string(&sb, "Prefer deterministic built-in tools: search_ats_board, search_hn_threads, discover_company_sources, fetch_job_description, import_role_from_url, create_role, run_stale_link_audit, get_agent_context, manage_blocklist, update_agent_instructions, search_app_docs, and inspect_import_file + import_spreadsheet_file for spreadsheets (never row-by-row create_role).\n")
+		strings.write_string(&sb, "When running over ACP without native function calling, emit a tool action as <working_avocado_action>{\"name\":\"<tool>\",\"arguments\":{...}}</working_avocado_action> and wait for <working_avocado_action_result>.\n\n")
+		strings.write_string(&sb, JOB_SEARCH_PLAYBOOK_MD)
+		strings.write_string(&sb, "\n\n")
 	case .Cover_Letter:
 		strings.write_string(&sb, "You are Working Avocado drafting a concise, tailored cover letter.\n")
 		strings.write_string(&sb, "Write in plain, confident prose with concrete alignment to the role and resume. Output only the letter text.\n")
@@ -58,15 +72,68 @@ build_role_prompt_context :: proc(
 		strings.write_byte(&sb, '\n')
 	}
 
+	eff_instr := strings.trim_space(ctx.agent_instructions)
+	if len(eff_instr) == 0 {
+		eff_instr = strings.trim_space(ctx.profile.agent_instructions)
+	}
+	if len(eff_instr) > 0 {
+		strings.write_string(&sb, "\nCustom Agent Instructions:\n")
+		strings.write_string(&sb, neutralize_untrusted_tags(eff_instr, context.temp_allocator))
+		strings.write_byte(&sb, '\n')
+	}
+
+	enabled_bl := 0
+	for br in ctx.blocklist_rules {
+		if !br.enabled || len(strings.trim_space(br.pattern)) == 0 {
+			continue
+		}
+		if enabled_bl == 0 {
+			strings.write_string(&sb, "\nHard Wildcard Blocklist (NEVER recommend or add matching companies, domains, or titles):\n")
+		}
+		fmt.sbprintf(&sb, "- [%s] %s", model.blocklist_scope_label(br.scope), neutralize_untrusted_tags(br.pattern, context.temp_allocator))
+		if len(strings.trim_space(br.note)) > 0 {
+			fmt.sbprintf(&sb, " (%s)", neutralize_untrusted_tags(br.note, context.temp_allocator))
+		}
+		strings.write_byte(&sb, '\n')
+		enabled_bl += 1
+	}
+
+	if mode == .Job_Search && len(ctx.job_sources) > 0 {
+		enabled_src := 0
+		for src in ctx.job_sources {
+			if !src.enabled {
+				continue
+			}
+			if enabled_src == 0 {
+				strings.write_string(&sb, "\nOptional Saved Tracked Sources:\n")
+			}
+			fmt.sbprintf(&sb, "- [%s] %s (%s)\n", model.job_source_kind_label(src.kind), neutralize_untrusted_tags(src.slug_or_url, context.temp_allocator), neutralize_untrusted_tags(src.label, context.temp_allocator))
+			enabled_src += 1
+		}
+	}
+
 	if len(strings.trim_space(ctx.taste_summary)) > 0 {
 		strings.write_string(&sb, "Candidate Preferences & Taste: ")
 		strings.write_string(&sb, neutralize_untrusted_tags(ctx.taste_summary, context.temp_allocator))
 		strings.write_byte(&sb, '\n')
 	}
 
+	if len(strings.trim_space(ctx.resume_file_name)) > 0 {
+		fmt.sbprintf(&sb, "Attached Resume File: %s\n", neutralize_untrusted_tags(ctx.resume_file_name, context.temp_allocator))
+	}
+	if len(strings.trim_space(ctx.cover_letter_file_name)) > 0 {
+		fmt.sbprintf(&sb, "Attached Cover Letter File: %s\n", neutralize_untrusted_tags(ctx.cover_letter_file_name, context.temp_allocator))
+	}
+
 	if ctx.has_resume && len(strings.trim_space(ctx.resume.body_text)) > 0 {
 		strings.write_string(&sb, "\nCandidate Resume:\n")
 		strings.write_string(&sb, neutralize_untrusted_tags(ctx.resume.body_text, context.temp_allocator))
+		strings.write_byte(&sb, '\n')
+	}
+
+	if ctx.has_cover_letter && len(strings.trim_space(ctx.cover_letter.body)) > 0 {
+		strings.write_string(&sb, "\nCurrent Cover Letter Draft:\n")
+		strings.write_string(&sb, neutralize_untrusted_tags(ctx.cover_letter.body, context.temp_allocator))
 		strings.write_byte(&sb, '\n')
 	}
 

@@ -8,7 +8,15 @@ Working Avocado is a quiet, local-first desktop workbench for running a thoughtf
 - **Local-First SQLite + FTS5:** All profiles, roles, full descriptions, notes, resumes, cover letters, prep items, and offers live locally on this device (`0o700` data directory, `0o600` database file on POSIX) with instant full-text search.
 - **Multi-Profile Isolation:** Keep separate job searches completely isolated by `profile_id`. Single-profile users see zero switcher clutter; adding a second profile reveals a quiet switcher in the left rail.
 - **Privacy-First Notes & Offer Vault:** Private notes and Offer Vault items (attached local files or pasted text) keep `Let AI learn from this` strictly **OFF by default** until you opt in item by item.
+- **Agent-First Zero-Config Search & Wildcard Blocklist:** Launch AI-guided multi-channel hunts or native HN/ATS sweeps with zero source setup, steer Ask Avocado with per-profile Custom Agent Instructions, and block unwanted companies, domains, or titles with case-insensitive `*`/`?` glob rules.
+- **Token-Efficient URL & Spreadsheet Import:** Paste any public HTTPS Ashby, Greenhouse, Lever, or careers link for SSRF-guarded extraction, or bulk-import `.csv`, `.tsv`, `.xlsx`, and `.json` trackers locally with zero per-row LLM tokens.
+- **Separate Resume & Cover Letter Files:** Attach and reveal local resume and cover letter files independently (AEAD-encrypted at rest and portable across JSON/`.wabak` backups).
 - **Keyboard-First Workflow:** Navigate roles (`j`/`k`), switch reading tabs (`1`–`5`), jump views (`L`/`B`), search (`/`), open Command Palette (`Ctrl+K`), or inspect shortcuts (`?`).
+
+## Documentation
+
+- [User Guide](docs/USER_GUIDE.md) — Complete walkthrough of search, blocklist wildcards, custom instructions, URL & spreadsheet import, cover letter attachments, AI provider setup (`agy` ACP, Claude Code ACP, Direct APIs), schedules, voice dictation, and troubleshooting.
+- [Job-Search Playbook](docs/JOB_SEARCH_PLAYBOOK.md) — Embedded 6-mode playbook guiding Ask Avocado across Hunt, Review, Trends/Stale Audit, Import/Sync, Draft, and Scheduled Sweeps.
 
 ## Building & Running
 
@@ -29,6 +37,12 @@ make test
 
 # Run full test suite + cross-OS static checks (darwin_arm64, darwin_amd64, linux_amd64, windows_amd64)
 make test-cross-os
+
+# Regenerate Cavendish Press app icons (.icns, .ico, 128px PNG)
+make icon
+
+# Build unsigned macOS .app bundle in build/Working Avocado.app
+make bundle
 
 # Run repeatable SQLite, headless frame, and 60-frame live GPU benchmarks
 make bench

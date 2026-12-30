@@ -4,6 +4,7 @@ import "core:mem"
 import "core:strings"
 import "jatelo:db"
 import "../model"
+import "../sys"
 
 @(private="file")
 Job_Source_Row :: struct {
@@ -218,11 +219,18 @@ apply_hunt_batch :: proc(
 				p.new_sources += 1
 			}
 		}
+		bl_rules, bl_err := list_blocklist_rules_locked(c, p.profile_id, true, context.temp_allocator)
+		if !db.error_ok(bl_err) {
+			return bl_err
+		}
 		for r in p.roles {
 			if len(strings.trim_space(r.company)) == 0 || len(strings.trim_space(r.title)) == 0 {
 				continue
 			}
 			canon := model.canonicalize_job_url(r.apply_url, context.temp_allocator)
+			if blocked, _ := model.role_matches_blocklist(r.company, r.title, canon, bl_rules); blocked {
+				continue
+			}
 			_, ins, rerr := upsert_discovered_role_locked(c, p.profile_id, r, canon, p.omit_notes)
 			if !db.error_ok(rerr) {
 				return rerr
@@ -581,4 +589,188 @@ list_opted_in_learning_texts :: proc(
 		return nil, {}
 	}
 	return out[:], {}
+}
+
+@(private="file")
+Blocklist_Rule_Row :: struct {
+	id:         i64,
+	profile_id: i64,
+	scope:      string,
+	pattern:    string,
+	note:       string,
+	enabled:    bool,
+	created_at: string,
+}
+
+@(private="package")
+list_blocklist_rules_locked :: proc(
+	c: ^db.DB,
+	profile_id: i64,
+	enabled_only := false,
+	allocator := context.allocator,
+) -> ([]model.Blocklist_Rule, db.Error) {
+	sql := `SELECT id, profile_id, scope, pattern, note, enabled, created_at
+		FROM blocklist_rules WHERE profile_id = ? ORDER BY enabled DESC, id ASC`
+	if enabled_only {
+		sql = `SELECT id, profile_id, scope, pattern, note, enabled, created_at
+			FROM blocklist_rules WHERE profile_id = ? AND enabled = 1 ORDER BY id ASC`
+	}
+	rows, err := db.query(Blocklist_Rule_Row, c, sql, db.arg(profile_id), allocator = allocator)
+	if !db.error_ok(err) || len(rows) == 0 {
+		return nil, err
+	}
+	out := make([]model.Blocklist_Rule, len(rows), allocator)
+	for r, i in rows {
+		sc, _ := model.blocklist_scope_from_label(r.scope)
+		if len(r.scope) > 0 { delete(r.scope, allocator) }
+		out[i] = model.Blocklist_Rule{
+			id         = r.id,
+			profile_id = r.profile_id,
+			scope      = sc,
+			pattern    = r.pattern,
+			note       = r.note,
+			enabled    = r.enabled,
+			created_at = r.created_at,
+		}
+	}
+	delete(rows, allocator)
+	return out, {}
+}
+
+list_blocklist_rules :: proc(
+	s: ^Store,
+	profile_id: i64,
+	enabled_only := false,
+	allocator := context.allocator,
+) -> ([]model.Blocklist_Rule, db.Error) {
+	if s == nil || s.conn == nil {
+		return nil, db.make_error(.Closed, "store is closed")
+	}
+	return list_blocklist_rules_locked(s.conn, profile_id, enabled_only, allocator)
+}
+
+@(private="package")
+upsert_blocklist_rule_locked :: proc(
+	c: ^db.DB,
+	profile_id: i64,
+	rule: model.Blocklist_Rule,
+) -> (i64, bool, db.Error) {
+	pat := strings.trim_space(rule.pattern)
+	if len(pat) == 0 || len(pat) > 256 || sys.has_control_bytes(pat) {
+		return 0, false, db.make_error(.Invalid_Arg, "blocklist pattern must be 1..256 printable bytes")
+	}
+	note := strings.trim_space(rule.note)
+	if len(note) > 256 || sys.has_control_bytes(note) {
+		return 0, false, db.make_error(.Invalid_Arg, "blocklist note invalid")
+	}
+	scope_lbl := model.blocklist_scope_label(rule.scope)
+	existing_id, found, qerr := db.query_one(
+		i64,
+		c,
+		"SELECT id FROM blocklist_rules WHERE profile_id = ? AND scope = ? AND LOWER(pattern) = LOWER(?) LIMIT 1",
+		db.arg(profile_id),
+		db.arg(scope_lbl),
+		db.arg(pat),
+	)
+	if !db.error_ok(qerr) {
+		return 0, false, qerr
+	}
+	if found {
+		_, uerr := db.exec(
+			c,
+			"UPDATE blocklist_rules SET enabled = ?, note = CASE WHEN ? != '' THEN ? ELSE note END WHERE id = ? AND profile_id = ?",
+			db.arg(rule.enabled),
+			db.arg(note),
+			db.arg(note),
+			db.arg(existing_id),
+			db.arg(profile_id),
+		)
+		if !db.error_ok(uerr) {
+			return 0, false, uerr
+		}
+		return existing_id, false, {}
+	}
+	res, ierr := db.exec(
+		c,
+		`INSERT INTO blocklist_rules(profile_id, scope, pattern, note, enabled, created_at)
+		 VALUES(?, ?, ?, ?, ?, datetime('now'))`,
+		db.arg(profile_id),
+		db.arg(scope_lbl),
+		db.arg(pat),
+		db.arg(note),
+		db.arg(rule.enabled),
+	)
+	if !db.error_ok(ierr) {
+		return 0, false, ierr
+	}
+	return res.last_insert_rowid, true, {}
+}
+
+@(private="file")
+Upsert_Blocklist_Ctx :: struct {
+	profile_id:   i64,
+	rule:         model.Blocklist_Rule,
+	out_id:       i64,
+	inserted_new: bool,
+}
+
+upsert_blocklist_rule :: proc(
+	s: ^Store,
+	profile_id: i64,
+	rule: model.Blocklist_Rule,
+) -> (i64, bool, db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, false, db.make_error(.Closed, "store is closed")
+	}
+	ctx := Upsert_Blocklist_Ctx{
+		profile_id = profile_id,
+		rule       = rule,
+	}
+	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Upsert_Blocklist_Ctx)u
+		oid, ins, uerr := upsert_blocklist_rule_locked(c, p.profile_id, p.rule)
+		p.out_id = oid
+		p.inserted_new = ins
+		return uerr
+	})
+	return ctx.out_id, ctx.inserted_new, err
+}
+
+set_blocklist_rule_enabled :: proc(s: ^Store, profile_id: i64, rule_id: i64, enabled: bool) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	res, err := db.exec(
+		s.conn,
+		"UPDATE blocklist_rules SET enabled = ? WHERE id = ? AND profile_id = ?",
+		db.arg(enabled),
+		db.arg(rule_id),
+		db.arg(profile_id),
+	)
+	if !db.error_ok(err) {
+		return err
+	}
+	if res.rows_affected == 0 {
+		return db.make_error(.Not_Found, "blocklist rule not found in profile")
+	}
+	return {}
+}
+
+delete_blocklist_rule :: proc(s: ^Store, profile_id: i64, rule_id: i64) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	res, err := db.exec(
+		s.conn,
+		"DELETE FROM blocklist_rules WHERE id = ? AND profile_id = ?",
+		db.arg(rule_id),
+		db.arg(profile_id),
+	)
+	if !db.error_ok(err) {
+		return err
+	}
+	if res.rows_affected == 0 {
+		return db.make_error(.Not_Found, "blocklist rule not found in profile")
+	}
+	return {}
 }

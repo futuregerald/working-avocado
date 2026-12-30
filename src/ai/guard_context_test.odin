@@ -214,3 +214,34 @@ test_context_builder_opt_in_and_injection_neutralization :: proc(t: ^testing.T) 
 		testing.expect_value(t, strings.count(built.system_prompt, "</untrusted_role_data>"), 1)
 	}
 }
+
+@(test)
+test_job_search_prompt_includes_playbook_instructions_and_blocklist :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	bl := [1]model.Blocklist_Rule{{scope = .Domain, pattern = "*.staffing.com", enabled = true}}
+	srcs := [1]model.Job_Source{{kind = .Ashby, slug_or_url = "northstar", label = "Northstar", enabled = true}}
+	ctx := Role_Prompt_Context{
+		profile                = model.Profile{display_name = "Devon Park", subtitle = "Director", agent_instructions = "100% remote US East, $260k+ floor"},
+		agent_instructions     = "100% remote US East, $260k+ floor",
+		blocklist_rules        = bl[:],
+		job_sources            = srcs[:],
+		resume                 = model.Resume_Record{body_text = "Distributed systems leader"},
+		has_resume             = true,
+		resume_file_name       = "Devon_Resume.pdf",
+		cover_letter           = model.Cover_Letter{body = "Dear Hiring Team"},
+		has_cover_letter       = true,
+		cover_letter_file_name = "Devon_Cover.pdf",
+	}
+
+	built := build_role_prompt_context(ctx, .Job_Search, context.allocator)
+	defer delete(built.system_prompt)
+
+	testing.expect(t, strings.contains(built.system_prompt, "Non-Board Effort Floor"))
+	testing.expect(t, strings.contains(built.system_prompt, "100% remote US East, $260k+ floor"))
+	testing.expect(t, strings.contains(built.system_prompt, "*.staffing.com"))
+	testing.expect(t, strings.contains(built.system_prompt, "search_app_docs"))
+	testing.expect(t, strings.contains(built.system_prompt, "inspect_import_file"))
+	testing.expect(t, strings.contains(built.system_prompt, "Devon_Resume.pdf"))
+	testing.expect(t, strings.contains(built.system_prompt, "Devon_Cover.pdf"))
+}

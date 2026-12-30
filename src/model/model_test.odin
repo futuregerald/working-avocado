@@ -128,3 +128,47 @@ test_demo_seed_fixtures_privacy_and_validity :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+test_wildcard_blocklist_matching :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	testing.expect(t, wildcard_match_ci("*.staffing.com", "jobs.STAFFING.com"))
+	testing.expect(t, !wildcard_match_ci("*.staffing.com", "staffing.com"))
+	testing.expect(t, wildcard_match_ci("*Recruiting*", "Apex Recruiting Group"))
+	testing.expect(t, wildcard_match_ci("Acme*", "acme cloud"))
+	testing.expect(t, wildcard_match_ci("*Intern*", "Software Engineering Intern"))
+	testing.expect(t, wildcard_match_ci("A?me", "Acme"))
+	testing.expect(t, !wildcard_match_ci("A?me", "Accme"))
+	testing.expect(t, !wildcard_match_ci("", "anything"))
+
+	host := extract_url_host_lower("https://Jobs.Staffing.COM:443/openings/123?utm_source=x")
+	testing.expect_value(t, host, "jobs.staffing.com")
+
+	rules := [5]Blocklist_Rule{
+		{id = 1, scope = .Domain, pattern = "*.staffing.com", enabled = true},
+		{id = 2, scope = .Company, pattern = "*Recruiting*", enabled = true},
+		{id = 3, scope = .Title, pattern = "*Intern*", enabled = true},
+		{id = 4, scope = .Any, pattern = "BlockedCo*", enabled = true},
+		{id = 5, scope = .Company, pattern = "AllowedCo", enabled = false},
+	}
+
+	b1, m1 := role_matches_blocklist("NormalCo", "Director", "https://jobs.staffing.com/1", rules[:])
+	testing.expect(t, b1)
+	testing.expect_value(t, m1, "*.staffing.com")
+
+	b2, m2 := role_matches_blocklist("Elite Recruiting LLC", "VP Eng", "https://example.com/1", rules[:])
+	testing.expect(t, b2)
+	testing.expect_value(t, m2, "*Recruiting*")
+
+	b3, m3 := role_matches_blocklist("GoodCo", "Engineering Intern", "https://good.example.com/1", rules[:])
+	testing.expect(t, b3)
+	testing.expect_value(t, m3, "*Intern*")
+
+	b4, m4 := role_matches_blocklist("BlockedCo Labs", "Staff Eng", "https://example.com/2", rules[:])
+	testing.expect(t, b4)
+	testing.expect_value(t, m4, "BlockedCo*")
+
+	b5, _ := role_matches_blocklist("AllowedCo", "Director of Engineering", "https://allowed.example.com/1", rules[:])
+	testing.expect(t, !b5)
+}

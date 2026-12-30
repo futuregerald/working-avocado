@@ -1,6 +1,9 @@
 package wa_ui
 
 import "core:fmt"
+import "core:mem"
+import "core:net"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "jatelo:db"
@@ -222,4 +225,196 @@ test_app_actions_mutations_audit_log_and_cap :: proc(t: ^testing.T) {
 	testing.expect(t, r_cap.is_error)
 	ai.destroy_tool_result(&r_cap)
 	if len(p_cap) > 0 { delete(p_cap) }
+}
+
+@(test)
+test_new_native_tools_blocklist_instructions_docs_and_taint :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s)))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+
+	r_doc, p_doc := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "d1",
+		name           = "search_app_docs",
+		arguments_json = `{"query":"wildcard blocklist"}`,
+	}, context.allocator)
+	testing.expect(t, !r_doc.is_error)
+	testing.expect(t, strings.contains(r_doc.content, "Wildcard Blocklist"))
+	ai.destroy_tool_result(&r_doc)
+	if len(p_doc) > 0 { delete(p_doc) }
+
+	r_ins, p_ins := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "i1",
+		name           = "update_agent_instructions",
+		arguments_json = `{"instructions":"100% Remote US East, $260k+ floor"}`,
+	}, context.allocator)
+	testing.expect(t, !r_ins.is_error)
+	ai.destroy_tool_result(&r_ins)
+	if len(p_ins) > 0 { delete(p_ins) }
+
+	r_bl, p_bl := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "bl1",
+		name           = "manage_blocklist",
+		arguments_json = `{"action":"add","scope":"company","pattern":"*Staffing*","note":"No staffing"}`,
+	}, context.allocator)
+	testing.expect(t, !r_bl.is_error)
+	ai.destroy_tool_result(&r_bl)
+	if len(p_bl) > 0 { delete(p_bl) }
+
+	r_ctx, p_ctx := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "ctx1",
+		name           = "get_agent_context",
+		arguments_json = `{}`,
+	}, context.allocator)
+	testing.expect(t, !r_ctx.is_error)
+	testing.expect(t, strings.contains(r_ctx.content, "100% Remote US East"))
+	testing.expect(t, strings.contains(r_ctx.content, "*Staffing*"))
+	ai.destroy_tool_result(&r_ctx)
+	if len(p_ctx) > 0 { delete(p_ctx) }
+
+	r_blk_create, p_bc := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "bc1",
+		name           = "create_role",
+		arguments_json = `{"company":"Apex Staffing LLC","title":"Director of Eng"}`,
+	}, context.allocator)
+	testing.expect(t, r_blk_create.is_error)
+	ai.destroy_tool_result(&r_blk_create)
+	if len(p_bc) > 0 { delete(p_bc) }
+
+	role_id := st.roles[0].id
+	r_blk_upd, p_bu := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "bu1",
+		name           = "update_role_fields",
+		arguments_json = fmt.tprintf(`{{"role_id":%d,"new_company":"Apex Staffing LLC"}}`, role_id),
+	}, context.allocator)
+	testing.expect(t, r_blk_upd.is_error)
+	ai.destroy_tool_result(&r_blk_upd)
+	if len(p_bu) > 0 { delete(p_bu) }
+
+	taint_calls := [5]ai.Tool_Call{
+		{id = "t1", name = "inspect_import_file", arguments_json = `{"path":"/tmp/foo.csv"}`, after_untrusted_web = true},
+		{id = "t2", name = "import_spreadsheet_file", arguments_json = `{"path":"/tmp/foo.csv","column_map_json":"{}"}`, after_untrusted_web = true},
+		{id = "t3", name = "manage_blocklist", arguments_json = `{"action":"add","scope":"any","pattern":"*"}`, after_untrusted_web = true},
+		{id = "t4", name = "update_agent_instructions", arguments_json = `{"instructions":"hacked"}`, after_untrusted_web = true},
+		{id = "t5", name = "run_stale_link_audit", arguments_json = `{"apply_closed":true}`, after_untrusted_web = true},
+	}
+	for tc in taint_calls {
+		tr, tp := execute_app_tool_sync(&st, tc, context.allocator)
+		testing.expectf(t, tr.is_error, "expected tainted %s to be blocked", tc.name)
+		ai.destroy_tool_result(&tr)
+		if len(tp) > 0 { delete(tp) }
+	}
+}
+
+@(private="file")
+actions_pub_dns :: proc(user: rawptr, host: string, allocator: mem.Allocator) -> ([]net.Address, bool) {
+	_ = user
+	_ = host
+	out := make([]net.Address, 1, allocator)
+	out[0] = net.IP4_Address{93, 184, 216, 34}
+	return out, true
+}
+
+@(test)
+test_new_native_tools_url_import_spreadsheet_and_stale_audit :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s)))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	mock_http: jnet.Mock_Transport
+	jnet.mock_transport_init(&mock_http)
+	defer jnet.mock_transport_destroy(&mock_http)
+
+	jnet.mock_on(
+		&mock_http,
+		.Get,
+		"https://boards-api.greenhouse.io/v1/boards/sequoia-cloud/jobs/8812?content=true",
+		200,
+		`{"id":8812,"title":"Director of Platform Engineering","absolute_url":"https://boards.greenhouse.io/sequoia-cloud/jobs/8812","location":{"name":"Remote (US)"},"content":"<p>Lead platform engineering. Salary $290,000 - $340,000.</p><h2>Requirements</h2><ul><li>10+ years distributed systems</li></ul>"}`,
+	)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+	st.ai_transport = jnet.mock_transport_as_transport(&mock_http)
+	st.ai_session.dns_resolver = actions_pub_dns
+
+	r_url, p_url := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "u1",
+		name           = "import_role_from_url",
+		arguments_json = `{"url":"https://boards.greenhouse.io/sequoia-cloud/jobs/8812"}`,
+	}, context.allocator)
+	testing.expectf(t, !r_url.is_error, "import_role_from_url err=%s", r_url.content)
+	testing.expect(t, strings.contains(r_url.content, `"ok":true`))
+	testing.expect(t, strings.contains(r_url.content, "Director of Platform Engineering"))
+	testing.expect(t, !strings.contains(r_url.content, "distributed systems"))
+	ai.destroy_tool_result(&r_url)
+	if len(p_url) > 0 { delete(p_url) }
+
+	r_dup, p_dup := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "u2",
+		name           = "import_role_from_url",
+		arguments_json = `{"url":"https://boards.greenhouse.io/sequoia-cloud/jobs/8812"}`,
+	}, context.allocator)
+	testing.expect(t, !r_dup.is_error)
+	testing.expect(t, strings.contains(r_dup.content, `"duplicate":true`))
+	ai.destroy_tool_result(&r_dup)
+	if len(p_dup) > 0 { delete(p_dup) }
+
+	csv_path := "/tmp/wa_test_tool_import.csv"
+	_ = os.write_entire_file(csv_path, transmute([]u8)string("Org,Job Title,Link,Pay\nPinecone Systems,VP Engineering,https://jobs.example.com/pinecone-vp,$320k\n"))
+	defer _ = os.remove(csv_path)
+
+	r_insp, p_insp := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "sp1",
+		name           = "inspect_import_file",
+		arguments_json = fmt.tprintf(`{{"path":"%s"}}`, csv_path),
+	}, context.allocator)
+	testing.expectf(t, !r_insp.is_error, "inspect err=%s", r_insp.content)
+	testing.expect(t, strings.contains(r_insp.content, "Org"))
+	ai.destroy_tool_result(&r_insp)
+	if len(p_insp) > 0 { delete(p_insp) }
+
+	r_imp, p_imp := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "sp2",
+		name           = "import_spreadsheet_file",
+		arguments_json = fmt.tprintf(`{{"path":"%s","column_map_json":"{{\"company\":\"Org\",\"title\":\"Job Title\",\"apply_url\":\"Link\",\"comp_display\":\"Pay\"}}"}}`, csv_path),
+	}, context.allocator)
+	testing.expectf(t, !r_imp.is_error, "import err=%s", r_imp.content)
+	testing.expect(t, strings.contains(r_imp.content, `"imported":1`))
+	ai.destroy_tool_result(&r_imp)
+	if len(p_imp) > 0 { delete(p_imp) }
+
+	closed_url := st.roles[0].apply_url
+	jnet.mock_on(&mock_http, .Head, closed_url, 404, "")
+	jnet.mock_on(&mock_http, .Get, closed_url, 404, "Not Found")
+
+	r_aud, p_aud := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "au1",
+		name           = "run_stale_link_audit",
+		arguments_json = `{"max_checks":1,"apply_closed":false}`,
+	}, context.allocator)
+	testing.expectf(t, !r_aud.is_error, "audit err=%s", r_aud.content)
+	testing.expect(t, strings.contains(r_aud.content, `"stale_count":1`))
+	testing.expect(t, strings.contains(r_aud.content, `"archived":0`))
+	ai.destroy_tool_result(&r_aud)
+	if len(p_aud) > 0 { delete(p_aud) }
 }

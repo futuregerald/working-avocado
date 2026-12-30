@@ -475,8 +475,181 @@ ACP_Session_Pipes :: struct {
 	reaped:      bool,
 }
 
+acp_resolve_binary_in_dirs :: proc(
+	bin_name: string,
+	path_env: string,
+	extra_dirs: []string,
+	allocator := context.temp_allocator,
+) -> (string, bool) {
+	trimmed := strings.trim_space(bin_name)
+	if len(trimmed) == 0 {
+		return "", false
+	}
+	if strings.index_byte(trimmed, '/') >= 0 || strings.index_byte(trimmed, '\\') >= 0 {
+		if acp_is_executable_file(trimmed) {
+			return strings.clone(trimmed, allocator), true
+		}
+		return "", false
+	}
+
+	sep := acp_path_list_sep()
+	suffixes := acp_exe_suffixes(context.temp_allocator)
+	dirs := make([dynamic]string, 0, 24, context.temp_allocator)
+	if len(path_env) > 0 {
+		parts := strings.split(path_env, sep, context.temp_allocator)
+		for part in parts {
+			t := strings.trim_space(part)
+			if len(t) > 0 {
+				append(&dirs, t)
+			}
+		}
+	}
+	for ed in extra_dirs {
+		t := strings.trim_space(ed)
+		if len(t) > 0 {
+			append(&dirs, t)
+		}
+	}
+
+	seen := make(map[string]bool, len(dirs) + 4, context.temp_allocator)
+	for dir in dirs {
+		clean_dir := strings.trim_right(dir, "/\\")
+		if len(clean_dir) == 0 || seen[clean_dir] {
+			continue
+		}
+		seen[clean_dir] = true
+		cand := strings.concatenate([]string{clean_dir, "/", trimmed}, context.temp_allocator)
+		if acp_is_executable_file(cand) {
+			return strings.clone(cand, allocator), true
+		}
+		low_name := strings.to_lower(trimmed, context.temp_allocator)
+		for suf in suffixes {
+			if strings.has_suffix(low_name, suf) {
+				continue
+			}
+			cand_ext := strings.concatenate([]string{cand, suf}, context.temp_allocator)
+			if acp_is_executable_file(cand_ext) {
+				return strings.clone(cand_ext, allocator), true
+			}
+		}
+	}
+	return "", false
+}
+
+acp_build_enriched_env :: proc(
+	base_env: []string,
+	extra_dirs: []string,
+	allocator := context.temp_allocator,
+) -> []string {
+	sep := acp_path_list_sep()
+	out := make([dynamic]string, 0, len(base_env) + 2, allocator)
+	path_key := "PATH"
+	existing_path := ""
+
+	for kv in base_env {
+		eq := strings.index_byte(kv, '=')
+		if eq > 0 && strings.equal_fold(kv[:eq], "PATH") {
+			path_key = kv[:eq]
+			if len(existing_path) == 0 {
+				existing_path = kv[eq + 1:]
+			} else if len(kv[eq + 1:]) > 0 {
+				existing_path = strings.concatenate([]string{existing_path, sep, kv[eq + 1:]}, context.temp_allocator)
+			}
+			continue
+		}
+		append(&out, strings.clone(kv, allocator))
+	}
+
+	merged_dirs := make([dynamic]string, 0, 24, context.temp_allocator)
+	seen := make(map[string]bool, 32, context.temp_allocator)
+	if len(existing_path) > 0 {
+		for part in strings.split(existing_path, sep, context.temp_allocator) {
+			t := strings.trim_space(part)
+			if len(t) == 0 || seen[t] {
+				continue
+			}
+			seen[t] = true
+			append(&merged_dirs, t)
+		}
+	}
+	for ed in extra_dirs {
+		t := strings.trim_space(ed)
+		if len(t) == 0 || seen[t] {
+			continue
+		}
+		seen[t] = true
+		append(&merged_dirs, t)
+	}
+	joined_path := strings.join(merged_dirs[:], sep, context.temp_allocator)
+	append(&out, strings.concatenate([]string{path_key, "=", joined_path}, allocator))
+	return out[:]
+}
+
+acp_missing_binary_message :: proc(bin_name: string, allocator := context.temp_allocator) -> string {
+	low := strings.to_lower(strings.trim_space(bin_name), context.temp_allocator)
+	if low == "agy" {
+		return strings.clone("Antigravity CLI ('agy') was not found on PATH or standard user bin directories. Install it with: curl -fsSL https://antigravity.google/cli/install.sh | bash", allocator)
+	}
+	if low == "npx" {
+		return strings.clone("Node.js ('npx') was not found on PATH or standard user bin directories. Install Node.js or switch AI provider in Settings.", allocator)
+	}
+	return fmt.aprintf("ACP executable %q was not found on PATH or standard user bin directories.", bin_name, allocator = allocator)
+}
+
+acp_command_available :: proc(cfg: Inference_Config) -> bool {
+	if !provider_is_acp(cfg.provider) {
+		return false
+	}
+	argv, ok := acp_build_command(cfg, context.temp_allocator)
+	if !ok || len(argv) == 0 {
+		return false
+	}
+	path_env := os.get_env("PATH", context.temp_allocator)
+	extra := acp_extra_bin_dirs(context.temp_allocator)
+	_, found := acp_resolve_binary_in_dirs(argv[0], path_env, extra, context.temp_allocator)
+	return found
+}
+
+acp_enrich_auth_error :: proc(
+	provider: Provider_Kind,
+	err_msg: string,
+	stderr_bytes: []u8,
+	allocator := context.temp_allocator,
+) -> string {
+	if provider != .ACP_Antigravity {
+		return strings.clone(err_msg, allocator)
+	}
+	low_err := strings.to_lower(err_msg, context.temp_allocator)
+	low_std := strings.to_lower(string(stderr_bytes), context.temp_allocator)
+	if strings.contains(low_err, "authentication required") || strings.contains(low_std, "authentication required") {
+		if !strings.contains(low_err, "agy acp --login") {
+			return strings.concatenate([]string{err_msg, " Run 'agy acp --login' in a terminal to sign in."}, allocator)
+		}
+	}
+	return strings.clone(err_msg, allocator)
+}
+
 @(private="file")
-acp_spawn_pipes :: proc(argv: []string) -> (ACP_Session_Pipes, bool, string) {
+acp_spawn_pipes :: proc(argv: []string, resolve_bare := true) -> (ACP_Session_Pipes, bool, string) {
+	if len(argv) == 0 || len(strings.trim_space(argv[0])) == 0 {
+		return {}, false, "Empty ACP command"
+	}
+
+	eff_argv := make([]string, len(argv), context.temp_allocator)
+	copy(eff_argv, argv)
+	extra_dirs := acp_extra_bin_dirs(context.temp_allocator)
+	if resolve_bare && strings.index_byte(argv[0], '/') < 0 && strings.index_byte(argv[0], '\\') < 0 {
+		path_env := os.get_env("PATH", context.temp_allocator)
+		resolved, found := acp_resolve_binary_in_dirs(argv[0], path_env, extra_dirs, context.temp_allocator)
+		if !found {
+			return {}, false, acp_missing_binary_message(argv[0], context.temp_allocator)
+		}
+		eff_argv[0] = resolved
+	}
+
+	base_env, _ := os.environ(context.temp_allocator)
+	enriched_env := acp_build_enriched_env(base_env, extra_dirs, context.temp_allocator)
+
 	sync.mutex_lock(&g_acp_proc_mu)
 	in_r, in_w, perr1 := os.pipe()
 	if perr1 != nil {
@@ -505,7 +678,8 @@ acp_spawn_pipes :: proc(argv: []string) -> (ACP_Session_Pipes, bool, string) {
 	clear_parent_pipe_inherit(err_r)
 
 	p, serr := os.process_start(os.Process_Desc{
-		command = argv,
+		command = eff_argv,
+		env     = enriched_env,
 		stdin   = in_r,
 		stdout  = out_w,
 		stderr  = err_w,
@@ -520,7 +694,7 @@ acp_spawn_pipes :: proc(argv: []string) -> (ACP_Session_Pipes, bool, string) {
 		_ = os.close(out_r)
 		_ = os.close(err_r)
 		if serr == os.General_Error.Not_Exist {
-			return {}, false, fmt.tprintf("ACP executable %q was not found on PATH", argv[0])
+			return {}, false, acp_missing_binary_message(argv[0], context.temp_allocator)
 		}
 		return {}, false, fmt.tprintf("Failed to start ACP executable %q", argv[0])
 	}
@@ -729,7 +903,7 @@ acp_run_prompt :: proc(
 		argv = built
 	}
 
-	sp, spawned, spawn_err := acp_spawn_pipes(argv)
+	sp, spawned, spawn_err := acp_spawn_pipes(argv, len(override_argv) == 0)
 	if !spawned {
 		sink(sink_user, Stream_Event{kind = .Error, err_msg = spawn_err})
 		return
@@ -805,7 +979,8 @@ acp_run_prompt :: proc(
 		if msg.kind == .Server_Request {
 			_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id_raw, msg.id, context.temp_allocator))
 		} else if msg.kind == .Error && msg.id == 2 {
-			sink(sink_user, Stream_Event{kind = .Error, err_msg = acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key)})
+			formatted := acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key)
+			sink(sink_user, Stream_Event{kind = .Error, err_msg = acp_enrich_auth_error(cfg.provider, formatted, sp.stderr_buf[:])})
 			return
 		} else if msg.kind == .Result && msg.id == 2 {
 			session_id = msg.session_id if len(msg.session_id) > 0 else "default"
@@ -892,7 +1067,8 @@ acp_run_prompt :: proc(
 			case .Update_Tool_Call:
 				sink(sink_user, Stream_Event{kind = .Tool_Use, tool_call = msg.tool_call})
 			case .Error:
-				sink(sink_user, Stream_Event{kind = .Error, err_msg = acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key)})
+				formatted := acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key)
+				sink(sink_user, Stream_Event{kind = .Error, err_msg = acp_enrich_auth_error(cfg.provider, formatted, sp.stderr_buf[:])})
 				return
 			case .Result:
 				if msg.id == req_id {
@@ -991,7 +1167,7 @@ acp_test_connection :: proc(
 		argv = built
 	}
 
-	sp, spawned, spawn_err := acp_spawn_pipes(argv)
+	sp, spawned, spawn_err := acp_spawn_pipes(argv, len(override_argv) == 0)
 	if !spawned {
 		return false, strings.clone(spawn_err, allocator)
 	}

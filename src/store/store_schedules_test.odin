@@ -41,7 +41,7 @@ test_schema_v4_fresh_and_v3_upgrade :: proc(t: ^testing.T) {
 
 	ver, verr := schema_version(s_fresh.conn)
 	testing.expect(t, db.error_ok(verr))
-	testing.expect_value(t, ver, 4)
+	testing.expect_value(t, ver, CURRENT_SCHEMA_VERSION)
 
 	db_path := fmt.tprintf("/tmp/wa-v3-to-v4-%d.db", os.get_pid())
 	_ = os.remove(db_path)
@@ -69,6 +69,15 @@ test_schema_v4_fresh_and_v3_upgrade :: proc(t: ^testing.T) {
 			created_at TEXT NOT NULL DEFAULT '',
 			updated_at TEXT NOT NULL DEFAULT ''
 		);
+		CREATE TABLE cover_letters (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_id INTEGER NOT NULL,
+			role_id INTEGER UNIQUE NOT NULL,
+			body TEXT NOT NULL DEFAULT '',
+			saved INTEGER NOT NULL DEFAULT 0,
+			enc_version INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
 		INSERT INTO schema_migrations(version, applied_at) VALUES(3, datetime('now'));
 		INSERT INTO profiles(slug, display_name, first_name) VALUES('v3-user', 'V3 User', 'V3');
 	`)))
@@ -80,7 +89,7 @@ test_schema_v4_fresh_and_v3_upgrade :: proc(t: ^testing.T) {
 
 	ver2, verr2 := schema_version(s_up.conn)
 	testing.expect(t, db.error_ok(verr2))
-	testing.expect_value(t, ver2, 4)
+	testing.expect_value(t, ver2, CURRENT_SCHEMA_VERSION)
 
 	sid, serr := upsert_schedule(s_up, 1, model.Hunt_Schedule{
 		name           = "Morning Hunt",
@@ -94,6 +103,86 @@ test_schema_v4_fresh_and_v3_upgrade :: proc(t: ^testing.T) {
 	})
 	testing.expect(t, db.error_ok(serr))
 	testing.expect(t, sid > 0)
+}
+
+@(test)
+test_schema_v5_fresh_and_v4_upgrade :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s_fresh, err := open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer close_store(s_fresh)
+	ver, verr := schema_version(s_fresh.conn)
+	testing.expect(t, db.error_ok(verr))
+	testing.expect_value(t, ver, 5)
+
+	db_path := fmt.tprintf("/tmp/wa-v4-to-v5-%d.db", os.get_pid())
+	_ = os.remove(db_path)
+	_ = os.remove(strings.concatenate({db_path, "-wal"}, context.temp_allocator))
+	_ = os.remove(strings.concatenate({db_path, "-shm"}, context.temp_allocator))
+	defer {
+		_ = os.remove(db_path)
+		_ = os.remove(strings.concatenate({db_path, "-wal"}, context.temp_allocator))
+		_ = os.remove(strings.concatenate({db_path, "-shm"}, context.temp_allocator))
+	}
+
+	raw_conn, oerr := db.open(db_path, db.Open_Options{}, context.allocator)
+	testing.expect(t, db.error_ok(oerr))
+	testing.expect(t, db.error_ok(db.exec_ddl(raw_conn, `
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+		CREATE TABLE profiles (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			slug TEXT UNIQUE NOT NULL,
+			display_name TEXT NOT NULL,
+			first_name TEXT NOT NULL,
+			email TEXT NOT NULL DEFAULT '',
+			monogram TEXT NOT NULL DEFAULT 'WA',
+			subtitle TEXT NOT NULL DEFAULT '',
+			quote_idx INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE roles (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+			slug TEXT NOT NULL DEFAULT '',
+			company TEXT NOT NULL,
+			title TEXT NOT NULL,
+			UNIQUE(id, profile_id)
+		);
+		CREATE TABLE cover_letters (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_id INTEGER NOT NULL,
+			role_id INTEGER UNIQUE NOT NULL,
+			body TEXT NOT NULL DEFAULT '',
+			saved INTEGER NOT NULL DEFAULT 0,
+			enc_version INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO schema_migrations(version, applied_at) VALUES(4, datetime('now'));
+		INSERT INTO profiles(slug, display_name, first_name) VALUES('v4-user', 'V4 User', 'V4');
+		INSERT INTO roles(profile_id, company, title) VALUES(1, 'ExistingCo', 'Director');
+		INSERT INTO cover_letters(profile_id, role_id, body, saved) VALUES(1, 1, 'Existing body', 1);
+	`)))
+	db.close(raw_conn)
+
+	s_up, uerr := open_store(db_path)
+	testing.expect(t, db.error_ok(uerr))
+	defer close_store(s_up)
+
+	ver2, verr2 := schema_version(s_up.conn)
+	testing.expect(t, db.error_ok(verr2))
+	testing.expect_value(t, ver2, 5)
+
+	cl, found, gerr := get_cover_letter(s_up, 1, 1)
+	testing.expect(t, db.error_ok(gerr) && found)
+	defer model.destroy_cover_letter(&cl)
+	testing.expect_value(t, cl.body, "Existing body")
+	testing.expect_value(t, cl.file_path, "")
+
+	testing.expect(t, db.error_ok(update_profile_agent_instructions(s_up, 1, "Remote US only")))
+	rid_bl, ins_bl, bl_err := upsert_blocklist_rule(s_up, 1, model.Blocklist_Rule{scope = .Domain, pattern = "*.agency.example.com", enabled = true})
+	testing.expect(t, db.error_ok(bl_err) && ins_bl && rid_bl > 0)
 }
 
 @(test)

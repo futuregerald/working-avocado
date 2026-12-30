@@ -15,7 +15,13 @@ import store "../store"
 @(private="file")
 on_find_roles_click :: proc(user: rawptr) {
 	st := cast(^App_State)user
-	app_state_start_hunt(st)
+	app_state_open_find_roles_modal(st, 0)
+}
+
+@(private="file")
+on_queue_add_role_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_open_add_role_modal(st)
 }
 
 @(private="file")
@@ -377,11 +383,10 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 	discover_sort_row := ui.row(
 		cav.button(cav.Button_Props{
 			key      = "queue-find-roles-btn",
-			label    = "Hunting..." if hunting_now else "Find roles",
+			label    = "Hunting..." if hunting_now else "Search for Roles",
 			icon     = .Search,
 			variant  = .Secondary,
 			size     = .Compact,
-			disabled = hunting_now,
 			on_click = ui.call(on_find_roles_click, st),
 		}),
 		ui.flex_spacer(),
@@ -402,7 +407,18 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 	)
 
 	list_items := make([dynamic]ui.Node, 0, max(1, len(st.visible_role_indices)), context.temp_allocator)
-	if len(st.visible_role_indices) == 0 {
+	if len(st.roles) == 0 {
+		append(&list_items, cav.empty_state(cav.Empty_State_Props{
+			key             = "queue-empty-fresh",
+			glyph           = avocado_resting(42),
+			title           = "Ready to start your search",
+			body            = "Search with Ask Avocado, paste a posting URL, or import an existing tracker.",
+			primary_label   = "Search for Roles",
+			on_primary      = ui.call(on_find_roles_click, st),
+			secondary_label = "Add / Import URL",
+			on_secondary    = ui.call(on_queue_add_role_click, st),
+		}))
+	} else if len(st.visible_role_indices) == 0 {
 		append(&list_items, cav.empty_state(cav.Empty_State_Props{
 			key           = "queue-empty",
 			glyph         = avocado_resting(42),

@@ -140,13 +140,14 @@ has_encrypted_rows :: proc(s: ^Store) -> (bool, db.Error) {
 	if s == nil || s.conn == nil {
 		return false, db.make_error(.Closed, "store is closed")
 	}
-	queries := [6]string{
+	queries := [7]string{
 		"SELECT 1 FROM resumes WHERE enc_version >= 1 OR file_path LIKE 'waenc1:%' OR body_text LIKE 'waenc1:%' LIMIT 1",
-		"SELECT 1 FROM cover_letters WHERE enc_version >= 1 OR body LIKE 'waenc1:%' LIMIT 1",
+		"SELECT 1 FROM cover_letters WHERE enc_version >= 1 OR body LIKE 'waenc1:%' OR file_path LIKE 'waenc1:%' LIMIT 1",
 		"SELECT 1 FROM role_notes WHERE enc_version >= 1 OR body LIKE 'waenc1:%' LIMIT 1",
 		"SELECT 1 FROM offer_details WHERE enc_version >= 1 OR notes LIKE 'waenc1:%' LIMIT 1",
 		"SELECT 1 FROM offer_vault_items WHERE enc_version >= 1 OR file_path LIKE 'waenc1:%' OR content LIKE 'waenc1:%' LIMIT 1",
 		"SELECT 1 FROM profile_taste WHERE enc_version >= 1 OR learned_boosts LIKE 'waenc1:%' OR learned_penalties LIKE 'waenc1:%' LIMIT 1",
+		"SELECT 1 FROM profiles WHERE enc_version >= 1 OR agent_instructions LIKE 'waenc1:%' LIMIT 1",
 	}
 	for q in queries {
 		_, found, err := db.query_one(int, s.conn, q)
@@ -184,6 +185,13 @@ Mig_Letter_Row :: struct {
 	id:         i64,
 	profile_id: i64,
 	body:       string,
+	file_path:  string,
+}
+
+@(private="file")
+Mig_Profile_Row :: struct {
+	id:                 i64,
+	agent_instructions: string,
 }
 
 @(private="file")
@@ -272,7 +280,7 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 		cl_rows, cerr := db.query(
 			Mig_Letter_Row,
 			c,
-			"SELECT id, profile_id, body FROM cover_letters WHERE enc_version = 0",
+			"SELECT id, profile_id, body, file_path FROM cover_letters WHERE enc_version = 0",
 			allocator = context.temp_allocator,
 		)
 		if !db.error_ok(cerr) {
@@ -286,15 +294,50 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 				if !db.error_ok(e1) { return e1 }
 				eb = enc_v
 			}
+			efp := row.file_path
+			if len(efp) > 0 {
+				enc_v, _, e2 := encrypt_col(p.cipher, efp, row.profile_id, "cover_letters", "file_path", context.temp_allocator)
+				if !db.error_ok(e2) { return e2 }
+				efp = enc_v
+			}
 			if _, uerr := db.exec(
 				c,
-				"UPDATE cover_letters SET body = ?, enc_version = 1 WHERE id = ?",
+				"UPDATE cover_letters SET body = ?, file_path = ?, enc_version = 1 WHERE id = ?",
 				db.arg(eb),
+				db.arg(efp),
 				db.arg(row.id),
 			); !db.error_ok(uerr) {
 				return uerr
 			}
 			p.migrated += 1
+		}
+
+		prof_rows, pferr := db.query(
+			Mig_Profile_Row,
+			c,
+			"SELECT id, agent_instructions FROM profiles WHERE enc_version = 0",
+			allocator = context.temp_allocator,
+		)
+		if !db.error_ok(pferr) {
+			return pferr
+		}
+		defer db.free_rows(Mig_Profile_Row, prof_rows, context.temp_allocator)
+		for row in prof_rows {
+			ei := row.agent_instructions
+			if len(ei) > 0 {
+				enc_v, _, e1 := encrypt_col(p.cipher, ei, row.id, "profiles", "agent_instructions", context.temp_allocator)
+				if !db.error_ok(e1) { return e1 }
+				ei = enc_v
+				p.migrated += 1
+			}
+			if _, uerr := db.exec(
+				c,
+				"UPDATE profiles SET agent_instructions = ?, enc_version = 1 WHERE id = ?",
+				db.arg(ei),
+				db.arg(row.id),
+			); !db.error_ok(uerr) {
+				return uerr
+			}
 		}
 
 		note_rows, nerr := db.query(

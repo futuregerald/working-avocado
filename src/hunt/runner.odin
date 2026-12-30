@@ -15,6 +15,7 @@ Runner_Status :: enum u8 {
 	Fetching_JD,
 	Researching_Prep,
 	Auditing_Links,
+	Importing_URL,
 }
 
 Source_Run_Outcome :: struct {
@@ -39,6 +40,29 @@ JD_Fetch_Outcome :: struct {
 	jd:                 Extracted_JD,
 	discovered_sources: []model.Job_Source,
 	err_msg:            string,
+}
+
+URL_Import_Outcome :: struct {
+	profile_id:         i64,
+	ok:                 bool,
+	role:               Discovered_Role,
+	discovered_sources: []model.Job_Source,
+	err_msg:            string,
+}
+
+destroy_url_import_outcome :: proc(o: ^URL_Import_Outcome, alloc := context.allocator) {
+	if o == nil {
+		return
+	}
+	destroy_discovered_role(&o.role, alloc)
+	for i in 0 ..< len(o.discovered_sources) {
+		model.destroy_job_source(&o.discovered_sources[i], alloc)
+	}
+	delete(o.discovered_sources, alloc)
+	if len(o.err_msg) > 0 {
+		delete(o.err_msg, alloc)
+	}
+	o^ = {}
 }
 
 destroy_hunt_batch_result :: proc(b: ^Hunt_Batch_Result, alloc := context.allocator) {
@@ -96,9 +120,11 @@ Async_Runner :: struct {
 	jd_result:        JD_Fetch_Outcome,
 	has_prep_result:  bool,
 	prep_result:      Prep_Research_Outcome,
-	has_audit_result: bool,
-	audit_result:     Stale_Audit_Outcome,
-	allocator:        mem.Allocator,
+	has_audit_result:      bool,
+	audit_result:          Stale_Audit_Outcome,
+	has_url_import_result: bool,
+	url_import_result:     URL_Import_Outcome,
+	allocator:             mem.Allocator,
 }
 
 @(private="file")
@@ -107,6 +133,7 @@ Job_Kind :: enum u8 {
 	Fetch_JD,
 	Prep_Research,
 	Audit_Links,
+	Import_URL,
 }
 
 @(private="file")
@@ -121,6 +148,7 @@ Runner_Job :: struct {
 	resume_text:      string,
 	taste:            model.Profile_Taste,
 	sources:          []model.Job_Source,
+	blocklist:        []model.Blocklist_Rule,
 	custom_queries:   []string,
 	existing_urls:    []string,
 	existing_keys:    []string,
@@ -186,6 +214,26 @@ clone_string_slice :: proc(items: []string, alloc: mem.Allocator) -> []string {
 }
 
 @(private="file")
+clone_blocklist_rules :: proc(rules: []model.Blocklist_Rule, alloc: mem.Allocator) -> []model.Blocklist_Rule {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]model.Blocklist_Rule, len(rules), alloc)
+	for br, i in rules {
+		out[i] = model.Blocklist_Rule{
+			id         = br.id,
+			profile_id = br.profile_id,
+			scope      = br.scope,
+			pattern    = strings.clone(br.pattern, alloc) if len(br.pattern) > 0 else "",
+			note       = strings.clone(br.note, alloc) if len(br.note) > 0 else "",
+			enabled    = br.enabled,
+			created_at = strings.clone(br.created_at, alloc) if len(br.created_at) > 0 else "",
+		}
+	}
+	return out
+}
+
+@(private="file")
 destroy_runner_job :: proc(job: ^Runner_Job) {
 	if job == nil {
 		return
@@ -198,6 +246,10 @@ destroy_runner_job :: proc(job: ^Runner_Job) {
 		model.destroy_job_source(&job.sources[i], alloc)
 	}
 	delete(job.sources, alloc)
+	for i in 0 ..< len(job.blocklist) {
+		model.destroy_blocklist_rule(&job.blocklist[i], alloc)
+	}
+	delete(job.blocklist, alloc)
 	for s in job.custom_queries { if len(s) > 0 { delete(s, alloc) } }
 	delete(job.custom_queries, alloc)
 	for s in job.existing_urls { if len(s) > 0 { delete(s, alloc) } }
@@ -338,6 +390,10 @@ runner_destroy :: proc(r: ^Async_Runner) {
 		destroy_stale_audit_outcome(&r.audit_result, alloc)
 		r.has_audit_result = false
 	}
+	if r.has_url_import_result {
+		destroy_url_import_outcome(&r.url_import_result, alloc)
+		r.has_url_import_result = false
+	}
 	r.status = .Idle
 	sync.mutex_unlock(&r.mu)
 }
@@ -354,6 +410,7 @@ run_hunt_sync :: proc(
 	opts: Fetch_Options,
 	schedule_id: i64 = 0,
 	allocator := context.allocator,
+	blocklist: []model.Blocklist_Rule = nil,
 ) -> Hunt_Batch_Result {
 	alloc := allocator
 
@@ -461,6 +518,9 @@ run_hunt_sync :: proc(
 
 		for dr in disc_roles {
 			canon_url := canonicalize_job_url(dr.apply_url, context.temp_allocator)
+			if blocked, _ := model.role_matches_blocklist(dr.company, dr.title, canon_url, blocklist); blocked {
+				continue
+			}
 			key := strings.to_lower(fmt.tprintf("%s|%s", strings.trim_space(dr.company), strings.trim_space(dr.title)), context.temp_allocator)
 			if len(canon_url) > 0 && seen_urls[canon_url] {
 				continue
@@ -551,6 +611,7 @@ execute_hunt_job :: proc(job: ^Runner_Job) -> Hunt_Batch_Result {
 		opts,
 		job.schedule_id,
 		job.allocator,
+		job.blocklist,
 	)
 }
 
@@ -691,6 +752,40 @@ runner_worker_proc :: proc(t: ^thread.Thread) {
 		if wake_cb != nil {
 			wake_cb(wake_user)
 		}
+
+	case .Import_URL:
+		opts := job.opts
+		opts.cancel_flag = &r.cancel_flag
+		role, srcs, err_msg, ok := fetch_and_extract_role_from_url(job.raw_url, opts, r.allocator)
+		outcome := URL_Import_Outcome{
+			profile_id         = job.profile_id,
+			ok                 = ok,
+			role               = role,
+			discovered_sources = srcs,
+			err_msg            = err_msg,
+		}
+		wake_cb: proc(user: rawptr) = nil
+		wake_user: rawptr = nil
+		sync.mutex_lock(&r.mu)
+		if job.generation == r.generation && !sync.atomic_load(&r.cancel_flag) {
+			if r.has_url_import_result {
+				destroy_url_import_outcome(&r.url_import_result, r.allocator)
+			}
+			r.url_import_result = outcome
+			r.has_url_import_result = true
+			r.status = .Idle
+			wake_cb = r.wake_cb
+			wake_user = r.wake_user
+		} else {
+			destroy_url_import_outcome(&outcome, r.allocator)
+			if job.generation == r.generation {
+				r.status = .Idle
+			}
+		}
+		sync.mutex_unlock(&r.mu)
+		if wake_cb != nil {
+			wake_cb(wake_user)
+		}
 	}
 }
 
@@ -728,6 +823,7 @@ runner_start_hunt :: proc(
 	opts: Fetch_Options,
 	custom_queries: []string = nil,
 	schedule_id: i64 = 0,
+	blocklist: []model.Blocklist_Rule = nil,
 ) -> bool {
 	if r == nil {
 		return false
@@ -758,6 +854,7 @@ runner_start_hunt :: proc(
 		resume_text      = strings.clone(resume_text, alloc) if len(resume_text) > 0 else "",
 		taste            = clone_taste(taste, alloc),
 		sources          = clone_job_sources(sources, alloc),
+		blocklist        = clone_blocklist_rules(blocklist, alloc),
 		custom_queries   = clone_string_slice(custom_queries, alloc),
 		existing_urls    = clone_string_slice(existing_urls, alloc),
 		existing_keys    = clone_string_slice(existing_keys, alloc),
@@ -957,4 +1054,56 @@ runner_audit_progress :: proc(r: ^Async_Runner) -> (checked: int, total: int) {
 		return 0, 0
 	}
 	return sync.atomic_load(&r.audit_checked), sync.atomic_load(&r.audit_total)
+}
+
+runner_start_import_url :: proc(
+	r: ^Async_Runner,
+	profile_id: i64,
+	raw_url: string,
+	opts: Fetch_Options,
+) -> bool {
+	if r == nil || len(strings.trim_space(raw_url)) == 0 {
+		return false
+	}
+	sync.atomic_store(&r.cancel_flag, true)
+	join_runner_worker(r)
+
+	sync.mutex_lock(&r.mu)
+	r.generation += 1
+	gen := r.generation
+	alloc := r.allocator
+	if r.has_url_import_result {
+		destroy_url_import_outcome(&r.url_import_result, alloc)
+		r.has_url_import_result = false
+	}
+	sync.mutex_unlock(&r.mu)
+
+	sync.atomic_store(&r.cancel_flag, false)
+
+	job := new(Runner_Job, alloc)
+	job^ = Runner_Job{
+		runner     = r,
+		kind       = .Import_URL,
+		generation = gen,
+		profile_id = profile_id,
+		raw_url    = strings.clone(strings.trim_space(raw_url), alloc),
+		opts       = opts,
+		allocator  = alloc,
+	}
+	return launch_runner_job(r, job, .Importing_URL)
+}
+
+runner_poll_import_url :: proc(r: ^Async_Runner) -> (URL_Import_Outcome, bool) {
+	if r == nil {
+		return {}, false
+	}
+	sync.mutex_lock(&r.mu)
+	defer sync.mutex_unlock(&r.mu)
+	if !r.has_url_import_result {
+		return {}, false
+	}
+	out := r.url_import_result
+	r.url_import_result = {}
+	r.has_url_import_result = false
+	return out, true
 }

@@ -9,16 +9,18 @@ import "../sec"
 
 @(private="file")
 Export_Profile_Row :: struct {
-	id:           i64,
-	slug:         string,
-	display_name: string,
-	first_name:   string,
-	email:        string,
-	monogram:     string,
-	subtitle:     string,
-	quote_idx:    int,
-	created_at:   string,
-	updated_at:   string,
+	id:                 i64,
+	slug:               string,
+	display_name:       string,
+	first_name:         string,
+	email:              string,
+	monogram:           string,
+	subtitle:           string,
+	agent_instructions: string,
+	enc_version:        int,
+	quote_idx:          int,
+	created_at:         string,
+	updated_at:         string,
 }
 
 @(private="file")
@@ -83,6 +85,7 @@ Export_Letter_Row :: struct {
 	profile_id:  i64,
 	role_id:     i64,
 	body:        string,
+	file_path:   string,
 	saved:       bool,
 	enc_version: int,
 	updated_at:  string,
@@ -164,7 +167,7 @@ export_profile_snapshot :: proc(
 		prow, found, perr := db.query_one(
 			Export_Profile_Row,
 			c,
-			"SELECT id, slug, display_name, first_name, email, monogram, subtitle, quote_idx, created_at, updated_at FROM profiles WHERE id = ?",
+			"SELECT id, slug, display_name, first_name, email, monogram, subtitle, agent_instructions, enc_version, quote_idx, created_at, updated_at FROM profiles WHERE id = ?",
 			db.arg(p.profile_id),
 			allocator = alloc,
 		)
@@ -175,8 +178,16 @@ export_profile_snapshot :: proc(
 			return db.make_error(.Not_Found, "profile not found")
 		}
 
+		dec_instr, ierr := decrypt_col(p.cipher, prow.agent_instructions, prow.enc_version, prow.id, "profiles", "agent_instructions", alloc)
+		if len(prow.agent_instructions) > 0 { delete(prow.agent_instructions, alloc); prow.agent_instructions = "" }
+		if !db.error_ok(ierr) {
+			db.free_row(Export_Profile_Row, &prow, alloc)
+			return ierr
+		}
+
 		ts, _, terr := db.query_one(string, c, "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", allocator = alloc)
 		if !db.error_ok(terr) {
+			if len(dec_instr) > 0 { delete(dec_instr, alloc) }
 			db.free_row(Export_Profile_Row, &prow, alloc)
 			return terr
 		}
@@ -185,16 +196,17 @@ export_profile_snapshot :: proc(
 			schema_version = CURRENT_SCHEMA_VERSION,
 			exported_at    = ts,
 			profile = model.Profile{
-				id           = prow.id,
-				slug         = prow.slug,
-				display_name = prow.display_name,
-				first_name   = prow.first_name,
-				email        = prow.email,
-				monogram     = prow.monogram,
-				subtitle     = prow.subtitle,
-				quote_idx    = prow.quote_idx,
-				created_at   = prow.created_at,
-				updated_at   = prow.updated_at,
+				id                 = prow.id,
+				slug               = prow.slug,
+				display_name       = prow.display_name,
+				first_name         = prow.first_name,
+				email              = prow.email,
+				monogram           = prow.monogram,
+				subtitle           = prow.subtitle,
+				agent_instructions = dec_instr,
+				quote_idx          = prow.quote_idx,
+				created_at         = prow.created_at,
+				updated_at         = prow.updated_at,
 			},
 		}
 
@@ -303,6 +315,12 @@ export_profile_snapshot :: proc(
 			}
 		}
 
+		bl_rules, blerr := list_blocklist_rules_locked(c, p.profile_id, false, alloc)
+		if !db.error_ok(blerr) {
+			return blerr
+		}
+		p.snap.blocklist_rules = bl_rules
+
 		role_rows, lerr := db.query(
 			Role_Row,
 			c,
@@ -372,7 +390,7 @@ export_profile_snapshot :: proc(
 		cl_rows, clerr := db.query(
 			Export_Letter_Row,
 			c,
-			"SELECT id, profile_id, role_id, body, saved, enc_version, updated_at FROM cover_letters WHERE profile_id = ?",
+			"SELECT id, profile_id, role_id, body, file_path, saved, enc_version, updated_at FROM cover_letters WHERE profile_id = ?",
 			db.arg(p.profile_id),
 			allocator = context.temp_allocator,
 		)
@@ -385,12 +403,18 @@ export_profile_snapshot :: proc(
 			if !ok { continue }
 			dec_body, derr := decrypt_col(p.cipher, row.body, row.enc_version, row.profile_id, "cover_letters", "body", alloc)
 			if !db.error_ok(derr) { return derr }
+			dec_fp, dfperr := decrypt_col(p.cipher, row.file_path, row.enc_version, row.profile_id, "cover_letters", "file_path", alloc)
+			if !db.error_ok(dfperr) {
+				if len(dec_body) > 0 { delete(dec_body, alloc) }
+				return dfperr
+			}
 			entries[idx].has_cover_letter = true
 			entries[idx].cover_letter = model.Cover_Letter{
 				id         = row.id,
 				profile_id = row.profile_id,
 				role_id    = row.role_id,
 				body       = dec_body,
+				file_path  = dec_fp,
 				saved      = row.saved,
 				updated_at = strings.clone(row.updated_at, alloc) if len(row.updated_at) > 0 else "",
 			}
@@ -605,6 +629,30 @@ import_profile_snapshot :: proc(
 		}
 		if !pfound {
 			return db.make_error(.Not_Found, "profile not found")
+		}
+
+		trimmed_instr := strings.trim_space(p.snap.profile.agent_instructions)
+		if len(trimmed_instr) > 0 && len(trimmed_instr) <= MAX_AGENT_INSTRUCTIONS_BYTES {
+			enc_in, in_ver, ein := encrypt_col(p.cipher, trimmed_instr, p.profile_id, "profiles", "agent_instructions", context.temp_allocator)
+			if !db.error_ok(ein) { return ein }
+			if _, pierr := db.exec(
+				c,
+				"UPDATE profiles SET agent_instructions = ?, enc_version = ?, updated_at = datetime('now') WHERE id = ?",
+				db.arg(enc_in),
+				db.arg(in_ver),
+				db.arg(p.profile_id),
+			); !db.error_ok(pierr) {
+				return pierr
+			}
+		}
+
+		for rule in p.snap.blocklist_rules {
+			if len(strings.trim_space(rule.pattern)) == 0 {
+				continue
+			}
+			if _, _, blerr := upsert_blocklist_rule_locked(c, p.profile_id, rule); !db.error_ok(blerr) {
+				return blerr
+			}
 		}
 
 		existing_sec := make([dynamic]Existing_Secondary_Resume, 0, 4, context.temp_allocator)
@@ -849,13 +897,16 @@ import_profile_snapshot :: proc(
 			if entry.has_cover_letter {
 				enc_cl, cl_ver, ecl := encrypt_col(p.cipher, entry.cover_letter.body, p.profile_id, "cover_letters", "body", context.temp_allocator)
 				if !db.error_ok(ecl) { return ecl }
+				enc_cl_fp, _, ecl2 := encrypt_col(p.cipher, entry.cover_letter.file_path, p.profile_id, "cover_letters", "file_path", context.temp_allocator)
+				if !db.error_ok(ecl2) { return ecl2 }
 				if _, clerr := db.exec(
 					c,
-					`INSERT INTO cover_letters(profile_id, role_id, body, saved, enc_version, updated_at)
-					 VALUES(?, ?, ?, ?, ?, datetime('now'))`,
+					`INSERT INTO cover_letters(profile_id, role_id, body, file_path, saved, enc_version, updated_at)
+					 VALUES(?, ?, ?, ?, ?, ?, datetime('now'))`,
 					db.arg(p.profile_id),
 					db.arg(new_rid),
 					db.arg(enc_cl),
+					db.arg(enc_cl_fp),
 					db.arg(entry.cover_letter.saved),
 					db.arg(cl_ver),
 				); !db.error_ok(clerr) {
@@ -956,21 +1007,22 @@ import_profile_snapshot :: proc(
 
 @(private="file")
 Import_CSV_Ctx :: struct {
-	profile_id: i64,
-	entries:    []model.CSV_Role_Import,
-	cipher:     ^sec.Cipher,
-	omit_notes: bool,
-	imported:   int,
-	skipped:    int,
+	profile_id:      i64,
+	entries:         []model.CSV_Role_Import,
+	cipher:          ^sec.Cipher,
+	omit_notes:      bool,
+	imported:        int,
+	dup_skipped:     int,
+	blocked_skipped: int,
 }
 
-import_csv_roles_batch :: proc(
+import_csv_roles_batch_detailed :: proc(
 	s: ^Store,
 	profile_id: i64,
 	entries: []model.CSV_Role_Import,
-) -> (int, int, db.Error) {
+) -> (imported: int, dup_skipped: int, blocked_skipped: int, err: db.Error) {
 	if s == nil || s.conn == nil {
-		return 0, 0, db.make_error(.Closed, "store is closed")
+		return 0, 0, 0, db.make_error(.Closed, "store is closed")
 	}
 	ctx := Import_CSV_Ctx{
 		profile_id = profile_id,
@@ -978,7 +1030,7 @@ import_csv_roles_batch :: proc(
 		cipher     = s.cipher,
 		omit_notes = is_encrypted(s),
 	}
-	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+	tx_err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Import_CSV_Ctx)u
 		_, pfound, pcheck := db.query_one(i64, c, "SELECT id FROM profiles WHERE id = ?", db.arg(p.profile_id))
 		if !db.error_ok(pcheck) {
@@ -990,19 +1042,27 @@ import_csv_roles_batch :: proc(
 		if len(p.entries) == 0 {
 			return {}
 		}
+		bl_rules, bl_err := list_blocklist_rules_locked(c, p.profile_id, true, context.temp_allocator)
+		if !db.error_ok(bl_err) {
+			return bl_err
+		}
 		for entry in p.entries {
 			r := entry.role
 			company := strings.trim_space(r.company)
 			title := strings.trim_space(r.title)
 			if len(company) == 0 || len(title) == 0 {
-				p.skipped += 1
+				p.dup_skipped += 1
 				continue
 			}
 			canon := model.canonicalize_job_url(r.apply_url, context.temp_allocator)
+			if blocked, _ := model.role_matches_blocklist(company, title, canon, bl_rules); blocked {
+				p.blocked_skipped += 1
+				continue
+			}
 			exists, eerr := role_exists_locked(c, p.profile_id, canon, company, title)
 			if !db.error_ok(eerr) { return eerr }
 			if exists {
-				p.skipped += 1
+				p.dup_skipped += 1
 				continue
 			}
 
@@ -1089,8 +1149,17 @@ import_csv_roles_batch :: proc(
 		}
 		return {}
 	})
-	if !db.error_ok(err) {
-		return 0, 0, err
+	if !db.error_ok(tx_err) {
+		return 0, 0, 0, tx_err
 	}
-	return ctx.imported, ctx.skipped, {}
+	return ctx.imported, ctx.dup_skipped, ctx.blocked_skipped, {}
+}
+
+import_csv_roles_batch :: proc(
+	s: ^Store,
+	profile_id: i64,
+	entries: []model.CSV_Role_Import,
+) -> (int, int, db.Error) {
+	imp, dup, blk, err := import_csv_roles_batch_detailed(s, profile_id, entries)
+	return imp, dup + blk, err
 }

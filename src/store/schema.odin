@@ -2,7 +2,7 @@ package wa_store
 
 import "jatelo:db"
 
-CURRENT_SCHEMA_VERSION :: 4
+CURRENT_SCHEMA_VERSION :: 5
 
 @(private="file")
 DDL_MIGRATIONS_TABLE :: `
@@ -312,6 +312,26 @@ CREATE TABLE IF NOT EXISTS ai_action_log (
 CREATE INDEX IF NOT EXISTS idx_ai_action_log_profile_recent
 	ON ai_action_log(profile_id, id DESC);`
 
+@(private="file")
+DDL_V5 :: `
+ALTER TABLE cover_letters ADD COLUMN file_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN agent_instructions TEXT NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN enc_version INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS blocklist_rules (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+	scope      TEXT NOT NULL DEFAULT 'any' CHECK (scope IN ('any', 'company', 'domain', 'title')),
+	pattern    TEXT NOT NULL,
+	note       TEXT NOT NULL DEFAULT '',
+	enabled    INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+	created_at TEXT NOT NULL DEFAULT '',
+	UNIQUE(profile_id, scope, pattern)
+);
+
+CREATE INDEX IF NOT EXISTS idx_blocklist_rules_profile
+	ON blocklist_rules(profile_id, enabled DESC, id ASC);`
+
 schema_version :: proc(conn: ^db.DB) -> (int, db.Error) {
 	if conn == nil {
 		return 0, db.make_error(.Closed, "database connection is nil")
@@ -362,6 +382,11 @@ migrate_schema :: proc(conn: ^db.DB) -> db.Error {
 		}
 		if inside_ver < 4 {
 			if err := db.exec_ddl(c, DDL_V4); !db.error_ok(err) {
+				return err
+			}
+		}
+		if inside_ver < 5 {
+			if err := db.exec_ddl(c, DDL_V5); !db.error_ok(err) {
 				return err
 			}
 		}

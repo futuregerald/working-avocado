@@ -91,6 +91,8 @@ App_State :: struct {
 	dock_stage_pop_open:  bool,
 	settings_modal_open:  bool,
 	shortcuts_modal_open: bool,
+	add_role_modal_open:  bool,
+	find_roles_modal_open: bool,
 	palette_open:         bool,
 	ask_drawer_open:      bool,
 	palette_query:        cav.Drag_Text_Buf,
@@ -119,6 +121,31 @@ App_State :: struct {
 	profile_taste:        model.Profile_Taste,
 	has_profile_taste:    bool,
 	job_sources:          [dynamic]model.Job_Source,
+	blocklist_rules:      [dynamic]model.Blocklist_Rule,
+
+	add_role_url_draft:      string,
+	add_role_company_draft:  string,
+	add_role_title_draft:    string,
+	add_role_comp_draft:     string,
+	add_role_location_draft: string,
+	add_role_work_mode_idx:  int,
+	add_role_stage:          model.Stage,
+	add_role_jd_draft:       string,
+	add_role_fetch_status:   string,
+	add_role_fetch_error:    bool,
+
+	find_roles_tab_idx:       int,
+	find_roles_query_draft:   string,
+	find_roles_ai_notice:     string,
+	find_roles_channel_idx:   int,
+	find_roles_target_draft:  string,
+	find_roles_save_source:   bool,
+	find_src_kind_idx:        int,
+	find_src_slug_draft:      string,
+	find_src_label_draft:     string,
+	agent_instructions_draft: string,
+	blocklist_scope_idx:      int,
+	blocklist_pattern_draft:  string,
 
 	schedules:                  [dynamic]model.Hunt_Schedule,
 	schedule_runs:              [dynamic]model.Schedule_Run,
@@ -296,6 +323,48 @@ clear_job_sources :: proc(st: ^App_State) {
 }
 
 @(private="file")
+clear_blocklist_rules :: proc(st: ^App_State) {
+	for i in 0 ..< len(st.blocklist_rules) {
+		model.destroy_blocklist_rule(&st.blocklist_rules[i], st.allocator)
+	}
+	clear(&st.blocklist_rules)
+}
+
+app_state_reset_add_role_drafts :: proc(st: ^App_State) {
+	if st == nil { return }
+	a := st.allocator
+	set_owned_str(&st.add_role_url_draft, "", a)
+	set_owned_str(&st.add_role_company_draft, "", a)
+	set_owned_str(&st.add_role_title_draft, "", a)
+	set_owned_str(&st.add_role_comp_draft, "", a)
+	set_owned_str(&st.add_role_location_draft, "", a)
+	st.add_role_work_mode_idx = 0
+	st.add_role_stage = .Up_Next
+	set_owned_str(&st.add_role_jd_draft, "", a)
+	set_owned_str(&st.add_role_fetch_status, "", a)
+	st.add_role_fetch_error = false
+}
+
+app_state_reset_discovery_modals :: proc(st: ^App_State) {
+	if st == nil { return }
+	a := st.allocator
+	st.add_role_modal_open = false
+	st.find_roles_modal_open = false
+	st.find_roles_tab_idx = 0
+	app_state_reset_add_role_drafts(st)
+	set_owned_str(&st.find_roles_query_draft, "", a)
+	set_owned_str(&st.find_roles_ai_notice, "", a)
+	st.find_roles_channel_idx = 0
+	set_owned_str(&st.find_roles_target_draft, "", a)
+	st.find_roles_save_source = false
+	st.find_src_kind_idx = 0
+	set_owned_str(&st.find_src_slug_draft, "", a)
+	set_owned_str(&st.find_src_label_draft, "", a)
+	st.blocklist_scope_idx = 0
+	set_owned_str(&st.blocklist_pattern_draft, "", a)
+}
+
+@(private="file")
 clear_schedules :: proc(st: ^App_State) {
 	for i in 0 ..< len(st.schedules) {
 		model.destroy_hunt_schedule(&st.schedules[i], st.allocator)
@@ -359,6 +428,7 @@ app_state_init :: proc(
 		ask_messages          = make([dynamic]ai.Chat_Message, 0, 8, allocator),
 		ask_action_pills      = make([dynamic]string, 0, 8, allocator),
 		job_sources           = make([dynamic]model.Job_Source, 0, 8, allocator),
+		blocklist_rules       = make([dynamic]model.Blocklist_Rule, 0, 8, allocator),
 		schedules             = make([dynamic]model.Hunt_Schedule, 0, 4, allocator),
 		schedule_runs         = make([dynamic]model.Schedule_Run, 0, 12, allocator),
 		sched_cadence_draft   = .Daily,
@@ -432,6 +502,22 @@ app_state_destroy :: proc(st: ^App_State) {
 	set_owned_str(&st.ask_tool_status, "", a)
 	clear_job_sources(st)
 	delete(st.job_sources)
+	clear_blocklist_rules(st)
+	delete(st.blocklist_rules)
+	set_owned_str(&st.add_role_url_draft, "", a)
+	set_owned_str(&st.add_role_company_draft, "", a)
+	set_owned_str(&st.add_role_title_draft, "", a)
+	set_owned_str(&st.add_role_comp_draft, "", a)
+	set_owned_str(&st.add_role_location_draft, "", a)
+	set_owned_str(&st.add_role_jd_draft, "", a)
+	set_owned_str(&st.add_role_fetch_status, "", a)
+	set_owned_str(&st.find_roles_query_draft, "", a)
+	set_owned_str(&st.find_roles_ai_notice, "", a)
+	set_owned_str(&st.find_roles_target_draft, "", a)
+	set_owned_str(&st.find_src_slug_draft, "", a)
+	set_owned_str(&st.find_src_label_draft, "", a)
+	set_owned_str(&st.agent_instructions_draft, "", a)
+	set_owned_str(&st.blocklist_pattern_draft, "", a)
 	model.destroy_profile_taste(&st.profile_taste, a)
 	if len(st.acp_override_cmd) > 0 {
 		for s in st.acp_override_cmd {
@@ -654,6 +740,15 @@ app_state_reload_roles :: proc(st: ^App_State) {
 		delete(srcs, st.allocator)
 	}
 
+	clear_blocklist_rules(st)
+	if bls, berr := store.list_blocklist_rules(st.db_store, prof.id, false, st.allocator); db.error_ok(berr) && len(bls) > 0 {
+		for br in bls {
+			append(&st.blocklist_rules, br)
+		}
+		delete(bls, st.allocator)
+	}
+	set_owned_str(&st.agent_instructions_draft, prof.agent_instructions, st.allocator)
+
 	model.destroy_profile_taste(&st.profile_taste, st.allocator)
 	st.profile_taste = {}
 	st.has_profile_taste = false
@@ -850,6 +945,7 @@ app_state_select_profile :: proc(st: ^App_State, profile_id: i64) {
 			set_owned_str(&st.search_query, "", st.allocator)
 			st.selected_role_id = 0
 			st.filter_popover_open = false
+			app_state_reset_discovery_modals(st)
 			sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
 			set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
 			clear_role_composer_drafts(st)
@@ -940,7 +1036,7 @@ has_open_overlay :: proc(st: ^App_State, fc: ^ui.Frame_Ctx = nil) -> bool {
 	if st == nil {
 		return false
 	}
-	if st.palette_open || st.shortcuts_modal_open || st.settings_modal_open || st.ask_drawer_open || st.filter_popover_open || st.dock_stage_pop_open {
+	if st.palette_open || st.shortcuts_modal_open || st.settings_modal_open || st.add_role_modal_open || st.find_roles_modal_open || st.ask_drawer_open || st.filter_popover_open || st.dock_stage_pop_open {
 		return true
 	}
 	return has_open_select(fc)
@@ -1002,6 +1098,18 @@ process_pending_file_pick :: proc(st: ^App_State) {
 				show_toast(st, "Resume file linked", os.base(res.path), .Success)
 			}
 		}
+	case .Cover_Letter:
+		role, rok := selected_role(st)
+		if !rok || role.id != res.target_role_id {
+			return
+		}
+		if cerr := store.set_cover_letter_file_path(st.db_store, prof.id, role.id, res.path); db.error_ok(cerr) {
+			app_state_reload_selected_role_details(st)
+			app_state_reload_summaries(st)
+			show_toast(st, "Cover letter file linked", os.base(res.path), .Success)
+		} else {
+			show_toast(st, "Could not attach cover letter file", "", .Warning)
+		}
 	case .Offer_Vault:
 		role, rok := selected_role(st)
 		if !rok || role.id != res.target_role_id {
@@ -1024,6 +1132,8 @@ process_pending_file_pick :: proc(st: ^App_State) {
 		}
 	case .Import_CSV:
 		_ = app_state_import_csv_from_path(st, res.path)
+	case .Import_Spreadsheet:
+		_ = app_state_import_spreadsheet_from_path(st, res.path)
 	case .Import_JSON:
 		_ = app_state_import_json_from_path(st, res.path)
 	case .Export_CSV:
@@ -1067,6 +1177,8 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		st.palette_query = {}
 		if st.palette_open {
 			st.shortcuts_modal_open = false
+			st.add_role_modal_open = false
+			st.find_roles_modal_open = false
 			close_settings_modal(st)
 			st.ask_drawer_open = false
 			st.filter_popover_open = false
@@ -1079,7 +1191,7 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 	}
 
 	if cmd_or_ctrl && (.Shift in inp.modifiers) && (.V in inp.keys_pressed) {
-		if !st.settings_modal_open && !st.palette_open && !st.shortcuts_modal_open {
+		if !st.settings_modal_open && !st.palette_open && !st.shortcuts_modal_open && !st.add_role_modal_open && !st.find_roles_modal_open {
 			target := Voice_Target.Queue_Search
 			if st.ask_drawer_open {
 				target = .Ask_Composer
@@ -1106,6 +1218,10 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 			st.palette_open = false
 		} else if st.shortcuts_modal_open {
 			st.shortcuts_modal_open = false
+		} else if st.add_role_modal_open {
+			st.add_role_modal_open = false
+		} else if st.find_roles_modal_open {
+			st.find_roles_modal_open = false
 		} else if st.settings_modal_open {
 			close_settings_modal(st)
 		} else if st.ask_drawer_open {
@@ -1446,15 +1562,24 @@ app_state_build_role_context :: proc(st: ^App_State, mode: ai.Prompt_Mode, alloc
 	if st.has_profile_taste {
 		taste_txt = hunt.format_taste_summary_for_ai(st.profile_taste, context.temp_allocator)
 	}
+	res_base := os.base(st.primary_resume.file_path) if (st.has_primary_resume && len(strings.trim_space(st.primary_resume.file_path)) > 0) else ""
+	cl_base := os.base(st.cover_letter.file_path) if (st.has_cover_letter && len(strings.trim_space(st.cover_letter.file_path)) > 0) else ""
 	ctx := ai.Role_Prompt_Context{
-		profile       = prof^ if pok else model.Profile{},
-		role          = role^ if rok else model.Role{},
-		has_role      = rok,
-		resume        = st.primary_resume,
-		has_resume    = st.has_primary_resume,
-		notes         = st.notes[:],
-		vault_items   = st.vault_items[:],
-		taste_summary = taste_txt,
+		profile                = prof^ if pok else model.Profile{},
+		agent_instructions     = prof.agent_instructions if pok else "",
+		blocklist_rules        = st.blocklist_rules[:],
+		job_sources            = st.job_sources[:],
+		role                   = role^ if rok else model.Role{},
+		has_role               = rok,
+		resume                 = st.primary_resume,
+		has_resume             = st.has_primary_resume,
+		resume_file_name       = res_base,
+		cover_letter           = st.cover_letter,
+		has_cover_letter       = st.has_cover_letter,
+		cover_letter_file_name = cl_base,
+		notes                  = st.notes[:],
+		vault_items            = st.vault_items[:],
+		taste_summary          = taste_txt,
 	}
 	return ai.build_role_prompt_context(ctx, mode, allocator)
 }
@@ -1506,7 +1631,7 @@ app_state_cancel_ai :: proc(st: ^App_State) {
 	st.ai_active_purpose = .None
 }
 
-app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
+app_state_send_ask_prompt_with_mode :: proc(st: ^App_State, prompt: string, prompt_mode: ai.Prompt_Mode) {
 	if st == nil {
 		return
 	}
@@ -1524,7 +1649,6 @@ app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
 	}
 	defer ai.destroy_inference_config(&cfg, context.temp_allocator)
 
-	prompt_mode := ai.Prompt_Mode.Interview_Prep if (st.view == .Workbench && st.detail_tab == .Prep) else ai.Prompt_Mode.Ask_Avocado
 	built := app_state_build_role_context(st, prompt_mode, context.temp_allocator)
 
 	append(&st.ask_messages, ai.Chat_Message{
@@ -1571,6 +1695,408 @@ app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
 		tool_exec,
 		ai.DEFAULT_MAX_TOOL_ROUNDS,
 	)
+}
+
+app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
+	if st == nil {
+		return
+	}
+	prompt_mode := ai.Prompt_Mode.Interview_Prep if (st.view == .Workbench && st.detail_tab == .Prep) else ai.Prompt_Mode.Ask_Avocado
+	app_state_send_ask_prompt_with_mode(st, prompt, prompt_mode)
+}
+
+app_state_open_add_role_modal :: proc(st: ^App_State) {
+	if st == nil { return }
+	close_settings_modal(st)
+	st.shortcuts_modal_open = false
+	st.find_roles_modal_open = false
+	st.palette_open = false
+	st.ask_drawer_open = false
+	st.filter_popover_open = false
+	st.dock_stage_pop_open = false
+	app_state_reset_add_role_drafts(st)
+	st.add_role_modal_open = true
+}
+
+app_state_open_find_roles_modal :: proc(st: ^App_State, tab_idx := 0) {
+	if st == nil { return }
+	close_settings_modal(st)
+	st.shortcuts_modal_open = false
+	st.add_role_modal_open = false
+	st.palette_open = false
+	st.ask_drawer_open = false
+	st.filter_popover_open = false
+	st.dock_stage_pop_open = false
+	st.find_roles_tab_idx = clamp(tab_idx, 0, 2)
+	set_owned_str(&st.find_roles_ai_notice, "", st.allocator)
+	if prof, pok := active_profile(st); pok {
+		set_owned_str(&st.agent_instructions_draft, prof.agent_instructions, st.allocator)
+	}
+	st.find_roles_modal_open = true
+}
+
+app_state_start_agent_search :: proc(st: ^App_State, query: string) -> bool {
+	if st == nil {
+		return false
+	}
+	cfg, cerr, cmsg := app_state_resolve_ai_config(st, context.temp_allocator)
+	if cerr != .None {
+		set_owned_str(&st.find_roles_ai_notice, cmsg, st.allocator)
+		return false
+	}
+	defer ai.destroy_inference_config(&cfg, context.temp_allocator)
+
+	if ai.provider_is_acp(cfg.provider) && len(st.acp_override_cmd) == 0 && !ai.acp_command_available(cfg) {
+		argv, aok := ai.acp_build_command(cfg, context.temp_allocator)
+		bin_name := argv[0] if (aok && len(argv) > 0) else "agy"
+		msg := ai.acp_missing_binary_message(bin_name, context.temp_allocator)
+		set_owned_str(&st.find_roles_ai_notice, msg, st.allocator)
+		return false
+	}
+
+	q := strings.trim_space(query)
+	prompt := "Run a multi-channel job search grounded in my resume, custom agent instructions, and blocklist. Follow the Job-Search Playbook."
+	if len(q) > 0 {
+		prompt = fmt.tprintf("Run a multi-channel job search focused on: %s. Follow the Job-Search Playbook, respect my custom instructions and blocklist, and save qualifying roles.", q)
+	}
+
+	set_owned_str(&st.find_roles_ai_notice, "", st.allocator)
+	st.find_roles_modal_open = false
+	st.ask_drawer_open = true
+	app_state_send_ask_prompt_with_mode(st, prompt, .Job_Search)
+	return true
+}
+
+app_state_start_url_import :: proc(st: ^App_State, raw_url: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	u := strings.trim_space(raw_url)
+	if len(u) == 0 || !sys.validate_external_url(u) {
+		st.add_role_fetch_error = true
+		set_owned_str(&st.add_role_fetch_status, "Enter a valid public https:// job posting URL.", st.allocator)
+		return false
+	}
+	opts := hunt.Fetch_Options{
+		transport         = st.ai_transport,
+		dns_resolver      = st.ai_session.dns_resolver,
+		dns_resolver_user = st.ai_session.dns_resolver_user,
+	}
+	if hunt.runner_start_import_url(&st.hunt_runner, prof.id, u, opts) {
+		st.add_role_fetch_error = false
+		set_owned_str(&st.add_role_fetch_status, "Fetching posting details...", st.allocator)
+		return true
+	}
+	st.add_role_fetch_error = true
+	set_owned_str(&st.add_role_fetch_status, "Could not start URL fetch.", st.allocator)
+	return false
+}
+
+app_state_save_add_role_modal :: proc(st: ^App_State) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	comp := strings.trim_space(st.add_role_company_draft)
+	title := strings.trim_space(st.add_role_title_draft)
+	if len(comp) == 0 || len(title) == 0 {
+		st.add_role_fetch_error = true
+		set_owned_str(&st.add_role_fetch_status, "Company and Title are required.", st.allocator)
+		return false
+	}
+	raw_url := strings.trim_space(st.add_role_url_draft)
+	canon_url := ""
+	if len(raw_url) > 0 {
+		if !sys.validate_external_url(raw_url) {
+			st.add_role_fetch_error = true
+			set_owned_str(&st.add_role_fetch_status, "URL must be a valid http:// or https:// link.", st.allocator)
+			return false
+		}
+		canon_url = model.canonicalize_job_url(raw_url, context.temp_allocator)
+	}
+	if blocked, pat := model.role_matches_blocklist(comp, title, canon_url, st.blocklist_rules[:]); blocked {
+		st.add_role_fetch_error = true
+		msg := fmt.tprintf("Blocked by wildcard rule %q.", pat)
+		set_owned_str(&st.add_role_fetch_status, msg, st.allocator)
+		show_toast(st, "Role blocked by blocklist", msg, .Warning)
+		return false
+	}
+
+	wm := model.Work_Mode.Remote
+	if st.add_role_work_mode_idx == 1 { wm = .Hybrid } else if st.add_role_work_mode_idx == 2 { wm = .Onsite }
+	comp_disp := strings.trim_space(st.add_role_comp_draft)
+	_, pay_k := hunt.parse_comp_from_text(comp_disp, context.temp_allocator)
+	jd_text := strings.trim_space(st.add_role_jd_draft)
+	extracted := hunt.extract_readable_jd(jd_text, canon_url, context.temp_allocator) if len(jd_text) > 0 else hunt.Extracted_JD{}
+	if pay_k == 0 && extracted.pay_max_k > 0 {
+		pay_k = extracted.pay_max_k
+		if len(comp_disp) == 0 { comp_disp = extracted.comp_display }
+	}
+
+	cand := model.Role{
+		profile_id               = prof.id,
+		company                  = comp,
+		title                    = title,
+		comp_display             = comp_disp,
+		pay_max_k                = pay_k,
+		location                 = strings.trim_space(st.add_role_location_draft),
+		work_mode                = wm,
+		age_label                = "Today",
+		stage                    = st.add_role_stage,
+		source                   = "URL Import" if len(canon_url) > 0 else "Manual",
+		apply_url                = canon_url,
+		full_jd_mandate          = extracted.mandate if len(extracted.mandate) > 0 else jd_text,
+		full_jd_responsibilities = extracted.responsibilities,
+		full_jd_requirements     = extracted.requirements,
+		full_jd_benefits         = extracted.benefits,
+		is_new                   = true,
+	}
+
+	taste := st.profile_taste if st.has_profile_taste else model.Profile_Taste{
+		profile_id          = prof.id,
+		target_titles       = prof.subtitle,
+		preferred_work_mode = .Remote,
+	}
+	sctx: hunt.Scorer_Context
+	hunt.scorer_context_init(&sctx, effective_resume_scoring_text(st), prof.subtitle, taste, context.temp_allocator)
+	defer hunt.scorer_context_destroy(&sctx)
+	scored := hunt.score_role_with_ctx(cand, &sctx, context.temp_allocator)
+	cand.fit_score = scored.fit_score
+	cand.fit_tier = scored.fit_tier
+	cand.why_fits = scored.fit_summary
+	cand.stretch_note = scored.stretch_reason
+
+	rid, cerr := store.create_role(st.db_store, prof.id, cand)
+	if !db.error_ok(cerr) {
+		st.add_role_fetch_error = true
+		set_owned_str(&st.add_role_fetch_status, "Could not save role to database.", st.allocator)
+		return false
+	}
+
+	app_state_reload_roles(st)
+	app_state_select_role(st, rid)
+	st.add_role_modal_open = false
+	app_state_reset_add_role_drafts(st)
+	show_toast(st, fmt.tprintf("Added %s", comp), title, .Success)
+	return true
+}
+
+app_state_save_agent_instructions :: proc(st: ^App_State) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	trimmed := strings.trim_space(st.agent_instructions_draft)
+	if err := store.update_profile_agent_instructions(st.db_store, prof.id, trimmed); !db.error_ok(err) {
+		show_toast(st, "Could not save custom instructions", "Instructions must be under 8 KB.", .Warning)
+		return false
+	}
+	set_owned_str(&prof.agent_instructions, trimmed, st.allocator)
+	set_owned_str(&st.agent_instructions_draft, trimmed, st.allocator)
+	show_toast(st, "Saved custom agent instructions", "", .Success)
+	return true
+}
+
+app_state_add_blocklist_rule :: proc(st: ^App_State, scope: model.Blocklist_Scope, pattern: string, note := "") -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	pat := strings.trim_space(pattern)
+	if len(pat) == 0 {
+		show_toast(st, "Enter a wildcard pattern first", "Examples: *.staffing.com, *Recruiting*, *Intern*", .Info)
+		return false
+	}
+	_, _, err := store.upsert_blocklist_rule(st.db_store, prof.id, model.Blocklist_Rule{
+		scope   = scope,
+		pattern = pat,
+		note    = strings.trim_space(note),
+		enabled = true,
+	})
+	if !db.error_ok(err) {
+		show_toast(st, "Invalid blocklist pattern", "", .Warning)
+		return false
+	}
+	set_owned_str(&st.blocklist_pattern_draft, "", st.allocator)
+	app_state_reload_roles(st)
+	show_toast(st, "Added blocklist rule", pat, .Success)
+	return true
+}
+
+app_state_toggle_blocklist_rule :: proc(st: ^App_State, rule_id: i64, enabled: bool) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	if err := store.set_blocklist_rule_enabled(st.db_store, prof.id, rule_id, enabled); !db.error_ok(err) {
+		return false
+	}
+	app_state_reload_roles(st)
+	return true
+}
+
+app_state_delete_blocklist_rule :: proc(st: ^App_State, rule_id: i64) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	if err := store.delete_blocklist_rule(st.db_store, prof.id, rule_id); !db.error_ok(err) {
+		return false
+	}
+	app_state_reload_roles(st)
+	show_toast(st, "Removed blocklist rule", "", .Info)
+	return true
+}
+
+app_state_run_adhoc_native_search :: proc(st: ^App_State) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	target := strings.trim_space(st.find_roles_target_draft)
+	if len(target) == 0 {
+		show_toast(st, "Enter a query, board slug, or HTTPS URL", "", .Info)
+		return false
+	}
+	kind := model.Job_Source_Kind.HN_Algolia
+	switch st.find_roles_channel_idx {
+	case 1: kind = .Ashby
+	case 2: kind = .Greenhouse
+	case 3: kind = .Lever
+	case 4: kind = .Careers_URL
+	case 5: kind = .RSS_Blog
+	}
+	if (kind == .Careers_URL || kind == .RSS_Blog) && !sys.validate_external_url(target) {
+		show_toast(st, "Enter a valid public https:// URL", "", .Warning)
+		return false
+	}
+	src := model.Job_Source{
+		profile_id  = prof.id,
+		kind        = kind,
+		slug_or_url = target,
+		label       = target,
+		enabled     = true,
+	}
+	if st.find_roles_save_source {
+		_, _, _ = store.upsert_job_source(st.db_store, prof.id, src)
+		app_state_reload_roles(st)
+	}
+	srcs := [1]model.Job_Source{src}
+	existing_urls := make([dynamic]string, 0, len(st.roles), context.temp_allocator)
+	existing_keys := make([dynamic]string, 0, len(st.roles), context.temp_allocator)
+	for r in st.roles {
+		if len(r.apply_url) > 0 { append(&existing_urls, r.apply_url) }
+		append(&existing_keys, fmt.tprintf("%s|%s", r.company, r.title))
+	}
+	taste := st.profile_taste if st.has_profile_taste else model.Profile_Taste{
+		profile_id          = prof.id,
+		target_titles       = prof.subtitle,
+		preferred_work_mode = .Remote,
+	}
+	opts := hunt.Fetch_Options{
+		transport         = st.ai_transport,
+		dns_resolver      = st.ai_session.dns_resolver,
+		dns_resolver_user = st.ai_session.dns_resolver_user,
+	}
+	if hunt.runner_start_hunt(
+		&st.hunt_runner,
+		prof.id,
+		prof.subtitle,
+		effective_resume_scoring_text(st),
+		taste,
+		srcs[:],
+		existing_urls[:],
+		existing_keys[:],
+		opts,
+		nil,
+		0,
+		st.blocklist_rules[:],
+	) {
+		st.find_roles_modal_open = false
+		show_toast(st, "Searching native source...", target, .Info)
+		return true
+	}
+	return false
+}
+
+app_state_import_spreadsheet_from_path :: proc(st: ^App_State, source_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	low := strings.to_lower(strings.trim_space(source_path), context.temp_allocator)
+	if strings.has_suffix(low, ".json") {
+		raw, rok := sys.read_regular_file_bounded(source_path, wa_sync.MAX_JSON_IMPORT_BYTES, context.temp_allocator)
+		if rok && strings.contains(string(raw), wa_sync.EXPORT_JSON_VERSION) {
+			return app_state_import_json_from_path(st, source_path)
+		}
+	}
+	if strings.has_suffix(low, ".csv") {
+		raw, rok := sys.read_regular_file_bounded(source_path, wa_sync.MAX_CSV_IMPORT_BYTES, context.allocator)
+		if rok {
+			defer delete(raw, context.allocator)
+			entries, parse_skipped, perr, pok_csv := wa_sync.parse_csv_roles(string(raw), context.allocator)
+			defer {
+				for i in 0 ..< len(entries) { model.destroy_csv_role_import(&entries[i], context.allocator) }
+				delete(entries, context.allocator)
+				if len(perr) > 0 { delete(perr, context.allocator) }
+			}
+			if pok_csv {
+				imp, dup_s, blk_s, berr := store.import_csv_roles_batch_detailed(st.db_store, prof.id, entries)
+				if !db.error_ok(berr) {
+					show_toast(st, "Could not save imported roles", "", .Warning)
+					return false
+				}
+				app_state_reload_roles(st)
+				show_toast(st, fmt.tprintf("Imported %d roles", imp), fmt.tprintf("%d duplicate/skipped · %d blocked · AI learning OFF", parse_skipped + dup_s, blk_s), .Success)
+				return true
+			}
+		}
+	}
+
+	entries, parse_skipped, err_msg, ok := wa_sync.convert_spreadsheet_to_roles(source_path, "{}", "", context.allocator)
+	defer {
+		for i in 0 ..< len(entries) { model.destroy_csv_role_import(&entries[i], context.allocator) }
+		delete(entries, context.allocator)
+		if len(err_msg) > 0 { delete(err_msg, context.allocator) }
+	}
+	if !ok {
+		show_toast(st, "Spreadsheet import failed", err_msg, .Warning)
+		return false
+	}
+	imp, dup_s, blk_s, berr := store.import_csv_roles_batch_detailed(st.db_store, prof.id, entries)
+	if !db.error_ok(berr) {
+		show_toast(st, "Could not save imported spreadsheet roles", "", .Warning)
+		return false
+	}
+	app_state_reload_roles(st)
+	show_toast(st, fmt.tprintf("Imported %d roles", imp), fmt.tprintf("%d duplicate/skipped · %d blocked · AI learning OFF", parse_skipped + dup_s, blk_s), .Success)
+	return true
 }
 
 app_state_draft_cover_letter_ai :: proc(st: ^App_State) {
@@ -1922,6 +2448,9 @@ app_state_start_hunt :: proc(st: ^App_State) {
 		existing_urls[:],
 		existing_keys[:],
 		opts,
+		nil,
+		0,
+		st.blocklist_rules[:],
 	) {
 		show_toast(st, fmt.tprintf("Checking %d %s...", enabled_count, "source" if enabled_count == 1 else "sources"), "", .Info)
 	}
@@ -2413,6 +2942,34 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		}
 	}
 
+	if outcome, ok := hunt.runner_poll_import_url(&st.hunt_runner); ok {
+		defer hunt.destroy_url_import_outcome(&outcome, st.allocator)
+		if pok && outcome.profile_id == prof.id {
+			if outcome.ok {
+				if len(outcome.role.company) > 0 { set_owned_str(&st.add_role_company_draft, outcome.role.company, st.allocator) }
+				if len(outcome.role.title) > 0 { set_owned_str(&st.add_role_title_draft, outcome.role.title, st.allocator) }
+				if len(outcome.role.comp_display) > 0 { set_owned_str(&st.add_role_comp_draft, outcome.role.comp_display, st.allocator) }
+				if len(outcome.role.location) > 0 { set_owned_str(&st.add_role_location_draft, outcome.role.location, st.allocator) }
+				if outcome.role.work_mode == .Hybrid { st.add_role_work_mode_idx = 1 } else if outcome.role.work_mode == .Onsite { st.add_role_work_mode_idx = 2 } else { st.add_role_work_mode_idx = 0 }
+				jd_parts := make([dynamic]string, 0, 4, context.temp_allocator)
+				if len(outcome.role.full_jd_mandate) > 0 { append(&jd_parts, outcome.role.full_jd_mandate) }
+				if len(outcome.role.full_jd_responsibilities) > 0 { append(&jd_parts, outcome.role.full_jd_responsibilities) }
+				if len(outcome.role.full_jd_requirements) > 0 { append(&jd_parts, outcome.role.full_jd_requirements) }
+				if len(outcome.role.full_jd_benefits) > 0 { append(&jd_parts, outcome.role.full_jd_benefits) }
+				if len(jd_parts) > 0 {
+					set_owned_str(&st.add_role_jd_draft, strings.join(jd_parts[:], "\n\n", context.temp_allocator), st.allocator)
+				}
+				st.add_role_fetch_error = false
+				set_owned_str(&st.add_role_fetch_status, "Prefilled from URL. Review fields and click Save Role.", st.allocator)
+			} else {
+				st.add_role_fetch_error = true
+				msg := outcome.err_msg if len(outcome.err_msg) > 0 else "Could not extract details from URL. You can enter them manually below."
+				set_owned_str(&st.add_role_fetch_status, msg, st.allocator)
+			}
+			changed = true
+		}
+	}
+
 	if (changed || hunt.runner_status(&st.hunt_runner) != .Idle) && fc != nil && fc.sctx.widgets != nil {
 		scene.widget_request_frame_at(&fc.sctx, 1)
 	}
@@ -2505,6 +3062,7 @@ app_state_run_schedule_now :: proc(st: ^App_State, schedule_id: i64) -> bool {
 		opts,
 		queries,
 		sched.id,
+		st.blocklist_rules[:],
 	) {
 		st.running_schedule_id = sched.id
 		st.running_schedule_started_at = time.to_unix_seconds(time.now())
