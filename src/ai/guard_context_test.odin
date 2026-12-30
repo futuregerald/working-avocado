@@ -222,8 +222,8 @@ test_job_search_prompt_includes_playbook_instructions_and_blocklist :: proc(t: ^
 	bl := [1]model.Blocklist_Rule{{scope = .Domain, pattern = "*.staffing.com", enabled = true}}
 	srcs := [1]model.Job_Source{{kind = .Ashby, slug_or_url = "northstar", label = "Northstar", enabled = true}}
 	ctx := Role_Prompt_Context{
-		profile                = model.Profile{display_name = "Devon Park", subtitle = "Director", agent_instructions = "100% remote US East, $260k+ floor"},
-		agent_instructions     = "100% remote US East, $260k+ floor",
+		profile                = model.Profile{display_name = "Devon Park", subtitle = "Director", agent_instructions = "Remote preferred, target comp floor, product-led teams"},
+		agent_instructions     = "Remote preferred, target comp floor, product-led teams",
 		blocklist_rules        = bl[:],
 		job_sources            = srcs[:],
 		resume                 = model.Resume_Record{body_text = "Distributed systems leader"},
@@ -238,7 +238,7 @@ test_job_search_prompt_includes_playbook_instructions_and_blocklist :: proc(t: ^
 	defer delete(built.system_prompt)
 
 	testing.expect(t, strings.contains(built.system_prompt, "Non-Board Effort Floor"))
-	testing.expect(t, strings.contains(built.system_prompt, "100% remote US East, $260k+ floor"))
+	testing.expect(t, strings.contains(built.system_prompt, "Remote preferred, target comp floor, product-led teams"))
 	testing.expect(t, strings.contains(built.system_prompt, "*.staffing.com"))
 	testing.expect(t, strings.contains(built.system_prompt, "search_app_docs"))
 	testing.expect(t, strings.contains(built.system_prompt, "inspect_import_file"))

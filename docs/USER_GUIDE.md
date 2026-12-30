@@ -33,7 +33,7 @@ You never need to configure tracked sources before searching. Click **Search for
 Each profile stores freeform **Custom Agent Instructions** (up to 8 KB, AEAD-encrypted at rest). Edit them in **Find Roles -> Instructions & Blocklist** or ask Ask Avocado to update them via `update_agent_instructions`.
 
 Use Custom Agent Instructions for standing constraints such as:
-- Required work mode and timezone (for example, `"100% remote US East"`)
+- Required work mode and timezone (for example, `"Remote (UTC-5 to UTC+1)"` or `"Hybrid in Austin"`)
 - Target compensation floor and level range
 - Industries, domains, or company stages you prefer or want to avoid
 - Tone guidelines for cover letters and interview prep

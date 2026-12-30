@@ -287,7 +287,7 @@ test_json_cover_letter_file_path_roundtrip_and_traversal_reject :: proc(t: ^test
 	snap := model.Workspace_Snapshot{
 		schema_version  = 5,
 		exported_at     = "2026-12-30T10:00:00Z",
-		profile         = model.Profile{slug = "devon", display_name = "Devon Park", agent_instructions = "US Remote only, $260k+"},
+		profile         = model.Profile{slug = "devon", display_name = "Devon Park", agent_instructions = "Remote preferred, product-led teams"},
 		blocklist_rules = bl[:],
 		roles           = roles[:],
 	}
@@ -300,7 +300,7 @@ test_json_cover_letter_file_path_roundtrip_and_traversal_reject :: proc(t: ^test
 	defer model.destroy_workspace_snapshot(&decoded)
 	defer if len(derr) > 0 { delete(derr) }
 	testing.expectf(t, dok, "decode failed: %s", derr)
-	testing.expect_value(t, decoded.profile.agent_instructions, "US Remote only, $260k+")
+	testing.expect_value(t, decoded.profile.agent_instructions, "Remote preferred, product-led teams")
 	testing.expect_value(t, len(decoded.blocklist_rules), 1)
 	testing.expect_value(t, decoded.blocklist_rules[0].pattern, "*.staffing.com")
 	testing.expect_value(t, decoded.roles[0].cover_letter.file_path, "~/Documents/CoverLetter_Northstar.pdf")

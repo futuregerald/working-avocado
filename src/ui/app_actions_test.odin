@@ -257,7 +257,7 @@ test_new_native_tools_blocklist_instructions_docs_and_taint :: proc(t: ^testing.
 	r_ins, p_ins := execute_app_tool_sync(&st, ai.Tool_Call{
 		id             = "i1",
 		name           = "update_agent_instructions",
-		arguments_json = `{"instructions":"100% Remote US East, $260k+ floor"}`,
+		arguments_json = `{"instructions":"Remote preferred, product-led teams"}`,
 	}, context.allocator)
 	testing.expect(t, !r_ins.is_error)
 	ai.destroy_tool_result(&r_ins)
@@ -278,7 +278,7 @@ test_new_native_tools_blocklist_instructions_docs_and_taint :: proc(t: ^testing.
 		arguments_json = `{}`,
 	}, context.allocator)
 	testing.expect(t, !r_ctx.is_error)
-	testing.expect(t, strings.contains(r_ctx.content, "100% Remote US East"))
+	testing.expect(t, strings.contains(r_ctx.content, "Remote preferred, product-led teams"))
 	testing.expect(t, strings.contains(r_ctx.content, "*Staffing*"))
 	ai.destroy_tool_result(&r_ctx)
 	if len(p_ctx) > 0 { delete(p_ctx) }

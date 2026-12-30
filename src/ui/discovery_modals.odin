@@ -587,7 +587,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 					ui.input(
 						st.find_roles_query_draft,
 						on_change   = ui.String_Binding{on_change = on_find_roles_query_change, user = st},
-						placeholder = "Optional focus (e.g. Remote Staff Security, $260k+, fintech)...",
+						placeholder = "Optional focus (e.g. Remote Staff Product Designer, healthcare)...",
 						width       = 358,
 						height      = 32,
 						key         = "find-roles-query-input",
@@ -692,7 +692,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 				ui.text_area(
 					st.agent_instructions_draft,
 					on_change   = ui.String_Binding{on_change = on_agent_instructions_change, user = st},
-					placeholder = "e.g. 100% remote US East, $260k+ floor, prioritize distributed systems or security orgs...",
+					placeholder = "e.g. Remote or hybrid rules, target salary floor, preferred industries, team size, or deal-breakers...",
 					width       = 518,
 					height      = 88,
 					key         = "find-agent-instructions-area",

@@ -790,10 +790,10 @@ test_blocklist_and_agent_instructions_ui_and_tool :: proc(t: ^testing.T) {
 	testing.expect(t, app_state_add_blocklist_rule(&st, .Company, "*Staffing*", "Skip agencies"))
 	testing.expect_value(t, len(st.blocklist_rules), 1)
 
-	set_owned_str(&st.agent_instructions_draft, "US East Remote only, $270k+", st.allocator)
+	set_owned_str(&st.agent_instructions_draft, "Remote preferred, climate or healthcare orgs", st.allocator)
 	testing.expect(t, app_state_save_agent_instructions(&st))
 	prof, _ := active_profile(&st)
-	testing.expect_value(t, prof.agent_instructions, "US East Remote only, $270k+")
+	testing.expect_value(t, prof.agent_instructions, "Remote preferred, climate or healthcare orgs")
 
 	set_owned_str(&st.add_role_company_draft, "Apex Staffing Inc", st.allocator)
 	set_owned_str(&st.add_role_title_draft, "Director of Engineering", st.allocator)
