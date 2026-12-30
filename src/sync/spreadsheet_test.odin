@@ -25,12 +25,14 @@ test_spreadsheet_inspect_and_convert_csv_tsv_xlsx_and_zip_guard :: proc(t: ^test
 	csv_path := fmt.tprintf("%s/custom.csv", base)
 	xlsx_path := fmt.tprintf("%s/workbook.xlsx", base)
 	bad_xxe_xlsx := fmt.tprintf("%s/xxe.xlsx", base)
+	bad_utf16_xlsx := fmt.tprintf("%s/utf16_xxe.xlsx", base)
 	bad_ext := fmt.tprintf("%s/secret.txt", base)
 	defer {
 		_ = os.remove(tsv_path)
 		_ = os.remove(csv_path)
 		_ = os.remove(xlsx_path)
 		_ = os.remove(bad_xxe_xlsx)
+		_ = os.remove(bad_utf16_xlsx)
 		_ = os.remove(bad_ext)
 		_ = os.remove(base)
 	}
@@ -56,7 +58,7 @@ test_spreadsheet_inspect_and_convert_csv_tsv_xlsx_and_zip_guard :: proc(t: ^test
 	}
 
 	mk_xlsx_py := `import sys, zipfile
-out_good, out_xxe = sys.argv[1], sys.argv[2]
+out_good, out_xxe, out_utf16 = sys.argv[1], sys.argv[2], sys.argv[3]
 with zipfile.ZipFile(out_good, 'w', zipfile.ZIP_DEFLATED) as z:
     z.writestr('xl/workbook.xml', '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/><sheet name="Pipeline" sheetId="2" r:id="rId2"/></sheets></workbook>')
     z.writestr('xl/_rels/workbook.xml.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/></Relationships>')
@@ -65,8 +67,10 @@ with zipfile.ZipFile(out_good, 'w', zipfile.ZIP_DEFLATED) as z:
     z.writestr('xl/worksheets/sheet2.xml', '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="D1" t="s"><v>2</v></c><c r="E1" t="s"><v>3</v></c></row><row r="2"><c r="A2" t="s"><v>4</v></c><c r="B2" t="s"><v>5</v></c><c r="D2" t="s"><v>6</v></c><c r="E2" t="s"><v>7</v></c></row></sheetData></worksheet>')
 with zipfile.ZipFile(out_xxe, 'w', zipfile.ZIP_DEFLATED) as z:
     z.writestr('xl/workbook.xml', '<!DOCTYPE foo [<!ENTITY lol "lol">]><workbook/>')
+with zipfile.ZipFile(out_utf16, 'w', zipfile.ZIP_DEFLATED) as z:
+    z.writestr('xl/workbook.xml', '<!DOCTYPE foo [<!ENTITY lol "lol">]><workbook/>'.encode('utf-16-le'))
 `
-	_, rc, ok_gen, gen_err := sys.run_subprocess_bounded([]string{py_bin, "-I", "-B", "-c", mk_xlsx_py, xlsx_path, bad_xxe_xlsx}, 15_000, 65536, nil, context.temp_allocator)
+	_, rc, ok_gen, gen_err := sys.run_subprocess_bounded([]string{py_bin, "-I", "-B", "-c", mk_xlsx_py, xlsx_path, bad_xxe_xlsx, bad_utf16_xlsx}, 15_000, 65536, nil, context.temp_allocator)
 	testing.expectf(t, ok_gen && rc == 0, "failed generating xlsx fixture: %s", gen_err)
 
 	summary_csv, serr_csv, sok_csv := inspect_spreadsheet_file(csv_path, "", context.allocator)
@@ -105,6 +109,22 @@ with zipfile.ZipFile(out_xxe, 'w', zipfile.ZIP_DEFLATED) as z:
 	_, xxe_err, xxe_ok := inspect_spreadsheet_file(bad_xxe_xlsx, "", context.allocator)
 	defer if len(xxe_err) > 0 { delete(xxe_err) }
 	testing.expect(t, !xxe_ok)
+
+	_, utf16_err, utf16_ok := inspect_spreadsheet_file(bad_utf16_xlsx, "", context.allocator)
+	defer if len(utf16_err) > 0 { delete(utf16_err) }
+	testing.expect(t, !utf16_ok)
+
+	_, dotdir_err, dotdir_ok := inspect_spreadsheet_file("~/.docker/config.json", "", context.allocator)
+	defer if len(dotdir_err) > 0 { delete(dotdir_err) }
+	testing.expect(t, !dotdir_ok)
+
+	_, dotseg_err, dotseg_ok := inspect_spreadsheet_file(fmt.tprintf("%s/./custom.csv", base), "", context.allocator)
+	defer if len(dotseg_err) > 0 { delete(dotseg_err) }
+	testing.expect(t, !dotseg_ok)
+
+	_, dblslash_err, dblslash_ok := inspect_spreadsheet_file(fmt.tprintf("%s//custom.csv", base), "", context.allocator)
+	defer if len(dblslash_err) > 0 { delete(dblslash_err) }
+	testing.expect(t, !dblslash_ok)
 
 	_, ext_err, ext_ok := inspect_spreadsheet_file(bad_ext, "", context.allocator)
 	defer if len(ext_err) > 0 { delete(ext_err) }

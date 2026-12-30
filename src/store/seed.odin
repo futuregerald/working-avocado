@@ -45,16 +45,18 @@ seed_demo_profiles :: proc(s: ^Store) -> db.Error {
 				continue
 			}
 
+			p_ver := 1 if omit_notes else 0
 			pres, perr := db.exec(
 				c,
-				`INSERT INTO profiles(slug, display_name, first_name, email, monogram, subtitle, quote_idx, created_at, updated_at)
-				 VALUES(?, ?, ?, ?, ?, ?, 0, datetime('now'), datetime('now'))`,
+				`INSERT INTO profiles(slug, display_name, first_name, email, monogram, subtitle, quote_idx, enc_version, created_at, updated_at)
+				 VALUES(?, ?, ?, ?, ?, ?, 0, ?, datetime('now'), datetime('now'))`,
 				db.arg(ps.slug),
 				db.arg(ps.display_name),
 				db.arg(ps.first_name),
 				db.arg(ps.email),
 				db.arg(ps.monogram),
 				db.arg(ps.subtitle),
+				db.arg(p_ver),
 			)
 			if !db.error_ok(perr) {
 				return perr

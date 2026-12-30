@@ -2,7 +2,6 @@ package wa_ui
 
 import "core:fmt"
 import "core:mem"
-import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -24,10 +23,17 @@ Tool_Bridge_State :: enum u8 {
 	Abandoned,
 }
 
+Tool_Bridge_Op :: enum u8 {
+	Tool_Call,
+	Stale_Audit_Snapshot,
+}
+
 Tool_Dispatch_Bridge :: struct {
 	mu:                         sync.Mutex,
 	state:                      Tool_Bridge_State,
+	op:                         Tool_Bridge_Op,
 	req_id:                     u64,
+	turn_gen:                   u64,
 	cancelled:                  bool,
 	call:                       ai.Tool_Call,
 	result:                     ai.Tool_Result,
@@ -36,10 +42,10 @@ Tool_Dispatch_Bridge :: struct {
 	allocator:                  mem.Allocator,
 	has_pending_url_role:       bool,
 	pending_url_role:           hunt.Discovered_Role,
-	pending_url_sources:        []model.Job_Source,
 	has_pending_sheet_entries:  bool,
 	pending_sheet_entries:      []model.CSV_Role_Import,
 	pending_sheet_skipped:      int,
+	audit_max_checks:           int,
 	pending_audit_roles:        []model.Role,
 	has_pending_stale_updates:  bool,
 	pending_stale_updates:      []model.Stale_Audit_Update,
@@ -54,13 +60,6 @@ clear_bridge_stashed_locked :: proc(b: ^Tool_Dispatch_Bridge) {
 	if b.has_pending_url_role {
 		hunt.destroy_discovered_role(&b.pending_url_role, b.allocator)
 		b.has_pending_url_role = false
-	}
-	if len(b.pending_url_sources) > 0 {
-		for i in 0 ..< len(b.pending_url_sources) {
-			model.destroy_job_source(&b.pending_url_sources[i], b.allocator)
-		}
-		delete(b.pending_url_sources, b.allocator)
-		b.pending_url_sources = nil
 	}
 	if b.has_pending_sheet_entries {
 		for i in 0 ..< len(b.pending_sheet_entries) {
@@ -116,6 +115,7 @@ tool_bridge_reset_for_turn :: proc(b: ^Tool_Dispatch_Bridge) {
 		return
 	}
 	sync.mutex_lock(&b.mu)
+	b.turn_gen += 1
 	b.cancelled = false
 	clear_bridge_stashed_locked(b)
 	if b.state == .Pending {
@@ -185,9 +185,12 @@ clone_tool_result_owned :: proc(r: ai.Tool_Result, alloc: mem.Allocator) -> ai.T
 	}
 }
 
-tool_bridge_invoke :: proc(
+tool_bridge_invoke_gen :: proc(
 	b: ^Tool_Dispatch_Bridge,
+	turn_gen: u64,
+	op: Tool_Bridge_Op,
 	call: ai.Tool_Call,
+	audit_max_checks: int,
 	cancel_flag: ^bool,
 	allocator: mem.Allocator,
 ) -> ai.Tool_Result {
@@ -206,6 +209,11 @@ tool_bridge_invoke :: proc(
 
 	for {
 		if cancel_flag != nil && sync.atomic_load(cancel_flag) {
+			sync.mutex_lock(&b.mu)
+			if turn_gen == 0 || b.turn_gen == turn_gen {
+				if b.state != .Executing { clear_bridge_stashed_locked(b) }
+			}
+			sync.mutex_unlock(&b.mu)
 			return ai.Tool_Result{
 				tool_call_id = strings.clone(call.id, allocator),
 				content      = strings.clone("Tool execution cancelled", allocator),
@@ -213,6 +221,11 @@ tool_bridge_invoke :: proc(
 			}
 		}
 		if time.duration_milliseconds(time.tick_since(start)) > 15_000 {
+			sync.mutex_lock(&b.mu)
+			if turn_gen == 0 || b.turn_gen == turn_gen {
+				if b.state != .Executing { clear_bridge_stashed_locked(b) }
+			}
+			sync.mutex_unlock(&b.mu)
 			return ai.Tool_Result{
 				tool_call_id = strings.clone(call.id, allocator),
 				content      = strings.clone("Timed out waiting for UI thread", allocator),
@@ -220,7 +233,10 @@ tool_bridge_invoke :: proc(
 			}
 		}
 		sync.mutex_lock(&b.mu)
-		if b.cancelled {
+		if b.cancelled || (turn_gen != 0 && b.turn_gen != turn_gen) {
+			if (turn_gen == 0 || b.turn_gen == turn_gen) && b.state != .Executing {
+				clear_bridge_stashed_locked(b)
+			}
 			sync.mutex_unlock(&b.mu)
 			return ai.Tool_Result{
 				tool_call_id = strings.clone(call.id, allocator),
@@ -233,6 +249,8 @@ tool_bridge_invoke :: proc(
 			ai.destroy_tool_result(&b.result, b.allocator)
 			b.req_id += 1
 			my_id = b.req_id
+			b.op = op
+			b.audit_max_checks = audit_max_checks
 			b.call = clone_tool_call_owned(call, b.allocator)
 			b.state = .Pending
 			wake_cb = b.wake_cb
@@ -258,19 +276,22 @@ tool_bridge_invoke :: proc(
 			return out
 		}
 		timed_out := time.duration_milliseconds(time.tick_since(start)) > 15_000
-		is_canc := b.cancelled || (cancel_flag != nil && sync.atomic_load(cancel_flag))
+		is_canc := b.cancelled || (turn_gen != 0 && b.turn_gen != turn_gen) || (cancel_flag != nil && sync.atomic_load(cancel_flag))
 		if is_canc || timed_out {
 			if b.req_id == my_id {
 				switch b.state {
 				case .Pending:
 					ai.destroy_tool_call(&b.call, b.allocator)
+					clear_bridge_stashed_locked(b)
 					b.state = .Idle
 				case .Executing:
 					b.state = .Abandoned
 				case .Done:
 					ai.destroy_tool_result(&b.result, b.allocator)
+					clear_bridge_stashed_locked(b)
 					b.state = .Idle
 				case .Idle, .Abandoned:
+					clear_bridge_stashed_locked(b)
 				}
 			}
 			sync.mutex_unlock(&b.mu)
@@ -286,6 +307,15 @@ tool_bridge_invoke :: proc(
 	}
 }
 
+tool_bridge_invoke :: proc(
+	b: ^Tool_Dispatch_Bridge,
+	call: ai.Tool_Call,
+	cancel_flag: ^bool,
+	allocator: mem.Allocator,
+) -> ai.Tool_Result {
+	return tool_bridge_invoke_gen(b, 0, .Tool_Call, call, 0, cancel_flag, allocator)
+}
+
 tool_bridge_service_main_thread :: proc(st: ^App_State) -> bool {
 	if st == nil {
 		return false
@@ -297,10 +327,13 @@ tool_bridge_service_main_thread :: proc(st: ^App_State) -> bool {
 		return false
 	}
 	my_id := b.req_id
+	my_op := b.op
+	my_audit_max := b.audit_max_checks
 	if b.cancelled || st.ai_active_purpose == .None {
 		call_id := strings.clone(b.call.id, b.allocator)
 		ai.destroy_tool_call(&b.call, b.allocator)
 		ai.destroy_tool_result(&b.result, b.allocator)
+		clear_bridge_stashed_locked(b)
 		b.result = ai.Tool_Result{
 			tool_call_id = call_id,
 			content      = strings.clone("AI session is no longer active", b.allocator),
@@ -316,13 +349,41 @@ tool_bridge_service_main_thread :: proc(st: ^App_State) -> bool {
 	b.state = .Executing
 	sync.mutex_unlock(&b.mu)
 
-	res, pill := execute_app_tool_sync(st, local_call, b.allocator)
-	if len(pill) > 0 {
-		append(&st.ask_action_pills, strings.clone(pill, st.allocator))
-		if len(res.action_summary) == 0 {
-			res.action_summary = strings.clone(pill, b.allocator)
+	res: ai.Tool_Result
+	pill: string
+	if my_op == .Stale_Audit_Snapshot {
+		limit := clamp(my_audit_max, 1, 25)
+		sync.mutex_lock(&b.mu)
+		if len(b.pending_audit_roles) > 0 {
+			for i in 0 ..< len(b.pending_audit_roles) { model.destroy_role(&b.pending_audit_roles[i], b.allocator) }
+			delete(b.pending_audit_roles, b.allocator)
+			b.pending_audit_roles = nil
 		}
-		delete(pill, b.allocator)
+		picked := make([dynamic]model.Role, 0, min(limit, len(st.roles)), b.allocator)
+		for r in st.roles {
+			if len(picked) >= limit { break }
+			if r.is_archived || len(strings.trim_space(r.apply_url)) == 0 { continue }
+			append(&picked, model.Role{
+				id        = r.id,
+				apply_url = strings.clone(r.apply_url, b.allocator),
+			})
+		}
+		b.pending_audit_roles = picked[:]
+		sync.mutex_unlock(&b.mu)
+		res = ai.Tool_Result{
+			tool_call_id = strings.clone(local_call.id, b.allocator),
+			content      = fmt.aprintf(`{{"count":%d}}`, len(picked), allocator = b.allocator),
+			is_error     = false,
+		}
+	} else {
+		res, pill = execute_app_tool_sync(st, local_call, b.allocator)
+		if len(pill) > 0 {
+			append(&st.ask_action_pills, strings.clone(pill, st.allocator))
+			if len(res.action_summary) == 0 {
+				res.action_summary = strings.clone(pill, b.allocator)
+			}
+			delete(pill, b.allocator)
+		}
 	}
 
 	sync.mutex_lock(&b.mu)
@@ -333,6 +394,7 @@ tool_bridge_service_main_thread :: proc(st: ^App_State) -> bool {
 	} else {
 		ai.destroy_tool_result(&res, b.allocator)
 		if b.req_id == my_id {
+			clear_bridge_stashed_locked(b)
 			b.state = .Idle
 		}
 	}
@@ -939,14 +1001,8 @@ execute_app_tool_sync :: proc(
 			audit_log(st, profile_id, call, "role", 0, fmt.tprintf("Blocked create_role matching blocklist %s", pat), "blocked")
 			return tool_err(call, fmt.tprintf("Blocked by workspace blocklist rule (%s)", pat), allocator)
 		}
-		for ex in st.roles {
-			url_dup := len(canon_url) > 0 && len(ex.apply_url) > 0 &&
-				strings.equal_fold(model.canonicalize_job_url(ex.apply_url, context.temp_allocator), canon_url)
-			pair_dup := strings.equal_fold(strings.trim_space(ex.company), new_r.company) &&
-				strings.equal_fold(strings.trim_space(ex.title), new_r.title)
-			if url_dup || pair_dup {
-				return tool_err(call, fmt.tprintf("Duplicate role already exists (#%d: %s - %s)", ex.id, ex.company, ex.title), allocator)
-			}
+		if dup_id, is_dup, derr := store.find_duplicate_role_id(st.db_store, profile_id, new_r.company, new_r.title, canon_url); db.error_ok(derr) && is_dup {
+			return tool_err(call, fmt.tprintf("Duplicate role already exists (#%d: %s - %s)", dup_id, new_r.company, new_r.title), allocator)
 		}
 		rid, cerr := store.create_role(st.db_store, profile_id, new_r)
 		if !db.error_ok(cerr) {
@@ -1422,14 +1478,17 @@ execute_app_tool_sync :: proc(
 
 	case "search_app_docs":
 		query_s, _ := arg_str(&args, "query")
-		doc_s, _ := arg_str(&args, "doc")
-		res_txt := ai.search_app_docs(query_s, doc_s, 3, context.temp_allocator)
+		sec_s, has_sec := arg_str(&args, "section")
+		if !has_sec {
+			sec_s, _ = arg_str(&args, "doc")
+		}
+		res_txt := ai.search_app_docs(query_s, sec_s, 3, context.temp_allocator)
 		return tool_ok(call, res_txt, "", allocator)
 
 	case "get_agent_context":
 		role, has_role := selected_role(st)
-		res_base := os.base(st.primary_resume.file_path) if (st.has_primary_resume && len(st.primary_resume.file_path) > 0) else ""
-		cl_base := os.base(st.cover_letter.file_path) if (st.has_cover_letter && len(st.cover_letter.file_path) > 0) else ""
+		res_base := sys.portable_basename(st.primary_resume.file_path) if (st.has_primary_resume && len(st.primary_resume.file_path) > 0) else ""
+		cl_base := sys.portable_basename(st.cover_letter.file_path) if (st.has_cover_letter && len(st.cover_letter.file_path) > 0) else ""
 		sb: strings.Builder
 		strings.builder_init_len_cap(&sb, 0, 1024, context.temp_allocator)
 		strings.write_byte(&sb, '{')
@@ -1554,7 +1613,7 @@ execute_app_tool_sync :: proc(
 		if !has_p || len(strings.trim_space(path_s)) == 0 {
 			return tool_err(call, "path is required", allocator)
 		}
-		sheet_s, _ := arg_str(&args, "sheet")
+		sheet_s, _ := arg_str(&args, "sheet_name")
 		summary, serr, sok := wa_sync.inspect_spreadsheet_file(path_s, sheet_s, context.temp_allocator)
 		if !sok {
 			return tool_err(call, serr if len(serr) > 0 else "Failed to inspect file", allocator)
@@ -1589,7 +1648,7 @@ execute_app_tool_sync :: proc(
 				return tool_err(call, "path is required", allocator)
 			}
 			col_map, _ := arg_str(&args, "column_map_json")
-			sheet_s, _ := arg_str(&args, "sheet")
+			sheet_s, _ := arg_str(&args, "sheet_name")
 			e_out, sk, cerr, cok := wa_sync.convert_spreadsheet_to_roles(path_s, col_map, sheet_s, context.allocator)
 			if !cok {
 				msg := cerr if len(cerr) > 0 else "Failed to convert spreadsheet"
@@ -1614,15 +1673,12 @@ execute_app_tool_sync :: proc(
 
 	case "import_role_from_url":
 		dr: hunt.Discovered_Role
-		srcs: []model.Job_Source
 		from_bridge := false
 
 		sync.mutex_lock(&st.tool_bridge.mu)
 		if st.tool_bridge.has_pending_url_role {
 			dr = st.tool_bridge.pending_url_role
-			srcs = st.tool_bridge.pending_url_sources
 			st.tool_bridge.pending_url_role = {}
-			st.tool_bridge.pending_url_sources = nil
 			st.tool_bridge.has_pending_url_role = false
 			from_bridge = true
 		}
@@ -1631,8 +1687,6 @@ execute_app_tool_sync :: proc(
 		defer {
 			r_alloc := st.tool_bridge.allocator if from_bridge else context.allocator
 			hunt.destroy_discovered_role(&dr, r_alloc)
-			for i in 0 ..< len(srcs) { model.destroy_job_source(&srcs[i], r_alloc) }
-			if len(srcs) > 0 { delete(srcs, r_alloc) }
 		}
 
 		if !from_bridge {
@@ -1646,6 +1700,8 @@ execute_app_tool_sync :: proc(
 				dns_resolver_user = st.ai_session.dns_resolver_user,
 			}
 			f_dr, f_srcs, f_err, f_ok := hunt.fetch_and_extract_role_from_url(url_s, opts, context.allocator)
+			for i in 0 ..< len(f_srcs) { model.destroy_job_source(&f_srcs[i], context.allocator) }
+			if len(f_srcs) > 0 { delete(f_srcs, context.allocator) }
 			if !f_ok {
 				msg := f_err if len(f_err) > 0 else "Could not extract role from URL"
 				res_e, pl_e := tool_err(call, msg, allocator)
@@ -1654,7 +1710,6 @@ execute_app_tool_sync :: proc(
 			}
 			if len(f_err) > 0 { delete(f_err, context.allocator) }
 			dr = f_dr
-			srcs = f_srcs
 		}
 
 		if ov_c, ok := arg_str(&args, "company_override"); ok && len(strings.trim_space(ov_c)) > 0 {
@@ -1677,23 +1732,17 @@ execute_app_tool_sync :: proc(
 		}
 
 		canon_url := model.canonicalize_job_url(dr.apply_url, context.temp_allocator)
-		for ex in st.roles {
-			url_dup := len(canon_url) > 0 && len(ex.apply_url) > 0 &&
-				strings.equal_fold(model.canonicalize_job_url(ex.apply_url, context.temp_allocator), canon_url)
-			pair_dup := strings.equal_fold(strings.trim_space(ex.company), strings.trim_space(dr.company)) &&
-				strings.equal_fold(strings.trim_space(ex.title), strings.trim_space(dr.title))
-			if url_dup || pair_dup {
-				sb: strings.Builder
-				strings.builder_init_len_cap(&sb, 0, 192, context.temp_allocator)
-				strings.write_byte(&sb, '{')
-				jnet.json_write_bool_field(&sb, "ok", true, false)
-				jnet.json_write_bool_field(&sb, "duplicate", true, true)
-				jnet.json_write_int_field(&sb, "role_id", ex.id, true)
-				jnet.json_write_string_field(&sb, "company", ai.neutralize_web_data_tags(ex.company), true)
-				jnet.json_write_string_field(&sb, "title", ai.neutralize_web_data_tags(ex.title), true)
-				strings.write_byte(&sb, '}')
-				return tool_ok(call, strings.to_string(sb), "", allocator)
-			}
+		if dup_id, is_dup, derr := store.find_duplicate_role_id(st.db_store, profile_id, dr.company, dr.title, canon_url); db.error_ok(derr) && is_dup {
+			sb: strings.Builder
+			strings.builder_init_len_cap(&sb, 0, 192, context.temp_allocator)
+			strings.write_byte(&sb, '{')
+			jnet.json_write_bool_field(&sb, "ok", true, false)
+			jnet.json_write_bool_field(&sb, "duplicate", true, true)
+			jnet.json_write_int_field(&sb, "role_id", dup_id, true)
+			jnet.json_write_string_field(&sb, "company", ai.neutralize_web_data_tags(strings.trim_space(dr.company)), true)
+			jnet.json_write_string_field(&sb, "title", ai.neutralize_web_data_tags(strings.trim_space(dr.title)), true)
+			strings.write_byte(&sb, '}')
+			return tool_ok(call, strings.to_string(sb), "", allocator)
 		}
 
 		st_s, _ := arg_str(&args, "stage")
@@ -1722,9 +1771,6 @@ execute_app_tool_sync :: proc(
 		if !db.error_ok(cerr) {
 			return tool_err(call, "Failed to save imported role", allocator)
 		}
-		for s in srcs {
-			_, _, _ = store.upsert_job_source(st.db_store, profile_id, s)
-		}
 		st.ai_turn_mutations += 1
 		app_state_reload_roles(st)
 		_ = app_state_recompute_taste_and_rescore(st, false)
@@ -1750,29 +1796,6 @@ execute_app_tool_sync :: proc(
 		jnet.json_write_int_field(&sb, "fit_score", i64(final_fit), true)
 		strings.write_byte(&sb, '}')
 		return tool_ok(call, strings.to_string(sb), pill, allocator)
-
-	case "_internal_stale_audit_snapshot":
-		max_v, has_m := arg_i64(&args, "max_checks")
-		limit := int(clamp(max_v, 1, 25)) if has_m else 10
-		b := &st.tool_bridge
-		sync.mutex_lock(&b.mu)
-		if len(b.pending_audit_roles) > 0 {
-			for i in 0 ..< len(b.pending_audit_roles) { model.destroy_role(&b.pending_audit_roles[i], b.allocator) }
-			delete(b.pending_audit_roles, b.allocator)
-			b.pending_audit_roles = nil
-		}
-		picked := make([dynamic]model.Role, 0, min(limit, len(st.roles)), b.allocator)
-		for r in st.roles {
-			if len(picked) >= limit { break }
-			if r.is_archived || len(strings.trim_space(r.apply_url)) == 0 { continue }
-			append(&picked, model.Role{
-				id        = r.id,
-				apply_url = strings.clone(r.apply_url, b.allocator),
-			})
-		}
-		b.pending_audit_roles = picked[:]
-		sync.mutex_unlock(&b.mu)
-		return tool_ok(call, fmt.tprintf(`{{"count":%d}}`, len(picked)), "", allocator)
 
 	case "run_stale_link_audit":
 		apply_closed, _ := arg_bool(&args, "apply_closed")
@@ -1846,6 +1869,7 @@ execute_app_tool_sync :: proc(
 @(private="file")
 Hybrid_Tool_Ctx :: struct {
 	bridge:    ^Tool_Dispatch_Bridge,
+	turn_gen:  u64,
 	disc_ctx:  ^hunt.Discovery_Tool_Ctx,
 	disc_exec: ai.Tool_Executor,
 }
@@ -1879,6 +1903,13 @@ hybrid_tool_execute :: proc(
 			is_error     = true,
 		}
 	}
+	if strings.has_prefix(strings.trim_space(call.name), "_") {
+		return ai.Tool_Result{
+			tool_call_id = strings.clone(call.id, allocator),
+			content      = strings.clone("Unknown app tool", allocator),
+			is_error     = true,
+		}
+	}
 	if is_research_tool_name(call.name) && h.disc_exec.execute != nil {
 		return h.disc_exec.execute(h.disc_exec.user, call, cancel_flag, allocator)
 	}
@@ -1886,7 +1917,7 @@ hybrid_tool_execute :: proc(
 	switch call.name {
 	case "inspect_import_file":
 		if call.after_untrusted_web {
-			return tool_bridge_invoke(h.bridge, call, cancel_flag, allocator)
+			return tool_bridge_invoke_gen(h.bridge, h.turn_gen, .Tool_Call, call, 0, cancel_flag, allocator)
 		}
 		args := parse_tool_args(call.arguments_json, context.temp_allocator)
 		path_s, has_p := arg_str(&args, "path")
@@ -1897,7 +1928,7 @@ hybrid_tool_execute :: proc(
 				is_error     = true,
 			}
 		}
-		sheet_s, _ := arg_str(&args, "sheet")
+		sheet_s, _ := arg_str(&args, "sheet_name")
 		summary, serr, sok := wa_sync.inspect_spreadsheet_file(path_s, sheet_s, allocator, cancel_flag)
 		if !sok {
 			return ai.Tool_Result{
@@ -1915,7 +1946,7 @@ hybrid_tool_execute :: proc(
 
 	case "import_spreadsheet_file":
 		if call.after_untrusted_web {
-			return tool_bridge_invoke(h.bridge, call, cancel_flag, allocator)
+			return tool_bridge_invoke_gen(h.bridge, h.turn_gen, .Tool_Call, call, 0, cancel_flag, allocator)
 		}
 		args := parse_tool_args(call.arguments_json, context.temp_allocator)
 		path_s, has_p := arg_str(&args, "path")
@@ -1927,7 +1958,7 @@ hybrid_tool_execute :: proc(
 			}
 		}
 		col_map, _ := arg_str(&args, "column_map_json")
-		sheet_s, _ := arg_str(&args, "sheet")
+		sheet_s, _ := arg_str(&args, "sheet_name")
 		b := h.bridge
 		entries, sk, cerr, cok := wa_sync.convert_spreadsheet_to_roles(path_s, col_map, sheet_s, b.allocator, cancel_flag)
 		if !cok {
@@ -1941,6 +1972,16 @@ hybrid_tool_execute :: proc(
 		}
 		if len(cerr) > 0 { delete(cerr, b.allocator) }
 		sync.mutex_lock(&b.mu)
+		if b.cancelled || (h.turn_gen != 0 && b.turn_gen != h.turn_gen) || (cancel_flag != nil && sync.atomic_load(cancel_flag)) {
+			sync.mutex_unlock(&b.mu)
+			for i in 0 ..< len(entries) { model.destroy_csv_role_import(&entries[i], b.allocator) }
+			delete(entries, b.allocator)
+			return ai.Tool_Result{
+				tool_call_id = strings.clone(call.id, allocator),
+				content      = strings.clone("Tool execution cancelled", allocator),
+				is_error     = true,
+			}
+		}
 		if b.has_pending_sheet_entries {
 			for i in 0 ..< len(b.pending_sheet_entries) { model.destroy_csv_role_import(&b.pending_sheet_entries[i], b.allocator) }
 			delete(b.pending_sheet_entries, b.allocator)
@@ -1949,7 +1990,7 @@ hybrid_tool_execute :: proc(
 		b.pending_sheet_skipped = sk
 		b.has_pending_sheet_entries = true
 		sync.mutex_unlock(&b.mu)
-		return tool_bridge_invoke(b, call, cancel_flag, allocator)
+		return tool_bridge_invoke_gen(b, h.turn_gen, .Tool_Call, call, 0, cancel_flag, allocator)
 
 	case "import_role_from_url":
 		args := parse_tool_args(call.arguments_json, context.temp_allocator)
@@ -1969,6 +2010,8 @@ hybrid_tool_execute :: proc(
 			opts.dns_resolver_user = h.disc_ctx.dns_resolver_user
 		}
 		dr, srcs, ferr, fok := hunt.fetch_and_extract_role_from_url(url_s, opts, b.allocator)
+		for i in 0 ..< len(srcs) { model.destroy_job_source(&srcs[i], b.allocator) }
+		if len(srcs) > 0 { delete(srcs, b.allocator) }
 		if !fok {
 			msg := strings.clone(ferr if len(ferr) > 0 else "Failed to extract role from URL", allocator)
 			if len(ferr) > 0 { delete(ferr, b.allocator) }
@@ -1980,33 +2023,33 @@ hybrid_tool_execute :: proc(
 		}
 		if len(ferr) > 0 { delete(ferr, b.allocator) }
 		sync.mutex_lock(&b.mu)
+		if b.cancelled || (h.turn_gen != 0 && b.turn_gen != h.turn_gen) || (cancel_flag != nil && sync.atomic_load(cancel_flag)) {
+			sync.mutex_unlock(&b.mu)
+			hunt.destroy_discovered_role(&dr, b.allocator)
+			return ai.Tool_Result{
+				tool_call_id = strings.clone(call.id, allocator),
+				content      = strings.clone("Tool execution cancelled", allocator),
+				is_error     = true,
+			}
+		}
 		if b.has_pending_url_role {
 			hunt.destroy_discovered_role(&b.pending_url_role, b.allocator)
 		}
-		if len(b.pending_url_sources) > 0 {
-			for i in 0 ..< len(b.pending_url_sources) { model.destroy_job_source(&b.pending_url_sources[i], b.allocator) }
-			delete(b.pending_url_sources, b.allocator)
-		}
 		b.pending_url_role = dr
-		b.pending_url_sources = srcs
 		b.has_pending_url_role = true
 		sync.mutex_unlock(&b.mu)
-		return tool_bridge_invoke(b, call, cancel_flag, allocator)
+		return tool_bridge_invoke_gen(b, h.turn_gen, .Tool_Call, call, 0, cancel_flag, allocator)
 
 	case "run_stale_link_audit":
 		args := parse_tool_args(call.arguments_json, context.temp_allocator)
 		apply_closed, _ := arg_bool(&args, "apply_closed")
 		if apply_closed && call.after_untrusted_web {
-			return tool_bridge_invoke(h.bridge, call, cancel_flag, allocator)
+			return tool_bridge_invoke_gen(h.bridge, h.turn_gen, .Tool_Call, call, 0, cancel_flag, allocator)
 		}
+		max_v, has_m := arg_i64(&args, "max_checks")
+		limit := int(clamp(max_v, 1, 25)) if has_m else 10
 		b := h.bridge
-		snap_call := ai.Tool_Call{
-			id             = call.id,
-			name           = "_internal_stale_audit_snapshot",
-			arguments_json = call.arguments_json,
-			origin         = call.origin,
-		}
-		snap_res := tool_bridge_invoke(b, snap_call, cancel_flag, context.temp_allocator)
+		snap_res := tool_bridge_invoke_gen(b, h.turn_gen, .Stale_Audit_Snapshot, call, limit, cancel_flag, context.temp_allocator)
 		if snap_res.is_error {
 			return ai.Tool_Result{
 				tool_call_id = strings.clone(call.id, allocator),
@@ -2031,6 +2074,18 @@ hybrid_tool_execute :: proc(
 		checked_cnt := 0
 		updates := hunt.audit_stale_links(audit_roles, opts, &checked_cnt, b.allocator)
 		sync.mutex_lock(&b.mu)
+		if b.cancelled || (h.turn_gen != 0 && b.turn_gen != h.turn_gen) || (cancel_flag != nil && sync.atomic_load(cancel_flag)) {
+			sync.mutex_unlock(&b.mu)
+			for i in 0 ..< len(updates) {
+				if len(updates[i].stale_reason) > 0 { delete(updates[i].stale_reason, b.allocator) }
+			}
+			delete(updates, b.allocator)
+			return ai.Tool_Result{
+				tool_call_id = strings.clone(call.id, allocator),
+				content      = strings.clone("Tool execution cancelled", allocator),
+				is_error     = true,
+			}
+		}
 		if b.has_pending_stale_updates {
 			for i in 0 ..< len(b.pending_stale_updates) {
 				if len(b.pending_stale_updates[i].stale_reason) > 0 { delete(b.pending_stale_updates[i].stale_reason, b.allocator) }
@@ -2041,10 +2096,10 @@ hybrid_tool_execute :: proc(
 		b.pending_stale_checked = checked_cnt
 		b.has_pending_stale_updates = true
 		sync.mutex_unlock(&b.mu)
-		return tool_bridge_invoke(b, call, cancel_flag, allocator)
+		return tool_bridge_invoke_gen(b, h.turn_gen, .Tool_Call, call, 0, cancel_flag, allocator)
 	}
 
-	return tool_bridge_invoke(h.bridge, call, cancel_flag, allocator)
+	return tool_bridge_invoke_gen(h.bridge, h.turn_gen, .Tool_Call, call, 0, cancel_flag, allocator)
 }
 
 @(private="file")
@@ -2065,9 +2120,13 @@ make_hybrid_app_tool_executor :: proc(
 	st: ^App_State,
 	disc_ctx: ^hunt.Discovery_Tool_Ctx,
 ) -> ai.Tool_Executor {
+	sync.mutex_lock(&st.tool_bridge.mu)
+	gen := st.tool_bridge.turn_gen
+	sync.mutex_unlock(&st.tool_bridge.mu)
 	h := new(Hybrid_Tool_Ctx, st.allocator)
 	h^ = Hybrid_Tool_Ctx{
 		bridge    = &st.tool_bridge,
+		turn_gen  = gen,
 		disc_ctx  = disc_ctx,
 		disc_exec = hunt.make_discovery_tool_executor(disc_ctx, true),
 	}

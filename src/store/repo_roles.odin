@@ -352,16 +352,18 @@ create_profile :: proc(
 			}
 			eff_slug = fmt.tprintf("%s-%d", p.slug, suffix + 1)
 		}
+		p_ver := 1 if (p.cipher != nil && p.cipher.initialized) else 0
 		res, ierr := db.exec(
 			c,
-			`INSERT INTO profiles(slug, display_name, first_name, email, monogram, subtitle, quote_idx, created_at, updated_at)
-			 VALUES(?, ?, ?, ?, ?, ?, 0, datetime('now'), datetime('now'))`,
+			`INSERT INTO profiles(slug, display_name, first_name, email, monogram, subtitle, quote_idx, enc_version, created_at, updated_at)
+			 VALUES(?, ?, ?, ?, ?, ?, 0, ?, datetime('now'), datetime('now'))`,
 			db.arg(eff_slug),
 			db.arg(p.display_name),
 			db.arg(p.first_name),
 			db.arg(p.email),
 			db.arg(p.monogram),
 			db.arg(p.subtitle),
+			db.arg(p_ver),
 		)
 		if !db.error_ok(ierr) {
 			return ierr
@@ -619,13 +621,62 @@ Create_Role_Ctx :: struct {
 	out_id:     i64,
 }
 
+find_duplicate_role_id :: proc(
+	s: ^Store,
+	profile_id: i64,
+	company: string,
+	title: string,
+	raw_url: string,
+) -> (dup_id: i64, found: bool, err: db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, false, db.make_error(.Closed, "store is closed")
+	}
+	canon_url := model.canonicalize_job_url(raw_url, context.temp_allocator)
+	if len(canon_url) > 0 {
+		id, ok, qerr := db.query_one(
+			i64,
+			s.conn,
+			"SELECT id FROM roles WHERE profile_id = ? AND apply_url != '' AND LOWER(apply_url) = LOWER(?) LIMIT 1",
+			db.arg(profile_id),
+			db.arg(canon_url),
+		)
+		if !db.error_ok(qerr) {
+			return 0, false, qerr
+		}
+		if ok {
+			return id, true, {}
+		}
+	}
+	trimmed_comp := strings.trim_space(company)
+	trimmed_title := strings.trim_space(title)
+	if len(trimmed_comp) > 0 && len(trimmed_title) > 0 {
+		id, ok, qerr := db.query_one(
+			i64,
+			s.conn,
+			"SELECT id FROM roles WHERE profile_id = ? AND LOWER(TRIM(company)) = LOWER(?) AND LOWER(TRIM(title)) = LOWER(?) LIMIT 1",
+			db.arg(profile_id),
+			db.arg(trimmed_comp),
+			db.arg(trimmed_title),
+		)
+		if !db.error_ok(qerr) {
+			return 0, false, qerr
+		}
+		if ok {
+			return id, true, {}
+		}
+	}
+	return 0, false, {}
+}
+
 create_role :: proc(s: ^Store, profile_id: i64, role: model.Role) -> (i64, db.Error) {
 	if s == nil || s.conn == nil {
 		return 0, db.make_error(.Closed, "store is closed")
 	}
+	canon_role := role
+	canon_role.apply_url = model.canonicalize_job_url(role.apply_url, context.temp_allocator)
 	ctx := Create_Role_Ctx{
 		profile_id = profile_id,
-		role       = role,
+		role       = canon_role,
 		omit_notes = is_encrypted(s),
 	}
 	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {

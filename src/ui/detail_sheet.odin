@@ -1281,7 +1281,7 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 	letter_placeholder := fmt.tprintf("Drafting with %s...", prov_name) if is_drafting_this_role else "Write or draft a concise, tailored cover letter..."
 	letter_empty := len(strings.trim_space(st.cover_letter_draft)) == 0
 	has_letter_file := st.has_cover_letter && len(strings.trim_space(st.cover_letter.file_path)) > 0
-	letter_file_name := os.base(st.cover_letter.file_path) if has_letter_file else "No cover letter file attached"
+	letter_file_name := sys.portable_basename(st.cover_letter.file_path) if has_letter_file else "No cover letter file attached"
 
 	letter_file_actions := make([dynamic]ui.Node, 0, 6, context.temp_allocator)
 	append(&letter_file_actions, ui.icon_view(&fc.sctx, .Folder, size = 14, color = p.fg2))
@@ -2178,7 +2178,7 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 				ui.row(
 					avocado_resting(44),
 					ui.col(
-						ui.text("GETTING STARTED", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.accent_fg}),
+						ui.text("GETTING STARTED", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
 						ui.text("Build your private shortlist", wrap = true, st = ui.Style{font_size = 19.0, font_id = fnt_bold, color = p.fg}),
 						ui.text(
 							"Run an AI-guided role search, paste a posting URL, attach your resume, or import an existing CSV / XLSX tracker.",
@@ -2202,12 +2202,15 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 						}),
 						cav.button(cav.Button_Props{
 							key      = "empty-add-url-btn",
-							label    = "+ Add / Import URL",
+							label    = "Add / Import URL",
 							icon     = .Plus,
 							variant  = .Secondary,
 							size     = .Compact,
 							on_click = ui.call(on_empty_add_url, st),
 						}),
+						st = ui.Style{gap = f32(8), align_items = .Center},
+					),
+					ui.row(
 						cav.button(cav.Button_Props{
 							key      = "empty-attach-resume-btn",
 							label    = "Attach Resume",
@@ -2216,9 +2219,6 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 							size     = .Compact,
 							on_click = ui.call(on_empty_attach_resume, st),
 						}),
-						st = ui.Style{gap = f32(8), align_items = .Center},
-					),
-					ui.row(
 						cav.button(cav.Button_Props{
 							key      = "empty-import-spreadsheet-btn",
 							label    = "Import CSV / XLSX",
@@ -2227,6 +2227,9 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 							size     = .Compact,
 							on_click = ui.call(on_empty_import_spreadsheet, st),
 						}),
+						st = ui.Style{gap = f32(8), align_items = .Center},
+					),
+					ui.row(
 						cav.button(cav.Button_Props{
 							key      = "empty-import-json-btn",
 							label    = "Import JSON",

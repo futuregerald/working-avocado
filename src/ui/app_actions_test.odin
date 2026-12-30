@@ -247,7 +247,7 @@ test_new_native_tools_blocklist_instructions_docs_and_taint :: proc(t: ^testing.
 	r_doc, p_doc := execute_app_tool_sync(&st, ai.Tool_Call{
 		id             = "d1",
 		name           = "search_app_docs",
-		arguments_json = `{"query":"wildcard blocklist"}`,
+		arguments_json = `{"query":"wildcard blocklist","section":"guide"}`,
 	}, context.allocator)
 	testing.expect(t, !r_doc.is_error)
 	testing.expect(t, strings.contains(r_doc.content, "Wildcard Blocklist"))
@@ -396,12 +396,21 @@ test_new_native_tools_url_import_spreadsheet_and_stale_audit :: proc(t: ^testing
 	r_imp, p_imp := execute_app_tool_sync(&st, ai.Tool_Call{
 		id             = "sp2",
 		name           = "import_spreadsheet_file",
-		arguments_json = fmt.tprintf(`{{"path":"%s","column_map_json":"{{\"company\":\"Org\",\"title\":\"Job Title\",\"apply_url\":\"Link\",\"comp_display\":\"Pay\"}}"}}`, csv_path),
+		arguments_json = fmt.tprintf(`{{"path":"%s","column_map_json":"{{\"company\":\"Org\",\"title\":\"Job Title\",\"apply_url\":\"Link\",\"compensation\":\"Pay\"}}"}}`, csv_path),
 	}, context.allocator)
 	testing.expectf(t, !r_imp.is_error, "import err=%s", r_imp.content)
 	testing.expect(t, strings.contains(r_imp.content, `"imported":1`))
 	ai.destroy_tool_result(&r_imp)
 	if len(p_imp) > 0 { delete(p_imp) }
+
+	r_int, p_int := execute_app_tool_sync(&st, ai.Tool_Call{
+		id             = "bad_int",
+		name           = "_internal_stale_audit_snapshot",
+		arguments_json = `{}`,
+	}, context.allocator)
+	testing.expect(t, r_int.is_error)
+	ai.destroy_tool_result(&r_int)
+	if len(p_int) > 0 { delete(p_int) }
 
 	closed_url := st.roles[0].apply_url
 	jnet.mock_on(&mock_http, .Head, closed_url, 404, "")

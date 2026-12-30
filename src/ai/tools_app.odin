@@ -204,7 +204,7 @@ app_mutation_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_De
 	defs[17] = Tool_Def{
 		name              = "import_role_from_url",
 		description       = "Fetch and extract a public HTTPS Ashby, Greenhouse, Lever, or company careers URL with SSRF protection, check blocklist/dedupe, score fit, and save to SQLite.",
-		input_schema_json = `{"type":"object","properties":{"url":{"type":"string"},"stage":{"type":"string","enum":["Up Next","Applied","Interviewing","Offer"]}},"required":["url"]}`,
+		input_schema_json = `{"type":"object","properties":{"url":{"type":"string"},"stage":{"type":"string","enum":["Up Next","Applied","Interviewing","Offer"]},"company_override":{"type":"string"},"title_override":{"type":"string"}},"required":["url"]}`,
 	}
 	defs[18] = Tool_Def{
 		name              = "update_agent_instructions",

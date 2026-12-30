@@ -137,6 +137,8 @@ test_wildcard_blocklist_matching :: proc(t: ^testing.T) {
 	testing.expect(t, !wildcard_match_ci("*.staffing.com", "staffing.com"))
 	testing.expect(t, wildcard_match_ci("*Recruiting*", "Apex Recruiting Group"))
 	testing.expect(t, wildcard_match_ci("Acme*", "acme cloud"))
+	testing.expect(t, wildcard_match_ci("BadCo", "  BadCo  "))
+	testing.expect(t, wildcard_match_ci("Bad*", "  BadCo LLC "))
 	testing.expect(t, wildcard_match_ci("*Intern*", "Software Engineering Intern"))
 	testing.expect(t, wildcard_match_ci("A?me", "Acme"))
 	testing.expect(t, !wildcard_match_ci("A?me", "Accme"))

@@ -313,3 +313,67 @@ test_search_app_docs_queries_and_sections :: proc(t: ^testing.T) {
 	testing.expect(t, len(r_toc) > 0 && len(r_toc) <= 4096)
 	testing.expect(t, strings.contains(r_toc, "Quick Start"))
 }
+
+@(private="file")
+Audit_Taint_Exec_State :: struct {
+	saw_after_web: [dynamic]bool,
+}
+
+@(private="file")
+audit_taint_exec_proc :: proc(
+	user: rawptr,
+	call: Tool_Call,
+	cancel_flag: ^bool,
+	allocator: mem.Allocator,
+) -> Tool_Result {
+	_ = cancel_flag
+	st := cast(^Audit_Taint_Exec_State)user
+	append(&st.saw_after_web, call.after_untrusted_web)
+	return Tool_Result{
+		tool_call_id = strings.clone(call.id, allocator),
+		content      = strings.clone(`{"ok":true}`, allocator),
+		is_error     = false,
+	}
+}
+
+@(test)
+test_direct_loop_clean_stale_audit_not_self_tainted_but_taints_following_calls :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	r1 := `{"id":"a1","content":[` +
+		`{"type":"tool_use","id":"ta1","name":"run_stale_link_audit","input":{"apply_closed":true}},` +
+		`{"type":"tool_use","id":"ta2","name":"run_stale_link_audit","input":{"apply_closed":true}}` +
+		`],"stop_reason":"tool_use"}`
+	r2 := `{"id":"a2","content":[{"type":"text","text":"Audit complete."}],"stop_reason":"end_turn"}`
+
+	resps := [2]string{r1, r2}
+	hst := Taint_HTTP_State{resps = resps[:]}
+	jnet.mock_on_handler(&mt, .Post, ANTHROPIC_MESSAGES_URL, taint_http_handler, &hst)
+
+	st := Audit_Taint_Exec_State{saw_after_web = make([dynamic]bool, 0, 4, context.allocator)}
+	defer delete(st.saw_after_web)
+	cap := Stream_Capture_Test{}
+	strings.builder_init_len_cap(&cap.sb, 0, 128, context.allocator)
+	defer strings.builder_destroy(&cap.sb)
+
+	cfg := Inference_Config{
+		provider = .Direct_Anthropic,
+		api_key  = strings.concatenate({"sk-", "ant-", "audit-taint-key"}, context.temp_allocator),
+	}
+	req := Prompt_Request{
+		system_prompt = "Test",
+		messages      = []Chat_Message{{role = .User, content = "Run stale audit"}},
+		tools         = all_app_tool_defs(context.temp_allocator),
+		max_tokens    = 256,
+	}
+	exec := Tool_Executor{user = &st, execute = audit_taint_exec_proc}
+	direct_run_prompt_with_tools(cfg, req, jnet.mock_transport_as_transport(&mt), nil, stream_capture_sink, &cap, exec, 3)
+
+	testing.expect_value(t, len(st.saw_after_web), 2)
+	testing.expect(t, !st.saw_after_web[0])
+	testing.expect(t, st.saw_after_web[1])
+}

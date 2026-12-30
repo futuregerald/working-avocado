@@ -133,6 +133,8 @@ App_State :: struct {
 	add_role_jd_draft:       string,
 	add_role_fetch_status:   string,
 	add_role_fetch_error:    bool,
+	add_role_modal_gen:      u64,
+	add_role_fetch_gen:      u64,
 
 	find_roles_tab_idx:       int,
 	find_roles_query_draft:   string,
@@ -1219,7 +1221,7 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 		} else if st.shortcuts_modal_open {
 			st.shortcuts_modal_open = false
 		} else if st.add_role_modal_open {
-			st.add_role_modal_open = false
+			app_state_close_add_role_modal(st)
 		} else if st.find_roles_modal_open {
 			st.find_roles_modal_open = false
 		} else if st.settings_modal_open {
@@ -1562,8 +1564,8 @@ app_state_build_role_context :: proc(st: ^App_State, mode: ai.Prompt_Mode, alloc
 	if st.has_profile_taste {
 		taste_txt = hunt.format_taste_summary_for_ai(st.profile_taste, context.temp_allocator)
 	}
-	res_base := os.base(st.primary_resume.file_path) if (st.has_primary_resume && len(strings.trim_space(st.primary_resume.file_path)) > 0) else ""
-	cl_base := os.base(st.cover_letter.file_path) if (st.has_cover_letter && len(strings.trim_space(st.cover_letter.file_path)) > 0) else ""
+	res_base := sys.portable_basename(st.primary_resume.file_path) if (st.has_primary_resume && len(strings.trim_space(st.primary_resume.file_path)) > 0) else ""
+	cl_base := sys.portable_basename(st.cover_letter.file_path) if (st.has_cover_letter && len(strings.trim_space(st.cover_letter.file_path)) > 0) else ""
 	ctx := ai.Role_Prompt_Context{
 		profile                = prof^ if pok else model.Profile{},
 		agent_instructions     = prof.agent_instructions if pok else "",
@@ -1667,6 +1669,8 @@ app_state_send_ask_prompt_with_mode :: proc(st: ^App_State, prompt: string, prom
 	st.ai_turn_profile_id = prof.id if has_prof else 0
 	st.ai_turn_mutations = 0
 	st.pending_profile_switch_id = 0
+	tool_bridge_cancel(&st.tool_bridge)
+	ai.session_cancel(&st.ai_session)
 	tool_bridge_reset_for_turn(&st.tool_bridge)
 
 	taste_txt := hunt.format_taste_summary_for_ai(st.profile_taste, context.temp_allocator) if st.has_profile_taste else ""
@@ -1705,6 +1709,15 @@ app_state_send_ask_prompt :: proc(st: ^App_State, prompt: string) {
 	app_state_send_ask_prompt_with_mode(st, prompt, prompt_mode)
 }
 
+app_state_close_add_role_modal :: proc(st: ^App_State) {
+	if st == nil { return }
+	st.add_role_modal_open = false
+	st.add_role_modal_gen += 1
+	if hunt.runner_status(&st.hunt_runner) == .Importing_URL {
+		hunt.runner_cancel(&st.hunt_runner)
+	}
+}
+
 app_state_open_add_role_modal :: proc(st: ^App_State) {
 	if st == nil { return }
 	close_settings_modal(st)
@@ -1714,6 +1727,10 @@ app_state_open_add_role_modal :: proc(st: ^App_State) {
 	st.ask_drawer_open = false
 	st.filter_popover_open = false
 	st.dock_stage_pop_open = false
+	st.add_role_modal_gen += 1
+	if hunt.runner_status(&st.hunt_runner) == .Importing_URL {
+		hunt.runner_cancel(&st.hunt_runner)
+	}
 	app_state_reset_add_role_drafts(st)
 	st.add_role_modal_open = true
 }
@@ -1722,7 +1739,9 @@ app_state_open_find_roles_modal :: proc(st: ^App_State, tab_idx := 0) {
 	if st == nil { return }
 	close_settings_modal(st)
 	st.shortcuts_modal_open = false
-	st.add_role_modal_open = false
+	if st.add_role_modal_open {
+		app_state_close_add_role_modal(st)
+	}
 	st.palette_open = false
 	st.ask_drawer_open = false
 	st.filter_popover_open = false
@@ -1787,6 +1806,7 @@ app_state_start_url_import :: proc(st: ^App_State, raw_url: string) -> bool {
 		dns_resolver_user = st.ai_session.dns_resolver_user,
 	}
 	if hunt.runner_start_import_url(&st.hunt_runner, prof.id, u, opts) {
+		st.add_role_fetch_gen = st.add_role_modal_gen
 		st.add_role_fetch_error = false
 		set_owned_str(&st.add_role_fetch_status, "Fetching posting details...", st.allocator)
 		return true
@@ -1826,6 +1846,13 @@ app_state_save_add_role_modal :: proc(st: ^App_State) -> bool {
 		msg := fmt.tprintf("Blocked by wildcard rule %q.", pat)
 		set_owned_str(&st.add_role_fetch_status, msg, st.allocator)
 		show_toast(st, "Role blocked by blocklist", msg, .Warning)
+		return false
+	}
+	if dup_id, is_dup, derr := store.find_duplicate_role_id(st.db_store, prof.id, comp, title, canon_url); db.error_ok(derr) && is_dup {
+		st.add_role_fetch_error = true
+		msg := fmt.tprintf("Duplicate role already exists (#%d).", dup_id)
+		set_owned_str(&st.add_role_fetch_status, msg, st.allocator)
+		show_toast(st, "Role already in workspace", msg, .Info)
 		return false
 	}
 
@@ -2689,7 +2716,7 @@ app_state_import_json_from_path :: proc(st: ^App_State, source_path: string) -> 
 		show_toast(st, "Could not save imported workspace JSON", "", .Warning)
 		return false
 	}
-	app_state_reload_roles(st)
+	app_state_reload_profiles(st)
 	show_toast(st, fmt.tprintf("Imported %d roles from JSON", imported), fmt.tprintf("%d skipped/duplicate · AI learning OFF", skipped), .Success)
 	return true
 }
@@ -2806,7 +2833,7 @@ app_state_restore_backup_from_path :: proc(st: ^App_State, source_path: string) 
 		show_toast(st, "Could not restore decrypted backup", "", .Warning)
 		return false
 	}
-	app_state_reload_roles(st)
+	app_state_reload_profiles(st)
 	show_toast(st, fmt.tprintf("Restored %d roles from encrypted backup", imported), fmt.tprintf("%d already present", skipped), .Success)
 	return true
 }
@@ -2944,7 +2971,7 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 
 	if outcome, ok := hunt.runner_poll_import_url(&st.hunt_runner); ok {
 		defer hunt.destroy_url_import_outcome(&outcome, st.allocator)
-		if pok && outcome.profile_id == prof.id {
+		if pok && outcome.profile_id == prof.id && st.add_role_modal_open && st.add_role_fetch_gen == st.add_role_modal_gen {
 			if outcome.ok {
 				if len(outcome.role.company) > 0 { set_owned_str(&st.add_role_company_draft, outcome.role.company, st.allocator) }
 				if len(outcome.role.title) > 0 { set_owned_str(&st.add_role_title_draft, outcome.role.title, st.allocator) }

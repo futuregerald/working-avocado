@@ -15,7 +15,7 @@ import "../sys"
 @(private="file")
 on_close_add_role_modal :: proc(user: rawptr) {
 	st := cast(^App_State)user
-	st.add_role_modal_open = false
+	app_state_close_add_role_modal(st)
 }
 
 @(private="file")
@@ -230,13 +230,17 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 			),
 			st = ui.Style{gap = f32(4), align_items = .Stretch},
 		),
-		st = ui.Style{gap = f32(10), align_items = .Stretch},
+		st = ui.Style{gap = f32(10), padding_right = f32(12), align_items = .Stretch},
 	)
+
+	fb_h := fc.window_size.y if (fc != nil && fc.window_size.y > 0) else f32(900)
+	scroll_h := clamp(fb_h - 220, f32(260), f32(520))
+	body := ui.scroll(body_inner, size = {532, scroll_h}, key = "add-role-modal-scroll")
 
 	return cav.modal_sheet(
 		st.add_role_modal_open,
 		"Add or Import Role",
-		body_inner,
+		body,
 		footer = ui.row(
 			cav.button(cav.Button_Props{
 				key      = "add-role-cancel-btn",

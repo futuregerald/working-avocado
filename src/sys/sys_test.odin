@@ -253,4 +253,8 @@ test_embedded_app_icon_png_decode_and_headless_noop :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(pixels), 128 * 128 * 4)
 
 	testing.expect(t, apply_app_window_icon(platform.Window_Handle{}))
+
+	testing.expect_value(t, portable_basename(`C:\Work\Docs\CoverLetter.pdf`), "CoverLetter.pdf")
+	testing.expect_value(t, portable_basename("/tmp/dir/Resume.pdf"), "Resume.pdf")
+	testing.expect_value(t, portable_basename("plain.pdf"), "plain.pdf")
 }

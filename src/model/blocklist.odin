@@ -15,13 +15,14 @@ wildcard_match_ci :: proc(pattern: string, text: string) -> bool {
 	if len(pat) == 0 {
 		return false
 	}
+	trimmed_text := strings.trim_space(text)
 	pi := 0
 	ti := 0
 	star_pi := -1
 	star_ti := 0
 
-	for ti < len(text) {
-		if pi < len(pat) && (pat[pi] == '?' || ascii_lower_byte(pat[pi]) == ascii_lower_byte(text[ti])) {
+	for ti < len(trimmed_text) {
+		if pi < len(pat) && (pat[pi] == '?' || ascii_lower_byte(pat[pi]) == ascii_lower_byte(trimmed_text[ti])) {
 			pi += 1
 			ti += 1
 		} else if pi < len(pat) && pat[pi] == '*' {

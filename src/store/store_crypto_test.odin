@@ -468,3 +468,62 @@ test_blocklist_and_agent_instructions_crud_and_isolation :: proc(t: ^testing.T) 
 	too_long := strings.repeat("a", 9000, context.temp_allocator)
 	testing.expect(t, !db.error_ok(update_profile_agent_instructions(s, pid_a, too_long)))
 }
+
+@(test)
+test_v5_plaintext_migration_and_encrypted_profile_creation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	db_path := "/tmp/wa-v5-mig-test.db"
+	_ = os.remove(db_path)
+	_ = os.remove(fmt.tprintf("%s-wal", db_path))
+	_ = os.remove(fmt.tprintf("%s-shm", db_path))
+	defer {
+		_ = os.remove(db_path)
+		_ = os.remove(fmt.tprintf("%s-wal", db_path))
+		_ = os.remove(fmt.tprintf("%s-shm", db_path))
+	}
+
+	s_plain, err0 := open_store(db_path)
+	testing.expect(t, db.error_ok(err0))
+	pid, perr := create_profile(s_plain, "Legacy User", "Director")
+	testing.expect(t, db.error_ok(perr))
+	rid, rerr := create_role(s_plain, pid, model.Role{company = "Acme", title = "Director", apply_url = "https://jobs.example.com/acme?utm_source=x"})
+	testing.expect(t, db.error_ok(rerr))
+
+	legacy_cl_path := "/tmp/LEGACY_CL_PATH_CANARY_901.pdf"
+	legacy_instr := "LEGACY_AGENT_INSTRUCTIONS_CANARY_902"
+	testing.expect(t, db.error_ok(upsert_cover_letter(s_plain, pid, rid, "Plain body", true)))
+	testing.expect(t, db.error_ok(set_cover_letter_file_path(s_plain, pid, rid, legacy_cl_path)))
+	testing.expect(t, db.error_ok(update_profile_agent_instructions(s_plain, pid, legacy_instr)))
+	close_store(s_plain)
+
+	cipher := make_test_cipher(0x5A)
+	defer sec.cipher_destroy(&cipher)
+	s_enc, err1 := open_store(db_path, nil, context.allocator, &cipher)
+	testing.expect(t, db.error_ok(err1))
+	mig_cnt, mig_err := migrate_encrypt_plaintext(s_enc)
+	testing.expect(t, db.error_ok(mig_err) && mig_cnt >= 2)
+
+	cl, cl_found, cl_err := get_cover_letter(s_enc, pid, rid)
+	testing.expect(t, db.error_ok(cl_err) && cl_found)
+	testing.expect_value(t, cl.file_path, legacy_cl_path)
+	model.destroy_cover_letter(&cl)
+
+	profs, lerr := list_profiles(s_enc)
+	testing.expect(t, db.error_ok(lerr) && len(profs) == 1)
+	testing.expect_value(t, profs[0].agent_instructions, legacy_instr)
+	model.destroy_profile(&profs[0])
+	delete(profs)
+
+	pid_new, pn_err := create_profile(s_enc, "Encrypted New User", "VP")
+	testing.expect(t, db.error_ok(pn_err))
+	ev, ev_ok, ev_err := db.query_one(int, s_enc.conn, "SELECT enc_version FROM profiles WHERE id = ?", db.arg(pid_new))
+	testing.expect(t, db.error_ok(ev_err) && ev_ok && ev == 1)
+
+	dup_id, dup_ok, dup_err := find_duplicate_role_id(s_enc, pid, "Other", "Other", "https://jobs.example.com/acme")
+	testing.expect(t, db.error_ok(dup_err) && dup_ok && dup_id == rid)
+
+	close_store(s_enc)
+	canaries := [2]string{legacy_cl_path, legacy_instr}
+	assert_file_has_no_canary(t, db_path, canaries[:])
+}

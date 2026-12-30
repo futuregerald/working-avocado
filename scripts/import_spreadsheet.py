@@ -112,6 +112,31 @@ def read_zip_member_bounded(zf, member_name, state):
     return data
 
 
+def parse_xml_strict(raw):
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff", b"\xff\xfe\x00\x00")):
+        fail("XLSX XML uses disallowed UTF-16/UTF-32 encoding")
+    if b"\x00" in raw:
+        fail("XLSX XML contains disallowed NUL bytes")
+    if XML_DOCTYPE_RE.search(raw):
+        fail("XLSX contains disallowed XML DOCTYPE/ENTITY declarations")
+    parser = ET.XMLParser()
+    expat = getattr(parser, "parser", None)
+    if expat is not None:
+        def _reject(*_args, **_kwargs):
+            fail("XLSX contains disallowed XML DOCTYPE/ENTITY declarations")
+        expat.StartDoctypeDeclHandler = _reject
+        expat.EntityDeclHandler = _reject
+        expat.UnparsedEntityDeclHandler = _reject
+        expat.ExternalEntityRefHandler = _reject
+    try:
+        parser.feed(raw)
+        return parser.close()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        fail("Failed to parse XLSX XML: " + str(exc))
+
+
 def strip_ns(tag):
     if "}" in tag:
         return tag.split("}", 1)[1]
@@ -123,7 +148,7 @@ def parse_xlsx_shared_strings(zf, member_map, state):
     if key not in member_map:
         return []
     raw = read_zip_member_bounded(zf, member_map[key], state)
-    root = ET.fromstring(raw)
+    root = parse_xml_strict(raw)
     strings_out = []
     for elem in root:
         if strip_ns(elem.tag) != "si":
@@ -172,7 +197,7 @@ def parse_xlsx_sheets(path, requested_sheet=None):
         rels_key = "xl/_rels/workbook.xml.rels"
         if rels_key in member_map:
             rels_xml = read_zip_member_bounded(zf, member_map[rels_key], state)
-            rels_root = ET.fromstring(rels_xml)
+            rels_root = parse_xml_strict(rels_xml)
             for rel in rels_root:
                 if strip_ns(rel.tag) != "Relationship":
                     continue
@@ -182,7 +207,7 @@ def parse_xlsx_sheets(path, requested_sheet=None):
                     rels[rid] = normalize_xlsx_target(target)
 
         wb_xml = read_zip_member_bounded(zf, member_map["xl/workbook.xml"], state)
-        wb_root = ET.fromstring(wb_xml)
+        wb_root = parse_xml_strict(wb_xml)
         sheet_defs = []
         for elem in wb_root.iter():
             if strip_ns(elem.tag) != "sheet":
@@ -221,7 +246,7 @@ def parse_xlsx_sheets(path, requested_sheet=None):
 
         shared_strings = parse_xlsx_shared_strings(zf, member_map, state)
         sheet_xml = read_zip_member_bounded(zf, member_map[target_key], state)
-        sheet_root = ET.fromstring(sheet_xml)
+        sheet_root = parse_xml_strict(sheet_xml)
 
         rows = []
         for row_elem in sheet_root.iter():

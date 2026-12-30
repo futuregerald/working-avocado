@@ -330,7 +330,10 @@ CREATE TABLE IF NOT EXISTS blocklist_rules (
 );
 
 CREATE INDEX IF NOT EXISTS idx_blocklist_rules_profile
-	ON blocklist_rules(profile_id, enabled DESC, id ASC);`
+	ON blocklist_rules(profile_id, enabled DESC, id ASC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_blocklist_rules_unique_ci
+	ON blocklist_rules(profile_id, scope, LOWER(pattern));`
 
 schema_version :: proc(conn: ^db.DB) -> (int, db.Error) {
 	if conn == nil {

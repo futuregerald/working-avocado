@@ -1078,12 +1078,12 @@ direct_run_prompt_with_tools :: proc(
 				})
 				continue
 			}
-			if is_untrusted_web_tool(tc.name) {
-				saw_untrusted_web = true
-			}
 			eff_tc := tc
 			eff_tc.after_untrusted_web = saw_untrusted_web
 			eff_tc.origin = .Direct
+			if is_untrusted_web_tool(tc.name) {
+				saw_untrusted_web = true
+			}
 			if is_mutation_tool(tc.name) {
 				if mutations_used >= MAX_MUTATIONS_PER_TURN {
 					wrapped := wrap_untrusted_web_data("Mutation skipped: maximum 8 mutations per turn reached", tc.name, context.allocator)

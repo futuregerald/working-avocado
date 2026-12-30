@@ -1113,12 +1113,12 @@ acp_run_prompt :: proc(
 				fmt.sbprintf(&res_sb, "<working_avocado_action_result name=\"%s\" error=\"true\">Tool limit reached for this turn.</working_avocado_action_result>\n", safe_attr)
 				continue
 			}
-			if is_untrusted_web_tool(tc.name) {
-				saw_untrusted_web = true
-			}
 			eff_tc := tc
 			eff_tc.after_untrusted_web = saw_untrusted_web
 			eff_tc.origin = .ACP
+			if is_untrusted_web_tool(tc.name) {
+				saw_untrusted_web = true
+			}
 			if is_mutation_tool(tc.name) {
 				if mutations_used >= MAX_MUTATIONS_PER_TURN {
 					fmt.sbprintf(&res_sb, "<working_avocado_action_result name=\"%s\" error=\"true\">Mutation limit reached (max 8 per turn).</working_avocado_action_result>\n", safe_attr)

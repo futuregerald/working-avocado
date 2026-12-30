@@ -380,10 +380,13 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 
 	sort_opts := [5]string{"Best match", "Newest first", "Highest pay", "Company A-Z", "Stage"}
 	hunting_now := hunt.runner_status(&st.hunt_runner) == .Hunting
+	compact_queue := queue_w < 340
+	search_btn_lbl := "Hunting..." if hunting_now else ("Search Roles" if compact_queue else "Search for Roles")
+	sort_select_w: f32 = 112 if compact_queue else 128
 	discover_sort_row := ui.row(
 		cav.button(cav.Button_Props{
 			key      = "queue-find-roles-btn",
-			label    = "Hunting..." if hunting_now else "Search for Roles",
+			label    = search_btn_lbl,
 			icon     = .Search,
 			variant  = .Secondary,
 			size     = .Compact,
@@ -394,11 +397,11 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 			model.sort_by_label(st.filter.sort),
 			sort_opts[:],
 			on_change  = ui.String_Binding{on_change = on_sort_change, user = st},
-			width      = 128,
+			width      = sort_select_w,
 			key        = "queue-sort-select",
 			a11y_label = "Sort roles",
 		),
-		st = ui.Style{gap = f32(8), align_items = .Center},
+		st = ui.Style{gap = f32(6), align_items = .Center},
 	)
 	whisper_row := ui.row(
 		ui.text(whisper_txt, max_width = inner_w, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, color = p.fg_mute}),
