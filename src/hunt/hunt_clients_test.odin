@@ -293,3 +293,81 @@ test_html_jd_extraction_and_source_discovery :: proc(t: ^testing.T) {
 	testing.expect(t, found_careers)
 	testing.expect(t, !found_embed)
 }
+
+@(test)
+test_extract_role_from_ats_and_careers_urls_and_ssrf_block :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	gh_ref := parse_ats_posting_url("https://boards.greenhouse.io/northstar-cloud/jobs/445566?utm_source=x")
+	testing.expect(t, gh_ref.matched)
+	testing.expect_value(t, gh_ref.kind, model.Job_Source_Kind.Greenhouse)
+	testing.expect_value(t, gh_ref.slug, "northstar-cloud")
+	testing.expect_value(t, gh_ref.posting_id, "445566")
+
+	lv_ref := parse_ats_posting_url("https://jobs.lever.co/vela-sys/99ab-12cd")
+	testing.expect(t, lv_ref.matched)
+	testing.expect_value(t, lv_ref.kind, model.Job_Source_Kind.Lever)
+	testing.expect_value(t, lv_ref.slug, "vela-sys")
+	testing.expect_value(t, lv_ref.posting_id, "99ab-12cd")
+
+	ash_ref := parse_ats_posting_url("https://jobs.ashbyhq.com/meadow-cloud/job-uuid-42/application")
+	testing.expect(t, ash_ref.matched)
+	testing.expect_value(t, ash_ref.kind, model.Job_Source_Kind.Ashby)
+	testing.expect_value(t, ash_ref.slug, "meadow-cloud")
+	testing.expect_value(t, ash_ref.posting_id, "job-uuid-42")
+
+	bad_ref := parse_ats_posting_url("https://boards.greenhouse.io/../bad/jobs/123")
+	testing.expect(t, !bad_ref.matched)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://boards-api.greenhouse.io/v1/boards/northstar-cloud/jobs/445566?content=true",
+		200,
+		`{"title":"Director of Platform","absolute_url":"https://boards.greenhouse.io/northstar-cloud/jobs/445566","location":{"name":"Remote (US)"},"content":"<p>Lead platform engineering ($300,000 - $340,000).</p>"}`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://careers.example.com/roles/vp-eng",
+		200,
+		`<html><head><title>VP Engineering | Example Co</title></head><body><h1>VP Engineering</h1><p>Remote US leadership role ($320k - $360k).</p></body></html>`,
+	)
+
+	pub := [1]net.Address{net.IP4_Address{93, 184, 216, 34}}
+	entries := [2]Test_DNS_Entry{
+		{host = "boards-api.greenhouse.io", addrs = pub[:]},
+		{host = "careers.example.com", addrs = pub[:]},
+	}
+	dns := Test_DNS{entries = entries[:]}
+
+	opts := Fetch_Options{
+		transport         = jnet.mock_transport_as_transport(&mt),
+		dns_resolver      = test_dns_resolve,
+		dns_resolver_user = &dns,
+	}
+
+	r_gh, s_gh, e_gh, ok_gh := fetch_and_extract_role_from_url("https://boards.greenhouse.io/northstar-cloud/jobs/445566", opts)
+	defer destroy_discovered_role(&r_gh)
+	defer free_sources(s_gh)
+	defer if len(e_gh) > 0 { delete(e_gh) }
+	testing.expectf(t, ok_gh, "gh url extract failed: %s", e_gh)
+	testing.expect_value(t, r_gh.title, "Director of Platform")
+	testing.expect_value(t, r_gh.pay_max_k, 340)
+
+	r_web, s_web, e_web, ok_web := fetch_and_extract_role_from_url("https://careers.example.com/roles/vp-eng", opts)
+	defer destroy_discovered_role(&r_web)
+	defer free_sources(s_web)
+	defer if len(e_web) > 0 { delete(e_web) }
+	testing.expectf(t, ok_web, "careers url extract failed: %s", e_web)
+	testing.expect_value(t, r_web.title, "VP Engineering")
+	testing.expect_value(t, r_web.company, "Example Co")
+
+	_, _, e_ssrf, ok_ssrf := fetch_and_extract_role_from_url("http://127.0.0.1:8080/internal", opts)
+	defer if len(e_ssrf) > 0 { delete(e_ssrf) }
+	testing.expect(t, !ok_ssrf)
+}

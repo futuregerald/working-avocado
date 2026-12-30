@@ -15,8 +15,9 @@ MAX_CSV_IMPORT_ROWS     :: 10_000
 MAX_JSON_IMPORT_BYTES   :: 32 * 1024 * 1024
 MAX_JSON_IMPORT_ROLES   :: 10_000
 MAX_JSON_IMPORT_RESUMES :: 256
-MAX_JSON_IMPORT_SOURCES :: 2_000
-MAX_JSON_ITEMS_PER_ROLE :: 2_000
+MAX_JSON_IMPORT_SOURCES         :: 2_000
+MAX_JSON_IMPORT_BLOCKLIST_RULES :: 500
+MAX_JSON_ITEMS_PER_ROLE         :: 2_000
 
 @(private="file")
 strip_utf8_bom :: proc(s: string) -> string {
@@ -621,7 +622,7 @@ encode_workspace_json :: proc(
 	strings.builder_init_len_cap(&sb, 0, len(snap.roles) * 512 + 1024, allocator)
 	strings.write_byte(&sb, '{')
 	jnet.json_write_string_field(&sb, "format", EXPORT_JSON_VERSION, false)
-	jnet.json_write_int_field(&sb, "schema_version", i64(snap.schema_version if snap.schema_version > 0 else 4), true)
+	jnet.json_write_int_field(&sb, "schema_version", i64(snap.schema_version if snap.schema_version > 0 else 5), true)
 	jnet.json_write_string_field(&sb, "exported_at", snap.exported_at, true)
 
 	strings.write_string(&sb, `,"profile":{`)
@@ -631,6 +632,7 @@ encode_workspace_json :: proc(
 	jnet.json_write_string_field(&sb, "email", snap.profile.email, true)
 	jnet.json_write_string_field(&sb, "monogram", snap.profile.monogram, true)
 	jnet.json_write_string_field(&sb, "subtitle", snap.profile.subtitle, true)
+	jnet.json_write_string_field(&sb, "agent_instructions", snap.profile.agent_instructions, true)
 	jnet.json_write_int_field(&sb, "quote_idx", i64(snap.profile.quote_idx), true)
 	strings.write_byte(&sb, '}')
 
@@ -656,6 +658,18 @@ encode_workspace_json :: proc(
 		jnet.json_write_string_field(&sb, "label", src.label, true)
 		jnet.json_write_bool_field(&sb, "enabled", src.enabled, true)
 		jnet.json_write_bool_field(&sb, "auto_discovered", src.auto_discovered, true)
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_byte(&sb, ']')
+
+	strings.write_string(&sb, `,"blocklist_rules":[`)
+	for rule, i in snap.blocklist_rules {
+		if i > 0 { strings.write_byte(&sb, ',') }
+		strings.write_byte(&sb, '{')
+		jnet.json_write_string_field(&sb, "scope", model.blocklist_scope_label(rule.scope), false)
+		jnet.json_write_string_field(&sb, "pattern", rule.pattern, true)
+		jnet.json_write_string_field(&sb, "note", rule.note, true)
+		jnet.json_write_bool_field(&sb, "enabled", rule.enabled, true)
 		strings.write_byte(&sb, '}')
 	}
 	strings.write_byte(&sb, ']')
@@ -727,6 +741,7 @@ encode_workspace_json :: proc(
 		if entry.has_cover_letter {
 			strings.write_string(&sb, `,"cover_letter":{`)
 			jnet.json_write_string_field(&sb, "body", entry.cover_letter.body, false)
+			jnet.json_write_string_field(&sb, "file_path", entry.cover_letter.file_path, true)
 			jnet.json_write_bool_field(&sb, "saved", entry.cover_letter.saved, true)
 			strings.write_byte(&sb, '}')
 		}
@@ -797,10 +812,11 @@ read_owned_str_field :: proc(sc: ^jnet.JSON_Scanner, dst: ^string, alloc: mem.Al
 }
 
 @(private="file")
-parse_role_entry_json :: proc(sc: ^jnet.JSON_Scanner, alloc: mem.Allocator) -> (entry: model.Role_Snapshot_Entry, err_msg: string, ok: bool) {
+parse_role_entry_json :: proc(sc: ^jnet.JSON_Scanner, alloc: mem.Allocator) -> (model.Role_Snapshot_Entry, string, bool) {
 	if !jnet.json_expect_byte(sc, '{') {
 		return {}, strings.clone("Expected role object", alloc), false
 	}
+	entry: model.Role_Snapshot_Entry
 	notes := make([dynamic]model.Role_Note, 0, 0, alloc)
 	vault := make([dynamic]model.Offer_Vault_Item, 0, 0, alloc)
 	preps := make([dynamic]model.Prep_Item, 0, 0, alloc)
@@ -898,6 +914,11 @@ parse_role_entry_json :: proc(sc: ^jnet.JSON_Scanner, alloc: mem.Allocator) -> (
 			for ck, ch := jnet.json_object_next(sc, &fc, context.temp_allocator); ch; ck, ch = jnet.json_object_next(sc, &fc, context.temp_allocator) {
 				switch ck {
 				case "body":  if !read_owned_str_field(sc, &entry.cover_letter.body, alloc) { return {}, strings.clone("Invalid cover_letter body", alloc), false }
+				case "file_path":
+					if !read_owned_str_field(sc, &entry.cover_letter.file_path, alloc) { return {}, strings.clone("Invalid cover_letter file_path", alloc), false }
+					if !is_safe_import_file_path(entry.cover_letter.file_path) {
+						return {}, strings.clone("Unsafe path traversal in cover_letter file_path", alloc), false
+					}
 				case "saved": if b, bok := jnet.json_read_bool(sc); bok { entry.cover_letter.saved = b } else { return {}, strings.clone("Invalid cover_letter saved", alloc), false }
 				case:         if !jnet.json_skip_value(sc) { return {}, strings.clone("Malformed cover_letter field", alloc), false }
 				}
@@ -994,7 +1015,7 @@ parse_role_entry_json :: proc(sc: ^jnet.JSON_Scanner, alloc: mem.Allocator) -> (
 decode_workspace_json :: proc(
 	raw: string,
 	allocator := context.allocator,
-) -> (snap: model.Workspace_Snapshot, err_msg: string, ok: bool) {
+) -> (model.Workspace_Snapshot, string, bool) {
 	if len(raw) == 0 {
 		return {}, strings.clone("JSON export is empty", allocator), false
 	}
@@ -1007,8 +1028,10 @@ decode_workspace_json :: proc(
 		return {}, strings.clone("Expected JSON object at root", allocator), false
 	}
 
+	snap: model.Workspace_Snapshot
 	resumes := make([dynamic]model.Resume_Record, 0, 0, allocator)
 	sources := make([dynamic]model.Job_Source, 0, 0, allocator)
+	blocklist := make([dynamic]model.Blocklist_Rule, 0, 0, allocator)
 	roles := make([dynamic]model.Role_Snapshot_Entry, 0, 0, allocator)
 
 	cleanup := true
@@ -1017,10 +1040,13 @@ decode_workspace_json :: proc(
 		delete(resumes)
 		for i in 0 ..< len(sources) { model.destroy_job_source(&sources[i], allocator) }
 		delete(sources)
+		for i in 0 ..< len(blocklist) { model.destroy_blocklist_rule(&blocklist[i], allocator) }
+		delete(blocklist)
 		for i in 0 ..< len(roles) { model.destroy_role_snapshot_entry(&roles[i], allocator) }
 		delete(roles)
 		snap.resumes = nil
 		snap.job_sources = nil
+		snap.blocklist_rules = nil
 		snap.roles = nil
 		model.destroy_workspace_snapshot(&snap, allocator)
 	}
@@ -1055,8 +1081,13 @@ decode_workspace_json :: proc(
 				case "first_name":   if !read_owned_str_field(&sc, &snap.profile.first_name, allocator) { return {}, strings.clone("Invalid first_name", allocator), false }
 				case "email":        if !read_owned_str_field(&sc, &snap.profile.email, allocator) { return {}, strings.clone("Invalid email", allocator), false }
 				case "monogram":     if !read_owned_str_field(&sc, &snap.profile.monogram, allocator) { return {}, strings.clone("Invalid monogram", allocator), false }
-				case "subtitle":     if !read_owned_str_field(&sc, &snap.profile.subtitle, allocator) { return {}, strings.clone("Invalid subtitle", allocator), false }
-				case "quote_idx":    if v, vok := jnet.json_read_i64(&sc); vok { snap.profile.quote_idx = int(v) } else { return {}, strings.clone("Invalid quote_idx", allocator), false }
+				case "subtitle":           if !read_owned_str_field(&sc, &snap.profile.subtitle, allocator) { return {}, strings.clone("Invalid subtitle", allocator), false }
+				case "agent_instructions":
+					if !read_owned_str_field(&sc, &snap.profile.agent_instructions, allocator) { return {}, strings.clone("Invalid agent_instructions", allocator), false }
+					if len(snap.profile.agent_instructions) > 8192 {
+						return {}, strings.clone("agent_instructions exceeds 8192 byte limit", allocator), false
+					}
+				case "quote_idx":          if v, vok := jnet.json_read_i64(&sc); vok { snap.profile.quote_idx = int(v) } else { return {}, strings.clone("Invalid quote_idx", allocator), false }
 				case:                if !jnet.json_skip_value(&sc) { return {}, strings.clone("Malformed profile field", allocator), false }
 				}
 			}
@@ -1113,6 +1144,61 @@ decode_workspace_json :: proc(
 				}
 				append(&sources, js)
 			}
+		case "blocklist_rules":
+			if !jnet.json_expect_byte(&sc, '[') { return {}, strings.clone("Invalid blocklist_rules array", allocator), false }
+			fbl := true
+			for jnet.json_array_next(&sc, &fbl) {
+				if len(blocklist) >= MAX_JSON_IMPORT_BLOCKLIST_RULES {
+					return {}, strings.clone("JSON export exceeds maximum blocklist rules count", allocator), false
+				}
+				if !jnet.json_expect_byte(&sc, '{') { return {}, strings.clone("Invalid blocklist rule object", allocator), false }
+				rule := model.Blocklist_Rule{enabled = true}
+				fblo := true
+				for bk, bh := jnet.json_object_next(&sc, &fblo, context.temp_allocator); bh; bk, bh = jnet.json_object_next(&sc, &fblo, context.temp_allocator) {
+					switch bk {
+					case "scope":
+						if s, sok := jnet.json_read_string(&sc, context.temp_allocator); sok {
+							parsed_sc, sc_ok := model.blocklist_scope_from_label(s)
+							if !sc_ok {
+								model.destroy_blocklist_rule(&rule, allocator)
+								return {}, strings.clone("Invalid blocklist rule scope", allocator), false
+							}
+							rule.scope = parsed_sc
+						} else {
+							model.destroy_blocklist_rule(&rule, allocator)
+							return {}, strings.clone("Invalid blocklist rule scope", allocator), false
+						}
+					case "pattern":
+						if !read_owned_str_field(&sc, &rule.pattern, allocator) {
+							model.destroy_blocklist_rule(&rule, allocator)
+							return {}, strings.clone("Invalid blocklist rule pattern", allocator), false
+						}
+					case "note":
+						if !read_owned_str_field(&sc, &rule.note, allocator) {
+							model.destroy_blocklist_rule(&rule, allocator)
+							return {}, strings.clone("Invalid blocklist rule note", allocator), false
+						}
+					case "enabled":
+						if b, bok := jnet.json_read_bool(&sc); bok {
+							rule.enabled = b
+						} else {
+							model.destroy_blocklist_rule(&rule, allocator)
+							return {}, strings.clone("Invalid blocklist rule enabled", allocator), false
+						}
+					case:
+						if !jnet.json_skip_value(&sc) {
+							model.destroy_blocklist_rule(&rule, allocator)
+							return {}, strings.clone("Malformed blocklist rule field", allocator), false
+						}
+					}
+				}
+				pat_t := strings.trim_space(rule.pattern)
+				if len(pat_t) == 0 || len(pat_t) > 256 || sys.has_control_bytes(pat_t) || len(rule.note) > 256 || sys.has_control_bytes(rule.note) {
+					model.destroy_blocklist_rule(&rule, allocator)
+					return {}, strings.clone("Invalid blocklist pattern in JSON export", allocator), false
+				}
+				append(&blocklist, rule)
+			}
 		case "taste":
 			if !jnet.json_expect_byte(&sc, '{') { return {}, strings.clone("Invalid taste object", allocator), false }
 			snap.has_taste = true
@@ -1161,6 +1247,7 @@ decode_workspace_json :: proc(
 
 	if len(resumes) > 0 { snap.resumes = resumes[:] } else { delete(resumes) }
 	if len(sources) > 0 { snap.job_sources = sources[:] } else { delete(sources) }
+	if len(blocklist) > 0 { snap.blocklist_rules = blocklist[:] } else { delete(blocklist) }
 	if len(roles) > 0 { snap.roles = roles[:] } else { delete(roles) }
 	cleanup = false
 	return snap, "", true

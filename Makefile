@@ -1,13 +1,19 @@
 JATELO_DIR ?= ../jatelo
 BIN := build/working-avocado
 
-.PHONY: build build-release test test-cross-os smoke bench run run-demo clean
+.PHONY: build build-release icon bundle test test-cross-os smoke bench run run-demo clean
 
 build:
 	JATELO_DIR="$(JATELO_DIR)" ./scripts/build.sh
 
 build-release:
 	JATELO_DIR="$(JATELO_DIR)" ./scripts/build.sh --release
+
+icon:
+	./scripts/build_icon.sh
+
+bundle:
+	JATELO_DIR="$(JATELO_DIR)" ./scripts/bundle_macos.sh
 
 test:
 	JATELO_DIR="$(JATELO_DIR)" ./scripts/test.sh

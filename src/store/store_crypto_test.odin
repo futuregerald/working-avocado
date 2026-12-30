@@ -340,3 +340,190 @@ test_settings_rejects_secret_keys_and_persists_ai_prefs :: proc(t: ^testing.T) {
 	testing.expect_value(t, loaded.allow_local_endpoint, true)
 	testing.expect_value(t, loaded.op_secret_ref, "op://Private/OpenAI/credential")
 }
+
+@(test)
+test_cover_letter_file_attachment_crypto_and_isolation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	db_path := fmt.tprintf("/tmp/wa-cl-file-test-%d.db", os.get_pid())
+	cleanup_db_files(db_path)
+	defer cleanup_db_files(db_path)
+
+	cipher := make_test_cipher(0x63)
+	defer sec.cipher_destroy(&cipher)
+
+	s, err := open_store(db_path, nil, context.allocator, &cipher)
+	testing.expect(t, db.error_ok(err))
+
+	pid_a, _ := create_profile(s, "Alice", "Director")
+	pid_b, _ := create_profile(s, "Bob", "Staff")
+	rid_a, _ := create_role(s, pid_a, model.Role{company = "Northstar", title = "Director Eng", fit_score = 92})
+
+	cl_path := "/tmp/canary_cover_letter_file_7788.pdf"
+	cl_body := "CANARY_CL_BODY_7789"
+	instr := "CANARY_AGENT_INSTRUCTIONS_7790"
+
+	testing.expect(t, db.error_ok(set_cover_letter_file_path(s, pid_a, rid_a, "")))
+	testing.expect(t, !db.error_ok(set_cover_letter_file_path(s, pid_b, rid_a, cl_path)))
+	testing.expect(t, db.error_ok(set_cover_letter_file_path(s, pid_a, rid_a, cl_path)))
+
+	ids1, iderr1 := list_cover_letter_role_ids(s, pid_a)
+	testing.expect(t, db.error_ok(iderr1))
+	defer delete(ids1)
+	testing.expect_value(t, len(ids1), 1)
+
+	testing.expect(t, db.error_ok(upsert_cover_letter(s, pid_a, rid_a, cl_body, true)))
+	cl1, found1, gerr1 := get_cover_letter(s, pid_a, rid_a)
+	testing.expect(t, db.error_ok(gerr1) && found1)
+	testing.expect_value(t, cl1.body, cl_body)
+	testing.expect_value(t, cl1.file_path, cl_path)
+	testing.expect_value(t, cl1.saved, true)
+	model.destroy_cover_letter(&cl1)
+
+	testing.expect(t, db.error_ok(set_cover_letter_file_path(s, pid_a, rid_a, "")))
+	cl2, found2, gerr2 := get_cover_letter(s, pid_a, rid_a)
+	testing.expect(t, db.error_ok(gerr2) && found2)
+	testing.expect_value(t, cl2.body, cl_body)
+	testing.expect_value(t, cl2.file_path, "")
+	model.destroy_cover_letter(&cl2)
+
+	testing.expect(t, db.error_ok(set_cover_letter_file_path(s, pid_a, rid_a, cl_path)))
+	testing.expect(t, db.error_ok(update_profile_agent_instructions(s, pid_a, instr)))
+
+	profs, perr := list_profiles(s)
+	testing.expect(t, db.error_ok(perr))
+	defer {
+		for i in 0 ..< len(profs) { model.destroy_profile(&profs[i]) }
+		delete(profs)
+	}
+	testing.expect_value(t, profs[0].agent_instructions, instr)
+	testing.expect_value(t, profs[1].agent_instructions, "")
+
+	close_store(s)
+	canaries := [3]string{cl_path, cl_body, instr}
+	assert_file_has_no_canary(t, db_path, canaries[:])
+}
+
+@(test)
+test_blocklist_and_agent_instructions_crud_and_isolation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer close_store(s)
+
+	pid_a, _ := create_profile(s, "Profile A", "Director")
+	pid_b, _ := create_profile(s, "Profile B", "Staff")
+
+	r1, ins1, e1 := upsert_blocklist_rule(s, pid_a, model.Blocklist_Rule{
+		scope   = .Domain,
+		pattern = "*.staffing.com",
+		note    = "No agencies",
+		enabled = true,
+	})
+	testing.expect(t, db.error_ok(e1) && ins1 && r1 > 0)
+
+	r2, ins2, e2 := upsert_blocklist_rule(s, pid_a, model.Blocklist_Rule{
+		scope   = .Company,
+		pattern = "*Recruiting*",
+		enabled = true,
+	})
+	testing.expect(t, db.error_ok(e2) && ins2 && r2 > 0)
+
+	testing.expect(t, !db.error_ok(set_blocklist_rule_enabled(s, pid_b, r1, false)))
+	testing.expect(t, !db.error_ok(delete_blocklist_rule(s, pid_b, r1)))
+
+	b_rules, berr := list_blocklist_rules(s, pid_b)
+	testing.expect(t, db.error_ok(berr))
+	testing.expect_value(t, len(b_rules), 0)
+
+	incoming := [2]model.Role{
+		{company = "AgencyCo", title = "Director", apply_url = "https://jobs.staffing.com/1"},
+		{company = "GoodCo", title = "Director", apply_url = "https://jobs.goodco.example.com/1"},
+	}
+	new_cnt, _, herr := apply_hunt_batch(s, pid_a, nil, nil, incoming[:])
+	testing.expect(t, db.error_ok(herr))
+	testing.expect_value(t, new_cnt, 1)
+
+	csv_in := [2]model.CSV_Role_Import{
+		{role = model.Role{company = "Apex Recruiting", title = "VP Eng"}},
+		{role = model.Role{company = "CleanCo", title = "VP Eng"}},
+	}
+	imp, dup_s, blk_s, cerr := import_csv_roles_batch_detailed(s, pid_a, csv_in[:])
+	testing.expect(t, db.error_ok(cerr))
+	testing.expect_value(t, imp, 1)
+	testing.expect_value(t, dup_s, 0)
+	testing.expect_value(t, blk_s, 1)
+
+	testing.expect(t, db.error_ok(set_blocklist_rule_enabled(s, pid_a, r2, false)))
+	enabled_a, eaerr := list_blocklist_rules(s, pid_a, true)
+	testing.expect(t, db.error_ok(eaerr))
+	defer {
+		for i in 0 ..< len(enabled_a) { model.destroy_blocklist_rule(&enabled_a[i]) }
+		delete(enabled_a)
+	}
+	testing.expect_value(t, len(enabled_a), 1)
+	testing.expect(t, db.error_ok(delete_blocklist_rule(s, pid_a, r1)))
+
+	too_long := strings.repeat("a", 9000, context.temp_allocator)
+	testing.expect(t, !db.error_ok(update_profile_agent_instructions(s, pid_a, too_long)))
+}
+
+@(test)
+test_v5_plaintext_migration_and_encrypted_profile_creation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	db_path := "/tmp/wa-v5-mig-test.db"
+	_ = os.remove(db_path)
+	_ = os.remove(fmt.tprintf("%s-wal", db_path))
+	_ = os.remove(fmt.tprintf("%s-shm", db_path))
+	defer {
+		_ = os.remove(db_path)
+		_ = os.remove(fmt.tprintf("%s-wal", db_path))
+		_ = os.remove(fmt.tprintf("%s-shm", db_path))
+	}
+
+	s_plain, err0 := open_store(db_path)
+	testing.expect(t, db.error_ok(err0))
+	pid, perr := create_profile(s_plain, "Legacy User", "Director")
+	testing.expect(t, db.error_ok(perr))
+	rid, rerr := create_role(s_plain, pid, model.Role{company = "Acme", title = "Director", apply_url = "https://jobs.example.com/acme?utm_source=x"})
+	testing.expect(t, db.error_ok(rerr))
+
+	legacy_cl_path := "/tmp/LEGACY_CL_PATH_CANARY_901.pdf"
+	legacy_instr := "LEGACY_AGENT_INSTRUCTIONS_CANARY_902"
+	testing.expect(t, db.error_ok(upsert_cover_letter(s_plain, pid, rid, "Plain body", true)))
+	testing.expect(t, db.error_ok(set_cover_letter_file_path(s_plain, pid, rid, legacy_cl_path)))
+	testing.expect(t, db.error_ok(update_profile_agent_instructions(s_plain, pid, legacy_instr)))
+	close_store(s_plain)
+
+	cipher := make_test_cipher(0x5A)
+	defer sec.cipher_destroy(&cipher)
+	s_enc, err1 := open_store(db_path, nil, context.allocator, &cipher)
+	testing.expect(t, db.error_ok(err1))
+	mig_cnt, mig_err := migrate_encrypt_plaintext(s_enc)
+	testing.expect(t, db.error_ok(mig_err) && mig_cnt >= 2)
+
+	cl, cl_found, cl_err := get_cover_letter(s_enc, pid, rid)
+	testing.expect(t, db.error_ok(cl_err) && cl_found)
+	testing.expect_value(t, cl.file_path, legacy_cl_path)
+	model.destroy_cover_letter(&cl)
+
+	profs, lerr := list_profiles(s_enc)
+	testing.expect(t, db.error_ok(lerr) && len(profs) == 1)
+	testing.expect_value(t, profs[0].agent_instructions, legacy_instr)
+	model.destroy_profile(&profs[0])
+	delete(profs)
+
+	pid_new, pn_err := create_profile(s_enc, "Encrypted New User", "VP")
+	testing.expect(t, db.error_ok(pn_err))
+	ev, ev_ok, ev_err := db.query_one(int, s_enc.conn, "SELECT enc_version FROM profiles WHERE id = ?", db.arg(pid_new))
+	testing.expect(t, db.error_ok(ev_err) && ev_ok && ev == 1)
+
+	dup_id, dup_ok, dup_err := find_duplicate_role_id(s_enc, pid, "Other", "Other", "https://jobs.example.com/acme")
+	testing.expect(t, db.error_ok(dup_err) && dup_ok && dup_id == rid)
+
+	close_store(s_enc)
+	canaries := [2]string{legacy_cl_path, legacy_instr}
+	assert_file_has_no_canary(t, db_path, canaries[:])
+}

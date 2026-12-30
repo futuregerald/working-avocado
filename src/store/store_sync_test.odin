@@ -95,6 +95,16 @@ test_schema_v2_to_v3_upgrade_preserves_data :: proc(t: ^testing.T) {
 			sort_order INTEGER NOT NULL DEFAULT 0,
 			FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
 		);
+		CREATE TABLE cover_letters (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_id INTEGER NOT NULL,
+			role_id INTEGER UNIQUE NOT NULL,
+			body TEXT NOT NULL DEFAULT '',
+			saved INTEGER NOT NULL DEFAULT 0,
+			enc_version INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL DEFAULT '',
+			FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
+		);
 		INSERT INTO schema_migrations(version, applied_at) VALUES(2, datetime('now'));
 		INSERT INTO profiles(slug, display_name, first_name) VALUES('v2-user', 'V2 User', 'V2');
 		INSERT INTO roles(profile_id, company, title) VALUES(1, 'Legacy Co', 'Director Eng');

@@ -15,7 +15,13 @@ import store "../store"
 @(private="file")
 on_find_roles_click :: proc(user: rawptr) {
 	st := cast(^App_State)user
-	app_state_start_hunt(st)
+	app_state_open_find_roles_modal(st, 0)
+}
+
+@(private="file")
+on_queue_add_role_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_open_add_role_modal(st)
 }
 
 @(private="file")
@@ -374,14 +380,16 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 
 	sort_opts := [5]string{"Best match", "Newest first", "Highest pay", "Company A-Z", "Stage"}
 	hunting_now := hunt.runner_status(&st.hunt_runner) == .Hunting
+	compact_queue := queue_w < 340
+	search_btn_lbl := "Hunting..." if hunting_now else ("Search Roles" if compact_queue else "Search for Roles")
+	sort_select_w: f32 = 112 if compact_queue else 128
 	discover_sort_row := ui.row(
 		cav.button(cav.Button_Props{
 			key      = "queue-find-roles-btn",
-			label    = "Hunting..." if hunting_now else "Find roles",
+			label    = search_btn_lbl,
 			icon     = .Search,
 			variant  = .Secondary,
 			size     = .Compact,
-			disabled = hunting_now,
 			on_click = ui.call(on_find_roles_click, st),
 		}),
 		ui.flex_spacer(),
@@ -389,11 +397,11 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 			model.sort_by_label(st.filter.sort),
 			sort_opts[:],
 			on_change  = ui.String_Binding{on_change = on_sort_change, user = st},
-			width      = 128,
+			width      = sort_select_w,
 			key        = "queue-sort-select",
 			a11y_label = "Sort roles",
 		),
-		st = ui.Style{gap = f32(8), align_items = .Center},
+		st = ui.Style{gap = f32(6), align_items = .Center},
 	)
 	whisper_row := ui.row(
 		ui.text(whisper_txt, max_width = inner_w, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, color = p.fg_mute}),
@@ -402,7 +410,18 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 	)
 
 	list_items := make([dynamic]ui.Node, 0, max(1, len(st.visible_role_indices)), context.temp_allocator)
-	if len(st.visible_role_indices) == 0 {
+	if len(st.roles) == 0 {
+		append(&list_items, cav.empty_state(cav.Empty_State_Props{
+			key             = "queue-empty-fresh",
+			glyph           = avocado_resting(42),
+			title           = "Ready to start your search",
+			body            = "Search with Ask Avocado, paste a posting URL, or import an existing tracker.",
+			primary_label   = "Search for Roles",
+			on_primary      = ui.call(on_find_roles_click, st),
+			secondary_label = "Add / Import URL",
+			on_secondary    = ui.call(on_queue_add_role_click, st),
+		}))
+	} else if len(st.visible_role_indices) == 0 {
 		append(&list_items, cav.empty_state(cav.Empty_State_Props{
 			key           = "queue-empty",
 			glyph         = avocado_resting(42),

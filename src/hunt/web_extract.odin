@@ -5,6 +5,7 @@ import "core:mem"
 import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
+import jnet "jatelo:net"
 import "../model"
 
 MAX_JD_SECTION_BYTES            :: 8 * 1024
@@ -412,7 +413,6 @@ infer_work_mode :: proc(text: string) -> model.Work_Mode {
 	return .Remote
 }
 
-@(private="package")
 parse_comp_from_text :: proc(text: string, allocator := context.temp_allocator) -> (comp_display: string, pay_max_k: int) {
 	vals := make([dynamic]int, 0, 4, context.temp_allocator)
 	i := 0
@@ -832,4 +832,339 @@ fetch_rss_or_careers_source :: proc(
 	}
 
 	return roles[:], srcs, "", true
+}
+
+ATS_Posting_Ref :: struct {
+	kind:       model.Job_Source_Kind,
+	slug:       string,
+	posting_id: string,
+	matched:    bool,
+}
+
+@(private="file")
+is_valid_posting_id :: proc(id: string) -> bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for i in 0 ..< len(id) {
+		ch := id[i]
+		ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+@(private="file")
+humanize_company_slug :: proc(slug: string, allocator := context.temp_allocator) -> string {
+	parts := strings.split_multi(slug, {"-", "_", "."}, context.temp_allocator)
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, len(slug) + 4, allocator)
+	for p in parts {
+		if len(p) == 0 { continue }
+		if strings.builder_len(sb) > 0 { strings.write_byte(&sb, ' ') }
+		ch := p[0]
+		if ch >= 'a' && ch <= 'z' {
+			strings.write_byte(&sb, ch - 32)
+			strings.write_string(&sb, p[1:])
+		} else {
+			strings.write_string(&sb, p)
+		}
+	}
+	return strings.to_string(sb)
+}
+
+parse_ats_posting_url :: proc(raw_url: string, allocator := context.temp_allocator) -> ATS_Posting_Ref {
+	trimmed := strings.trim_space(raw_url)
+	if !strings.has_prefix(strings.to_lower(trimmed, context.temp_allocator), "https://") {
+		return {}
+	}
+	rest := trimmed[8:]
+	if q := strings.index_byte(rest, '?'); q >= 0 {
+		rest = rest[:q]
+	}
+	if frag := strings.index_byte(rest, '#'); frag >= 0 {
+		rest = rest[:frag]
+	}
+	slash := strings.index_byte(rest, '/')
+	if slash <= 0 {
+		return {}
+	}
+	host := strings.to_lower(rest[:slash], context.temp_allocator)
+	if strings.contains(rest[slash:], "..") {
+		return {}
+	}
+	raw_segs := strings.split(rest[slash + 1:], "/", context.temp_allocator)
+	segs := make([dynamic]string, 0, len(raw_segs), context.temp_allocator)
+	for s in raw_segs {
+		t := strings.trim_space(s)
+		if len(t) > 0 {
+			append(&segs, t)
+		}
+	}
+	if len(segs) < 2 {
+		return {}
+	}
+	slug := strings.to_lower(segs[0], context.temp_allocator)
+	if !validate_board_slug(slug) || is_reserved_ats_slug(slug) {
+		return {}
+	}
+
+	if host == "boards.greenhouse.io" || host == "job-boards.greenhouse.io" {
+		if len(segs) >= 3 && strings.to_lower(segs[1], context.temp_allocator) == "jobs" && is_valid_posting_id(segs[2]) {
+			return ATS_Posting_Ref{
+				kind       = .Greenhouse,
+				slug       = strings.clone(slug, allocator),
+				posting_id = strings.clone(segs[2], allocator),
+				matched    = true,
+			}
+		}
+	} else if host == "jobs.lever.co" {
+		if is_valid_posting_id(segs[1]) {
+			return ATS_Posting_Ref{
+				kind       = .Lever,
+				slug       = strings.clone(slug, allocator),
+				posting_id = strings.clone(segs[1], allocator),
+				matched    = true,
+			}
+		}
+	} else if host == "jobs.ashbyhq.com" {
+		if is_valid_posting_id(segs[1]) {
+			return ATS_Posting_Ref{
+				kind       = .Ashby,
+				slug       = strings.clone(slug, allocator),
+				posting_id = strings.clone(segs[1], allocator),
+				matched    = true,
+			}
+		}
+	}
+	return {}
+}
+
+@(private="file")
+parse_single_greenhouse_job_json :: proc(body: string, company_label: string, fallback_url: string, allocator: mem.Allocator) -> (Discovered_Role, bool) {
+	sc := jnet.json_scanner_init(body)
+	if !jnet.json_expect_byte(&sc, '{') {
+		return {}, false
+	}
+	title := ""
+	location := ""
+	job_url := ""
+	content := ""
+	first := true
+	for fk, fok := jnet.json_object_next(&sc, &first, context.temp_allocator); fok; fk, fok = jnet.json_object_next(&sc, &first, context.temp_allocator) {
+		switch fk {
+		case "title":
+			if ch, ok := jnet.json_peek_byte(&sc); ok && ch == '"' { title, _ = jnet.json_read_string(&sc, context.temp_allocator) } else { _ = jnet.json_skip_value(&sc) }
+		case "absolute_url":
+			if ch, ok := jnet.json_peek_byte(&sc); ok && ch == '"' { job_url, _ = jnet.json_read_string(&sc, context.temp_allocator) } else { _ = jnet.json_skip_value(&sc) }
+		case "content":
+			if ch, ok := jnet.json_peek_byte(&sc); ok && ch == '"' { content, _ = jnet.json_read_string(&sc, context.temp_allocator) } else { _ = jnet.json_skip_value(&sc) }
+		case "location":
+			if ch, ok := jnet.json_peek_byte(&sc); ok && ch == '{' {
+				_ = jnet.json_expect_byte(&sc, '{')
+				lf := true
+				for lk, lok := jnet.json_object_next(&sc, &lf, context.temp_allocator); lok; lk, lok = jnet.json_object_next(&sc, &lf, context.temp_allocator) {
+					if lk == "name" {
+						if ch2, ok2 := jnet.json_peek_byte(&sc); ok2 && ch2 == '"' { location, _ = jnet.json_read_string(&sc, context.temp_allocator) } else { _ = jnet.json_skip_value(&sc) }
+					} else {
+						_ = jnet.json_skip_value(&sc)
+					}
+				}
+			} else {
+				_ = jnet.json_skip_value(&sc)
+			}
+		case:
+			_ = jnet.json_skip_value(&sc)
+		}
+	}
+	if len(strings.trim_space(title)) == 0 {
+		return {}, false
+	}
+	eff_url := job_url if len(job_url) > 0 else fallback_url
+	jd := extract_readable_jd(content, eff_url, context.temp_allocator)
+	wm := infer_work_mode(location) if len(location) > 0 else jd.work_mode
+	return Discovered_Role{
+		company                  = strings.clone(company_label, allocator),
+		title                    = strings.clone(strings.trim_space(title), allocator),
+		location                 = strings.clone(location if len(location) > 0 else model.work_mode_label(wm), allocator),
+		work_mode                = wm,
+		comp_display             = strings.clone(jd.comp_display, allocator) if len(jd.comp_display) > 0 else "",
+		pay_max_k                = jd.pay_max_k,
+		apply_url                = sanitize_discovered_https_url(eff_url, allocator),
+		source_label             = strings.clone("Greenhouse", allocator),
+		age_label                = strings.clone("Today", allocator),
+		full_jd_mandate          = strings.clone(jd.mandate, allocator),
+		full_jd_responsibilities = strings.clone(jd.responsibilities, allocator),
+		full_jd_requirements     = strings.clone(jd.requirements, allocator),
+		full_jd_benefits         = strings.clone(jd.benefits, allocator),
+	}, true
+}
+
+@(private="file")
+parse_single_lever_job_json :: proc(body: string, company_label: string, fallback_url: string, allocator: mem.Allocator) -> (Discovered_Role, bool) {
+	sc := jnet.json_scanner_init(body)
+	if !jnet.json_expect_byte(&sc, '{') {
+		return {}, false
+	}
+	title := ""
+	location := ""
+	workplace := ""
+	job_url := ""
+	desc_plain := ""
+	desc_html := ""
+	first := true
+	for fk, fok := jnet.json_object_next(&sc, &first, context.temp_allocator); fok; fk, fok = jnet.json_object_next(&sc, &first, context.temp_allocator) {
+		switch fk {
+		case "text":
+			if ch, ok := jnet.json_peek_byte(&sc); ok && ch == '"' { title, _ = jnet.json_read_string(&sc, context.temp_allocator) } else { _ = jnet.json_skip_value(&sc) }
+		case "hostedUrl", "applyUrl":
+			if ch, ok := jnet.json_peek_byte(&sc); ok && ch == '"' {
+				v, vok := jnet.json_read_string(&sc, context.temp_allocator)
+				if vok && len(job_url) == 0 { job_url = v }
+			} else {
+				_ = jnet.json_skip_value(&sc)
+			}
+		case "workplaceType":
+			if ch, ok := jnet.json_peek_byte(&sc); ok && ch == '"' { workplace, _ = jnet.json_read_string(&sc, context.temp_allocator) } else { _ = jnet.json_skip_value(&sc) }
+		case "descriptionPlain":
+			if ch, ok := jnet.json_peek_byte(&sc); ok && ch == '"' { desc_plain, _ = jnet.json_read_string(&sc, context.temp_allocator) } else { _ = jnet.json_skip_value(&sc) }
+		case "description":
+			if ch, ok := jnet.json_peek_byte(&sc); ok && ch == '"' { desc_html, _ = jnet.json_read_string(&sc, context.temp_allocator) } else { _ = jnet.json_skip_value(&sc) }
+		case "categories":
+			if ch, ok := jnet.json_peek_byte(&sc); ok && ch == '{' {
+				_ = jnet.json_expect_byte(&sc, '{')
+				cf := true
+				for ck, cok := jnet.json_object_next(&sc, &cf, context.temp_allocator); cok; ck, cok = jnet.json_object_next(&sc, &cf, context.temp_allocator) {
+					if ck == "location" {
+						if ch2, ok2 := jnet.json_peek_byte(&sc); ok2 && ch2 == '"' { location, _ = jnet.json_read_string(&sc, context.temp_allocator) } else { _ = jnet.json_skip_value(&sc) }
+					} else {
+						_ = jnet.json_skip_value(&sc)
+					}
+				}
+			} else {
+				_ = jnet.json_skip_value(&sc)
+			}
+		case:
+			_ = jnet.json_skip_value(&sc)
+		}
+	}
+	if len(strings.trim_space(title)) == 0 {
+		return {}, false
+	}
+	eff_url := job_url if len(job_url) > 0 else fallback_url
+	raw_desc := desc_html if len(desc_html) > 0 else desc_plain
+	jd := extract_readable_jd(raw_desc, eff_url, context.temp_allocator)
+	wm := infer_work_mode(workplace) if len(workplace) > 0 else (infer_work_mode(location) if len(location) > 0 else jd.work_mode)
+	return Discovered_Role{
+		company                  = strings.clone(company_label, allocator),
+		title                    = strings.clone(strings.trim_space(title), allocator),
+		location                 = strings.clone(location if len(location) > 0 else model.work_mode_label(wm), allocator),
+		work_mode                = wm,
+		comp_display             = strings.clone(jd.comp_display, allocator) if len(jd.comp_display) > 0 else "",
+		pay_max_k                = jd.pay_max_k,
+		apply_url                = sanitize_discovered_https_url(eff_url, allocator),
+		source_label             = strings.clone("Lever", allocator),
+		age_label                = strings.clone("Today", allocator),
+		full_jd_mandate          = strings.clone(jd.mandate, allocator),
+		full_jd_responsibilities = strings.clone(jd.responsibilities, allocator),
+		full_jd_requirements     = strings.clone(jd.requirements, allocator),
+		full_jd_benefits         = strings.clone(jd.benefits, allocator),
+	}, true
+}
+
+fetch_and_extract_role_from_url :: proc(
+	raw_url: string,
+	opts: Fetch_Options,
+	allocator := context.allocator,
+) -> (role: Discovered_Role, discovered_sources: []model.Job_Source, err_msg: string, ok: bool) {
+	trimmed := strings.trim_space(raw_url)
+	if len(trimmed) == 0 {
+		return {}, nil, strings.clone("URL cannot be empty", allocator), false
+	}
+
+	ats := parse_ats_posting_url(trimmed, context.temp_allocator)
+	if ats.matched {
+		company_lbl := humanize_company_slug(ats.slug, context.temp_allocator)
+		#partial switch ats.kind {
+		case .Greenhouse:
+			api_url := fmt.tprintf("https://boards-api.greenhouse.io/v1/boards/%s/jobs/%s?content=true", ats.slug, ats.posting_id)
+			res := safe_http_get(api_url, opts, context.temp_allocator)
+			defer destroy_fetch_result(&res, context.temp_allocator)
+			if res.ok {
+				if dr, pok := parse_single_greenhouse_job_json(res.body, company_lbl, trimmed, allocator); pok {
+					return dr, nil, "", true
+				}
+			}
+		case .Lever:
+			api_url := fmt.tprintf("https://api.lever.co/v0/postings/%s/%s?mode=json", ats.slug, ats.posting_id)
+			res := safe_http_get(api_url, opts, context.temp_allocator)
+			defer destroy_fetch_result(&res, context.temp_allocator)
+			if res.ok {
+				if dr, pok := parse_single_lever_job_json(res.body, company_lbl, trimmed, allocator); pok {
+					return dr, nil, "", true
+				}
+			}
+		case .Ashby:
+			api_url := fmt.tprintf("https://api.ashbyhq.com/posting-api/job-board/%s?includeCompensation=true", ats.slug)
+			res := safe_http_get(api_url, opts, context.temp_allocator)
+			defer destroy_fetch_result(&res, context.temp_allocator)
+			if res.ok {
+				all_roles, pok := parse_ashby_json(res.body, company_lbl, context.temp_allocator)
+				if pok {
+					needle := strings.to_lower(ats.posting_id, context.temp_allocator)
+					for dr in all_roles {
+						if strings.contains(strings.to_lower(dr.apply_url, context.temp_allocator), needle) {
+							return Discovered_Role{
+								company                  = strings.clone(dr.company, allocator),
+								title                    = strings.clone(dr.title, allocator),
+								location                 = strings.clone(dr.location, allocator),
+								work_mode                = dr.work_mode,
+								comp_display             = strings.clone(dr.comp_display, allocator) if len(dr.comp_display) > 0 else "",
+								pay_max_k                = dr.pay_max_k,
+								apply_url                = strings.clone(dr.apply_url, allocator) if len(dr.apply_url) > 0 else sanitize_discovered_https_url(trimmed, allocator),
+								source_label             = strings.clone("Ashby", allocator),
+								age_label                = strings.clone("Today", allocator),
+								full_jd_mandate          = strings.clone(dr.full_jd_mandate, allocator),
+								full_jd_responsibilities = strings.clone(dr.full_jd_responsibilities, allocator),
+								full_jd_requirements     = strings.clone(dr.full_jd_requirements, allocator),
+								full_jd_benefits         = strings.clone(dr.full_jd_benefits, allocator),
+							}, nil, "", true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	jd, srcs, jerr, jok := fetch_and_parse_jd(trimmed, opts, context.temp_allocator)
+	if !jok {
+		return {}, nil, strings.clone(jerr if len(jerr) > 0 else "Failed to extract role from URL", allocator), false
+	}
+	out_srcs := make([]model.Job_Source, len(srcs), allocator)
+	for s, i in srcs {
+		out_srcs[i] = model.Job_Source{
+			kind            = s.kind,
+			slug_or_url     = strings.clone(s.slug_or_url, allocator),
+			label           = strings.clone(s.label, allocator),
+			enabled         = s.enabled,
+			auto_discovered = s.auto_discovered,
+		}
+	}
+	return Discovered_Role{
+		company                  = strings.clone(jd.company, allocator) if len(jd.company) > 0 else "",
+		title                    = strings.clone(jd.title, allocator) if len(jd.title) > 0 else "",
+		location                 = strings.clone(jd.location, allocator) if len(jd.location) > 0 else "",
+		work_mode                = jd.work_mode,
+		comp_display             = strings.clone(jd.comp_display, allocator) if len(jd.comp_display) > 0 else "",
+		pay_max_k                = jd.pay_max_k,
+		apply_url                = sanitize_discovered_https_url(trimmed, allocator),
+		source_label             = strings.clone("URL Import", allocator),
+		age_label                = strings.clone("Today", allocator),
+		full_jd_mandate          = strings.clone(jd.mandate, allocator) if len(jd.mandate) > 0 else "",
+		full_jd_responsibilities = strings.clone(jd.responsibilities, allocator) if len(jd.responsibilities) > 0 else "",
+		full_jd_requirements     = strings.clone(jd.requirements, allocator) if len(jd.requirements) > 0 else "",
+		full_jd_benefits         = strings.clone(jd.benefits, allocator) if len(jd.benefits) > 0 else "",
+	}, out_srcs, "", true
 }

@@ -240,3 +240,21 @@ test_backup_folder_validation_and_atomic_private_write :: proc(t: ^testing.T) {
 		testing.expect(t, !strings.has_suffix(ent.name, ".tmp"))
 	}
 }
+
+@(test)
+test_embedded_app_icon_png_decode_and_headless_noop :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	pixels, w, h, ok := decode_embedded_app_icon_rgba(context.allocator)
+	testing.expect(t, ok)
+	defer if len(pixels) > 0 { delete(pixels) }
+	testing.expect_value(t, w, i32(128))
+	testing.expect_value(t, h, i32(128))
+	testing.expect_value(t, len(pixels), 128 * 128 * 4)
+
+	testing.expect(t, apply_app_window_icon(platform.Window_Handle{}))
+
+	testing.expect_value(t, portable_basename(`C:\Work\Docs\CoverLetter.pdf`), "CoverLetter.pdf")
+	testing.expect_value(t, portable_basename("/tmp/dir/Resume.pdf"), "Resume.pdf")
+	testing.expect_value(t, portable_basename("plain.pdf"), "plain.pdf")
+}

@@ -14,7 +14,9 @@ is_untrusted_web_tool :: proc(name: string) -> bool {
 	     "search_hn_threads",
 	     "fetch_job_description",
 	     "discover_company_sources",
-	     "research_interview_questions":
+	     "research_interview_questions",
+	     "import_role_from_url",
+	     "run_stale_link_audit":
 		return true
 	}
 	return false
@@ -36,7 +38,12 @@ is_mutation_tool :: proc(name: string) -> bool {
 	     "add_or_toggle_prep_item",
 	     "manage_job_source",
 	     "configure_schedule",
-	     "update_ui_state":
+	     "update_ui_state",
+	     "manage_blocklist",
+	     "import_spreadsheet_file",
+	     "import_role_from_url",
+	     "update_agent_instructions",
+	     "run_stale_link_audit":
 		return true
 	}
 	return false
@@ -48,14 +55,17 @@ is_sensitive_mutation_tool :: proc(name: string) -> bool {
 	     "configure_schedule",
 	     "delete_note",
 	     "manage_job_source",
-	     "archive_stale_roles":
+	     "archive_stale_roles",
+	     "manage_blocklist",
+	     "import_spreadsheet_file",
+	     "update_agent_instructions":
 		return true
 	}
 	return false
 }
 
 app_read_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
-	defs := make([]Tool_Def, 6, allocator)
+	defs := make([]Tool_Def, 9, allocator)
 	defs[0] = Tool_Def{
 		name              = "list_roles",
 		description       = "List roles in the active workspace with optional stage, fit, work_mode, or text filter.",
@@ -86,11 +96,26 @@ app_read_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
 		description       = "List available local workspaces (id, slug, display_name, subtitle).",
 		input_schema_json = `{"type":"object","properties":{}}`,
 	}
+	defs[6] = Tool_Def{
+		name              = "search_app_docs",
+		description       = "Search Working Avocado's embedded User Guide and Job-Search Playbook for features, settings, shortcuts, workflows, or troubleshooting.",
+		input_schema_json = `{"type":"object","properties":{"query":{"type":"string"},"section":{"type":"string"}},"required":["query"]}`,
+	}
+	defs[7] = Tool_Def{
+		name              = "inspect_import_file",
+		description       = "Inspect a local .csv, .tsv, .xlsx, or .json spreadsheet returning only sheet names, headers, row count, up to 5 sample rows, and suggested column mapping.",
+		input_schema_json = `{"type":"object","properties":{"path":{"type":"string"},"sheet_name":{"type":"string"}},"required":["path"]}`,
+	}
+	defs[8] = Tool_Def{
+		name              = "get_agent_context",
+		description       = "Get active profile's custom agent instructions, attachment filename metadata (never full local paths or secrets), enabled blocklist rules, and saved job sources.",
+		input_schema_json = `{"type":"object","properties":{}}`,
+	}
 	return defs
 }
 
 app_mutation_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
-	defs := make([]Tool_Def, 15, allocator)
+	defs := make([]Tool_Def, 20, allocator)
 	defs[0] = Tool_Def{
 		name              = "set_role_stage",
 		description       = "Move a role to Up Next, Applied, Interviewing, or Offer (lookup by role_id or company).",
@@ -165,6 +190,31 @@ app_mutation_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_De
 		name              = "update_ui_state",
 		description       = "Switch workbench view, search query, fit/work/recency/stage filters, sort, selected role, profile switch, dark theme, or reduced motion.",
 		input_schema_json = `{"type":"object","properties":{"view":{"type":"string","enum":["workbench","kanban","resumes","offers","trends"]},"search":{"type":"string"},"fit":{"type":"string","enum":["All","Solid Fit","Stretch"]},"work_mode":{"type":"string","enum":["Any","Remote","Hybrid"]},"recency":{"type":"string","enum":["Any","3d","7d"]},"stage":{"type":"string"},"sort":{"type":"string"},"select_role_id":{"type":"integer"},"select_company":{"type":"string"},"profile_slug":{"type":"string"},"dark_theme":{"type":"boolean"},"reduced_motion":{"type":"boolean"}}}`,
+	}
+	defs[15] = Tool_Def{
+		name              = "manage_blocklist",
+		description       = "Add, enable, disable, or delete a wildcard blocklist rule (scope: any|company|domain|title, case-insensitive * and ? globs).",
+		input_schema_json = `{"type":"object","properties":{"action":{"type":"string","enum":["add","enable","disable","delete"]},"scope":{"type":"string","enum":["any","company","domain","title"]},"pattern":{"type":"string"},"rule_id":{"type":"integer"},"note":{"type":"string"}},"required":["action"]}`,
+	}
+	defs[16] = Tool_Def{
+		name              = "import_spreadsheet_file",
+		description       = "Bulk-import roles from a local .csv, .tsv, .xlsx, or .json spreadsheet using a JSON column map, enforcing blocklist, canonical URL dedupe, and ai_learn=false.",
+		input_schema_json = `{"type":"object","properties":{"path":{"type":"string"},"column_map_json":{"type":"string"},"sheet_name":{"type":"string"}},"required":["path","column_map_json"]}`,
+	}
+	defs[17] = Tool_Def{
+		name              = "import_role_from_url",
+		description       = "Fetch and extract a public HTTPS Ashby, Greenhouse, Lever, or company careers URL with SSRF protection, check blocklist/dedupe, score fit, and save to SQLite.",
+		input_schema_json = `{"type":"object","properties":{"url":{"type":"string"},"stage":{"type":"string","enum":["Up Next","Applied","Interviewing","Offer"]},"company_override":{"type":"string"},"title_override":{"type":"string"}},"required":["url"]}`,
+	}
+	defs[18] = Tool_Def{
+		name              = "update_agent_instructions",
+		description       = "Save or replace the active profile's standing Custom Agent Instructions (up to 8192 bytes, encrypted at rest).",
+		input_schema_json = `{"type":"object","properties":{"instructions":{"type":"string"}},"required":["instructions"]}`,
+	}
+	defs[19] = Tool_Def{
+		name              = "run_stale_link_audit",
+		description       = "Audit unchecked or open role apply URLs for liveness (default max_checks=10, max 25) and optionally archive confirmed closed/404 roles when apply_closed=true.",
+		input_schema_json = `{"type":"object","properties":{"max_checks":{"type":"integer"},"apply_closed":{"type":"boolean"}}}`,
 	}
 	return defs
 }

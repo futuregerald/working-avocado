@@ -1,0 +1,877 @@
+package wa_ui
+
+import "core:fmt"
+import "core:strings"
+import cav "jatelo:cavendish"
+import "jatelo:db"
+import "jatelo:scene"
+import "jatelo:ui"
+import "../ai"
+import "../hunt"
+import "../model"
+import store "../store"
+import "../sys"
+
+@(private="file")
+on_close_add_role_modal :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_close_add_role_modal(st)
+}
+
+@(private="file")
+on_add_role_url_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.add_role_url_draft, val, st.allocator)
+}
+
+@(private="file")
+on_add_role_fetch_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	_ = app_state_start_url_import(st, st.add_role_url_draft)
+}
+
+@(private="file")
+on_add_role_company_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.add_role_company_draft, val, st.allocator)
+}
+
+@(private="file")
+on_add_role_title_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.add_role_title_draft, val, st.allocator)
+}
+
+@(private="file")
+on_add_role_comp_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.add_role_comp_draft, val, st.allocator)
+}
+
+@(private="file")
+on_add_role_location_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.add_role_location_draft, val, st.allocator)
+}
+
+@(private="file")
+on_add_role_work_mode_seg :: proc(idx: int, user: rawptr) {
+	st := cast(^App_State)user
+	st.add_role_work_mode_idx = clamp(idx, 0, 2)
+}
+
+@(private="file")
+on_add_role_stage_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	if st_e, ok := model.stage_from_label(val); ok {
+		st.add_role_stage = st_e
+	}
+}
+
+@(private="file")
+on_add_role_jd_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.add_role_jd_draft, val, st.allocator)
+}
+
+@(private="file")
+on_add_role_save_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	_ = app_state_save_add_role_modal(st)
+}
+
+build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	fnt_bold := cav.resolve_font_bold(fc.sctx.renderer, th.fonts)
+
+	fetching := hunt.runner_status(&st.hunt_runner) == .Importing_URL
+	wm_opts := [3]cav.Segmented_Tab_Option{
+		{label = "Remote"},
+		{label = "Hybrid"},
+		{label = "Onsite"},
+	}
+	stage_opts := [4]string{"Up Next", "Applied", "Interviewing", "Offer"}
+
+	if st.add_role_modal_open {
+		register_text_area_id(st, fc, "add-role-jd-area")
+	}
+
+	status_node: ui.Node
+	if len(st.add_role_fetch_status) > 0 {
+		status_node = ui.text(
+			st.add_role_fetch_status,
+			wrap = true,
+			st   = ui.Style{font_size = 12.0, color = p.coral_text if st.add_role_fetch_error else p.green_text},
+		)
+	} else {
+		status_node = ui.box()
+	}
+
+	body_inner := ui.col(
+		ui.col(
+			ui.text("Paste Job Posting URL (optional)", st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg2}),
+			ui.row(
+				ui.input(
+					st.add_role_url_draft,
+					on_change   = ui.String_Binding{on_change = on_add_role_url_change, user = st},
+					placeholder = "https://jobs.ashbyhq.com/... or any careers link",
+					width       = 416,
+					height      = 32,
+					key         = "add-role-url-input",
+				),
+				cav.button(cav.Button_Props{
+					key      = "add-role-fetch-btn",
+					label    = "Fetching..." if fetching else "Fetch URL",
+					icon     = .Search,
+					variant  = .Secondary,
+					size     = .Compact,
+					disabled = fetching,
+					on_click = ui.call(on_add_role_fetch_click, st),
+				}),
+				st = ui.Style{gap = f32(8), align_items = .Center},
+			),
+			status_node,
+			st = ui.Style{gap = f32(6), align_items = .Stretch},
+		),
+		scene.rect({0, 1}, p.line),
+		ui.row(
+			ui.col(
+				ui.text("Company *", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+				ui.input(
+					st.add_role_company_draft,
+					on_change   = ui.String_Binding{on_change = on_add_role_company_change, user = st},
+					placeholder = "Northstar Cloud",
+					width       = 254,
+					height      = 32,
+					key         = "add-role-company-input",
+				),
+				st = ui.Style{gap = f32(4), align_items = .Stretch},
+			),
+			ui.col(
+				ui.text("Role Title *", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+				ui.input(
+					st.add_role_title_draft,
+					on_change   = ui.String_Binding{on_change = on_add_role_title_change, user = st},
+					placeholder = "Director of Engineering",
+					width       = 254,
+					height      = 32,
+					key         = "add-role-title-input",
+				),
+				st = ui.Style{gap = f32(4), align_items = .Stretch},
+			),
+			st = ui.Style{gap = f32(10), align_items = .Start},
+		),
+		ui.row(
+			ui.col(
+				ui.text("Compensation", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+				ui.input(
+					st.add_role_comp_draft,
+					on_change   = ui.String_Binding{on_change = on_add_role_comp_change, user = st},
+					placeholder = "$280k - $320k",
+					width       = 254,
+					height      = 32,
+					key         = "add-role-comp-input",
+				),
+				st = ui.Style{gap = f32(4), align_items = .Stretch},
+			),
+			ui.col(
+				ui.text("Location", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+				ui.input(
+					st.add_role_location_draft,
+					on_change   = ui.String_Binding{on_change = on_add_role_location_change, user = st},
+					placeholder = "Remote (US)",
+					width       = 254,
+					height      = 32,
+					key         = "add-role-location-input",
+				),
+				st = ui.Style{gap = f32(4), align_items = .Stretch},
+			),
+			st = ui.Style{gap = f32(10), align_items = .Start},
+		),
+		ui.row(
+			ui.col(
+				ui.text("Work Mode", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+				cav.segmented_tabs(cav.Segmented_Tabs_Props{
+					key       = "add-role-work-mode-seg",
+					options   = wm_opts[:],
+					active    = st.add_role_work_mode_idx,
+					on_change = ui.Int_Binding{on_change = on_add_role_work_mode_seg, user = st},
+					height    = 30,
+					min_tab_w = 78,
+				}),
+				st = ui.Style{gap = f32(4), align_items = .Start},
+			),
+			ui.flex_spacer(),
+			ui.col(
+				ui.text("Stage", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+				ui.select(
+					model.stage_label(st.add_role_stage),
+					stage_opts[:],
+					on_change  = ui.String_Binding{on_change = on_add_role_stage_change, user = st},
+					width      = 148,
+					key        = "add-role-stage-select",
+					a11y_label = "Initial stage",
+				),
+				st = ui.Style{gap = f32(4), align_items = .Start},
+			),
+			st = ui.Style{gap = f32(12), align_items = .Center},
+		),
+		ui.col(
+			ui.text("Description / Mandate (optional)", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+			ui.text_area(
+				st.add_role_jd_draft,
+				on_change   = ui.String_Binding{on_change = on_add_role_jd_change, user = st},
+				placeholder = "Fetched job description or paste summary...",
+				width       = 518,
+				height      = 112,
+				key         = "add-role-jd-area",
+			),
+			st = ui.Style{gap = f32(4), align_items = .Stretch},
+		),
+		st = ui.Style{gap = f32(10), padding_right = f32(12), align_items = .Stretch},
+	)
+
+	fb_h := fc.window_size.y if (fc != nil && fc.window_size.y > 0) else f32(900)
+	scroll_h := clamp(fb_h - 220, f32(260), f32(520))
+	body := ui.scroll(body_inner, size = {532, scroll_h}, key = "add-role-modal-scroll")
+
+	return cav.modal_sheet(
+		st.add_role_modal_open,
+		"Add or Import Role",
+		body,
+		footer = ui.row(
+			cav.button(cav.Button_Props{
+				key      = "add-role-cancel-btn",
+				label    = "Cancel",
+				variant  = .Secondary,
+				size     = .Compact,
+				on_click = ui.call(on_close_add_role_modal, st),
+			}),
+			ui.flex_spacer(),
+			cav.button(cav.Button_Props{
+				key      = "add-role-save-btn",
+				label    = "Save Role",
+				icon     = .Check,
+				variant  = .Primary,
+				size     = .Compact,
+				on_click = ui.call(on_add_role_save_click, st),
+			}),
+			st = ui.Style{align_items = .Center},
+		),
+		on_dismiss = ui.call(on_close_add_role_modal, st),
+		width      = 580,
+		key        = "add-role-modal",
+	)
+}
+
+@(private="file")
+on_close_find_roles_modal :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.find_roles_modal_open = false
+}
+
+@(private="file")
+on_find_roles_tab_seg :: proc(idx: int, user: rawptr) {
+	st := cast(^App_State)user
+	st.find_roles_tab_idx = clamp(idx, 0, 2)
+}
+
+@(private="file")
+on_find_roles_query_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.find_roles_query_draft, val, st.allocator)
+}
+
+@(private="file")
+on_find_roles_agent_search_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	_ = app_state_start_agent_search(st, st.find_roles_query_draft)
+}
+
+@(private="file")
+on_find_roles_open_settings :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.find_roles_modal_open = false
+	st.settings_modal_open = true
+	st.ask_drawer_open = false
+	st.shortcuts_modal_open = false
+	st.palette_open = false
+	set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
+	app_state_refresh_saved_key_status(st)
+}
+
+@(private="file")
+on_find_roles_channel_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	switch val {
+	case "Ashby":       st.find_roles_channel_idx = 1
+	case "Greenhouse":  st.find_roles_channel_idx = 2
+	case "Lever":       st.find_roles_channel_idx = 3
+	case "Careers URL": st.find_roles_channel_idx = 4
+	case "RSS / Blog":  st.find_roles_channel_idx = 5
+	case:               st.find_roles_channel_idx = 0
+	}
+}
+
+@(private="file")
+on_find_roles_target_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.find_roles_target_draft, val, st.allocator)
+}
+
+@(private="file")
+on_find_roles_save_src_sw :: proc(on: bool, user: rawptr) {
+	st := cast(^App_State)user
+	st.find_roles_save_source = on
+}
+
+@(private="file")
+on_find_roles_native_search_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	_ = app_state_run_adhoc_native_search(st)
+}
+
+@(private="file")
+on_find_roles_run_sources_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.find_roles_modal_open = false
+	app_state_start_hunt(st)
+}
+
+@(private="file")
+on_find_roles_open_schedules :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.find_roles_modal_open = false
+	st.view = .Trends
+}
+
+@(private="file")
+on_agent_instructions_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.agent_instructions_draft, val, st.allocator)
+}
+
+@(private="file")
+on_save_agent_instructions_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	_ = app_state_save_agent_instructions(st)
+}
+
+@(private="file")
+on_blocklist_scope_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	switch val {
+	case "Company": st.blocklist_scope_idx = 1
+	case "Domain":  st.blocklist_scope_idx = 2
+	case "Title":   st.blocklist_scope_idx = 3
+	case:           st.blocklist_scope_idx = 0
+	}
+}
+
+@(private="file")
+on_blocklist_pattern_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.blocklist_pattern_draft, val, st.allocator)
+}
+
+@(private="file")
+on_blocklist_add_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	sc := model.Blocklist_Scope.Any
+	switch st.blocklist_scope_idx {
+	case 1: sc = .Company
+	case 2: sc = .Domain
+	case 3: sc = .Title
+	}
+	_ = app_state_add_blocklist_rule(st, sc, st.blocklist_pattern_draft)
+}
+
+@(private="file")
+Blocklist_Row_Ctx :: struct {
+	st:      ^App_State,
+	rule_id: i64,
+	enabled: bool,
+}
+
+@(private="file")
+on_blocklist_toggle_click :: proc(user: rawptr) {
+	c := cast(^Blocklist_Row_Ctx)user
+	_ = app_state_toggle_blocklist_rule(c.st, c.rule_id, !c.enabled)
+}
+
+@(private="file")
+on_blocklist_del_click :: proc(user: rawptr) {
+	c := cast(^Blocklist_Row_Ctx)user
+	_ = app_state_delete_blocklist_rule(c.st, c.rule_id)
+}
+
+@(private="file")
+on_find_src_kind_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	switch val {
+	case "Greenhouse":  st.find_src_kind_idx = 1
+	case "Lever":       st.find_src_kind_idx = 2
+	case "HN Algolia":  st.find_src_kind_idx = 3
+	case "Careers URL": st.find_src_kind_idx = 4
+	case "RSS / Blog":  st.find_src_kind_idx = 5
+	case:               st.find_src_kind_idx = 0
+	}
+}
+
+@(private="file")
+on_find_src_slug_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.find_src_slug_draft, val, st.allocator)
+}
+
+@(private="file")
+on_find_src_label_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.find_src_label_draft, val, st.allocator)
+}
+
+@(private="file")
+on_find_src_add_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	if st.db_store == nil { return }
+	prof, pok := active_profile(st)
+	if !pok { return }
+	slug := strings.trim_space(st.find_src_slug_draft)
+	if len(slug) == 0 {
+		show_toast(st, "Enter a board slug, query, or HTTPS URL", "", .Info)
+		return
+	}
+	kind := model.Job_Source_Kind.Ashby
+	switch st.find_src_kind_idx {
+	case 1: kind = .Greenhouse
+	case 2: kind = .Lever
+	case 3: kind = .HN_Algolia
+	case 4: kind = .Careers_URL
+	case 5: kind = .RSS_Blog
+	}
+	if (kind == .Careers_URL || kind == .RSS_Blog) && !sys.validate_external_url(slug) {
+		show_toast(st, "Enter a valid public https:// URL", "", .Warning)
+		return
+	}
+	_, _, err := store.upsert_job_source(st.db_store, prof.id, model.Job_Source{
+		kind        = kind,
+		slug_or_url = slug,
+		label       = strings.trim_space(st.find_src_label_draft),
+		enabled     = true,
+	})
+	if !db.error_ok(err) {
+		show_toast(st, "Could not add tracked source", "", .Warning)
+		return
+	}
+	set_owned_str(&st.find_src_slug_draft, "", st.allocator)
+	set_owned_str(&st.find_src_label_draft, "", st.allocator)
+	app_state_reload_roles(st)
+	show_toast(st, "Added tracked source", slug, .Success)
+}
+
+@(private="file")
+Source_Row_Ctx :: struct {
+	st:        ^App_State,
+	source_id: i64,
+	enabled:   bool,
+}
+
+@(private="file")
+on_find_src_toggle_click :: proc(user: rawptr) {
+	c := cast(^Source_Row_Ctx)user
+	if c.st.db_store == nil { return }
+	if prof, pok := active_profile(c.st); pok {
+		if db.error_ok(store.set_job_source_enabled(c.st.db_store, prof.id, c.source_id, !c.enabled)) {
+			app_state_reload_roles(c.st)
+		}
+	}
+}
+
+@(private="file")
+on_find_src_del_click :: proc(user: rawptr) {
+	c := cast(^Source_Row_Ctx)user
+	if c.st.db_store == nil { return }
+	if prof, pok := active_profile(c.st); pok {
+		if db.error_ok(store.delete_job_source(c.st.db_store, prof.id, c.source_id)) {
+			app_state_reload_roles(c.st)
+			show_toast(c.st, "Removed tracked source", "", .Info)
+		}
+	}
+}
+
+build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	fnt_bold := cav.resolve_font_bold(fc.sctx.renderer, th.fonts)
+
+	tab_opts := [3]cav.Segmented_Tab_Option{
+		{label = "Search Now"},
+		{label = "Instructions & Blocklist"},
+		{label = "Tracked Sources"},
+	}
+
+	hunting_now := hunt.runner_status(&st.hunt_runner) == .Hunting
+	enabled_sources := 0
+	for js in st.job_sources {
+		if js.enabled { enabled_sources += 1 }
+	}
+
+	if st.find_roles_modal_open && st.find_roles_tab_idx == 1 {
+		register_text_area_id(st, fc, "find-agent-instructions-area")
+	}
+
+	tab_body: ui.Node
+	switch st.find_roles_tab_idx {
+	case 0:
+		chan_opts := [6]string{"HN Algolia", "Ashby", "Greenhouse", "Lever", "Careers URL", "RSS / Blog"}
+		cur_chan := chan_opts[clamp(st.find_roles_channel_idx, 0, len(chan_opts) - 1)]
+
+		ai_notice_card: ui.Node
+		if len(st.find_roles_ai_notice) > 0 {
+			ai_notice_card = cav.card(
+				cav.Card_Props{key = "find-roles-ai-callout", tier = .Hairline, padding = 10, gap = 8},
+				ui.text(st.find_roles_ai_notice, wrap = true, st = ui.Style{font_size = 12.0, color = p.coral_text}),
+				ui.row(
+					cav.button(cav.Button_Props{
+						key      = "find-roles-open-settings-btn",
+						label    = "Connect AI in Settings",
+						icon     = .Settings,
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_find_roles_open_settings, st),
+					}),
+					ui.flex_spacer(),
+					st = ui.Style{align_items = .Center},
+				),
+			)
+		} else {
+			ai_notice_card = ui.box()
+		}
+
+		footer_actions := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+		if enabled_sources > 0 {
+			append(&footer_actions, cav.button(cav.Button_Props{
+				key      = "find-roles-run-sources-btn",
+				label    = "Hunting..." if hunting_now else fmt.tprintf("Run All Saved Sources (%d)", enabled_sources),
+				icon     = .Search,
+				variant  = .Secondary,
+				size     = .Compact,
+				disabled = hunting_now,
+				on_click = ui.call(on_find_roles_run_sources_click, st),
+			}))
+		}
+		append(&footer_actions, cav.button(cav.Button_Props{
+			key      = "find-roles-open-schedules-btn",
+			label    = "Scheduled Searches",
+			icon     = .Clock,
+			variant  = .Ghost,
+			size     = .Compact,
+			on_click = ui.call(on_find_roles_open_schedules, st),
+		}))
+
+		prov_lbl := ai.provider_display_name(app_state_active_provider(st))
+		tab_body = ui.col(
+			cav.card(
+				cav.Card_Props{key = "find-roles-agent-card", tier = .Hairline, padding = 12, gap = 8},
+				ui.row(
+					ui.text("AI-Guided Multi-Channel Search", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
+					ui.flex_spacer(),
+					cav.pill(cav.Pill_Props{label = prov_lbl, tone = .Neutral, compact = true}),
+					st = ui.Style{align_items = .Center},
+				),
+				ui.text("Uses your resume, custom instructions, wildcard blocklist, and embedded Job-Search Playbook. No source setup required.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.row(
+					ui.input(
+						st.find_roles_query_draft,
+						on_change   = ui.String_Binding{on_change = on_find_roles_query_change, user = st},
+						placeholder = "Optional focus (e.g. Remote Staff Product Designer, healthcare)...",
+						width       = 358,
+						height      = 32,
+						key         = "find-roles-query-input",
+					),
+					cav.button(cav.Button_Props{
+						key      = "find-roles-agent-search-btn",
+						label    = "Search for Roles",
+						icon     = .Sparkles,
+						variant  = .Primary,
+						size     = .Compact,
+						on_click = ui.call(on_find_roles_agent_search_click, st),
+					}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+				ai_notice_card,
+			),
+			cav.card(
+				cav.Card_Props{key = "find-roles-native-card", tier = .Hairline, padding = 12, gap = 8},
+				ui.text("Quick Native Search (No AI Required)", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				ui.row(
+					ui.select(
+						cur_chan,
+						chan_opts[:],
+						on_change  = ui.String_Binding{on_change = on_find_roles_channel_change, user = st},
+						width      = 132,
+						key        = "find-roles-channel-select",
+						a11y_label = "Native search channel",
+					),
+					ui.input(
+						st.find_roles_target_draft,
+						on_change   = ui.String_Binding{on_change = on_find_roles_target_change, user = st},
+						placeholder = "Search query, board slug, or https:// careers URL",
+						width       = 258,
+						height      = 32,
+						key         = "find-roles-target-input",
+					),
+					cav.button(cav.Button_Props{
+						key      = "find-roles-native-search-btn",
+						label    = "Search",
+						icon     = .Search,
+						variant  = .Secondary,
+						size     = .Compact,
+						disabled = hunting_now,
+						on_click = ui.call(on_find_roles_native_search_click, st),
+					}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+				ui.row(
+					cav.toggle_switch(cav.Switch_Props{
+						key       = "find-roles-save-src-sw",
+						on        = st.find_roles_save_source,
+						compact   = true,
+						on_change = ui.Bool_Binding{on_change = on_find_roles_save_src_sw, user = st},
+					}),
+					ui.text("Also save to Tracked Sources", st = ui.Style{font_size = 12.0, color = p.fg2}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+			),
+			ui.row(..footer_actions[:], st = ui.Style{gap = f32(8), align_items = .Center}),
+			st = ui.Style{gap = f32(10), align_items = .Stretch},
+		)
+
+	case 1:
+		scope_opts := [4]string{"Any", "Company", "Domain", "Title"}
+		cur_scope := scope_opts[clamp(st.blocklist_scope_idx, 0, len(scope_opts) - 1)]
+
+		rule_nodes := make([dynamic]ui.Node, 0, max(1, len(st.blocklist_rules)), context.temp_allocator)
+		if len(st.blocklist_rules) == 0 {
+			append(&rule_nodes, ui.text("No wildcard blocklist rules yet.", st = ui.Style{font_size = 12.0, color = p.fg_mute}))
+		} else {
+			for rule in st.blocklist_rules {
+				rctx := new(Blocklist_Row_Ctx, context.temp_allocator)
+				rctx^ = Blocklist_Row_Ctx{st = st, rule_id = rule.id, enabled = rule.enabled}
+				append(&rule_nodes, ui.row(
+					cav.pill(cav.Pill_Props{label = model.blocklist_scope_label(rule.scope), tone = .Neutral, compact = true}),
+					ui.text(rule.pattern, st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg if rule.enabled else p.fg_mute}),
+					ui.flex_spacer(),
+					cav.button(cav.Button_Props{
+						key      = fmt.tprintf("blocklist-toggle-%d", rule.id),
+						label    = "Pause" if rule.enabled else "Enable",
+						variant  = .Ghost,
+						size     = .Compact,
+						on_click = ui.call(on_blocklist_toggle_click, rctx),
+					}),
+					cav.button(cav.Button_Props{
+						key      = fmt.tprintf("blocklist-del-%d", rule.id),
+						label    = "Remove",
+						variant  = .Ghost,
+						size     = .Compact,
+						on_click = ui.call(on_blocklist_del_click, rctx),
+					}),
+					st = ui.Style{gap = f32(6), align_items = .Center},
+				))
+			}
+		}
+
+		tab_body = ui.col(
+			cav.card(
+				cav.Card_Props{key = "find-instructions-card", tier = .Hairline, padding = 12, gap = 8},
+				ui.text("Custom Agent Instructions (per profile)", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				ui.text("Injected into Ask Avocado chats, searches, cover letter drafts, and interview prep.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
+				ui.text_area(
+					st.agent_instructions_draft,
+					on_change   = ui.String_Binding{on_change = on_agent_instructions_change, user = st},
+					placeholder = "e.g. Remote or hybrid rules, target salary floor, preferred industries, team size, or deal-breakers...",
+					width       = 518,
+					height      = 88,
+					key         = "find-agent-instructions-area",
+				),
+				ui.row(
+					ui.flex_spacer(),
+					cav.button(cav.Button_Props{
+						key      = "find-save-instructions-btn",
+						label    = "Save Instructions",
+						icon     = .Check,
+						variant  = .Primary,
+						size     = .Compact,
+						on_click = ui.call(on_save_agent_instructions_click, st),
+					}),
+				),
+			),
+			cav.card(
+				cav.Card_Props{key = "find-blocklist-card", tier = .Hairline, padding = 12, gap = 8},
+				ui.text("Wildcard Blocklist", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				ui.text("Case-insensitive * and ? globs enforced across AI search, manual add, hunts, and spreadsheet imports.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
+				ui.row(
+					ui.select(
+						cur_scope,
+						scope_opts[:],
+						on_change  = ui.String_Binding{on_change = on_blocklist_scope_change, user = st},
+						width      = 106,
+						key        = "blocklist-scope-select",
+						a11y_label = "Blocklist scope",
+					),
+					ui.input(
+						st.blocklist_pattern_draft,
+						on_change   = ui.String_Binding{on_change = on_blocklist_pattern_change, user = st},
+						placeholder = "e.g. *.staffing.com, *Recruiting*, *Intern*",
+						width       = 300,
+						height      = 32,
+						key         = "blocklist-pattern-input",
+					),
+					cav.button(cav.Button_Props{
+						key      = "blocklist-add-btn",
+						label    = "Add Rule",
+						icon     = .Plus,
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_blocklist_add_click, st),
+					}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+				ui.col(..rule_nodes[:], st = ui.Style{gap = f32(4), align_items = .Stretch}),
+			),
+			st = ui.Style{gap = f32(10), align_items = .Stretch},
+		)
+
+	case:
+		kind_opts := [6]string{"Ashby", "Greenhouse", "Lever", "HN Algolia", "Careers URL", "RSS / Blog"}
+		cur_kind := kind_opts[clamp(st.find_src_kind_idx, 0, len(kind_opts) - 1)]
+
+		src_nodes := make([dynamic]ui.Node, 0, max(1, len(st.job_sources)), context.temp_allocator)
+		if len(st.job_sources) == 0 {
+			append(&src_nodes, ui.text("No tracked sources saved yet. Tracked sources are completely optional.", st = ui.Style{font_size = 12.0, color = p.fg_mute}))
+		} else {
+			for js in st.job_sources {
+				sctx := new(Source_Row_Ctx, context.temp_allocator)
+				sctx^ = Source_Row_Ctx{st = st, source_id = js.id, enabled = js.enabled}
+				lbl := js.label if len(js.label) > 0 else js.slug_or_url
+				append(&src_nodes, ui.row(
+					cav.pill(cav.Pill_Props{label = model.job_source_kind_label(js.kind), tone = .Neutral, compact = true}),
+					ui.text(lbl, max_width = 250, overflow = .Ellipsis, st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg if js.enabled else p.fg_mute}),
+					ui.flex_spacer(),
+					cav.button(cav.Button_Props{
+						key      = fmt.tprintf("find-src-toggle-%d", js.id),
+						label    = "Pause" if js.enabled else "Enable",
+						variant  = .Ghost,
+						size     = .Compact,
+						on_click = ui.call(on_find_src_toggle_click, sctx),
+					}),
+					cav.button(cav.Button_Props{
+						key      = fmt.tprintf("find-src-del-%d", js.id),
+						label    = "Remove",
+						variant  = .Ghost,
+						size     = .Compact,
+						on_click = ui.call(on_find_src_del_click, sctx),
+					}),
+					st = ui.Style{gap = f32(6), align_items = .Center},
+				))
+			}
+		}
+
+		tab_body = ui.col(
+			cav.card(
+				cav.Card_Props{key = "find-sources-add-card", tier = .Hairline, padding = 12, gap = 8},
+				ui.text("Tracked Sources (Optional)", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				ui.row(
+					ui.select(
+						cur_kind,
+						kind_opts[:],
+						on_change  = ui.String_Binding{on_change = on_find_src_kind_change, user = st},
+						width      = 124,
+						key        = "find-src-kind-select",
+						a11y_label = "Source kind",
+					),
+					ui.input(
+						st.find_src_slug_draft,
+						on_change   = ui.String_Binding{on_change = on_find_src_slug_change, user = st},
+						placeholder = "slug, HN query, or https:// URL",
+						width       = 190,
+						height      = 32,
+						key         = "find-src-slug-input",
+					),
+					ui.input(
+						st.find_src_label_draft,
+						on_change   = ui.String_Binding{on_change = on_find_src_label_change, user = st},
+						placeholder = "Label (optional)",
+						width       = 114,
+						height      = 32,
+						key         = "find-src-label-input",
+					),
+					cav.button(cav.Button_Props{
+						key      = "find-src-add-btn",
+						label    = "Add",
+						icon     = .Plus,
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_find_src_add_click, st),
+					}),
+					st = ui.Style{gap = f32(6), align_items = .Center},
+				),
+				ui.col(..src_nodes[:], st = ui.Style{gap = f32(4), align_items = .Stretch}),
+			),
+			ui.row(
+				cav.button(cav.Button_Props{
+					key      = "find-roles-run-sources-btn",
+					label    = "Hunting..." if hunting_now else fmt.tprintf("Run All Saved Sources (%d)", enabled_sources),
+					icon     = .Search,
+					variant  = .Primary,
+					size     = .Compact,
+					disabled = hunting_now || enabled_sources == 0,
+					on_click = ui.call(on_find_roles_run_sources_click, st),
+				}),
+				ui.flex_spacer(),
+				st = ui.Style{align_items = .Center},
+			),
+			st = ui.Style{gap = f32(10), align_items = .Stretch},
+		)
+	}
+
+	body_inner := ui.col(
+		cav.segmented_tabs(cav.Segmented_Tabs_Props{
+			key       = "find-roles-tab-seg",
+			options   = tab_opts[:],
+			active    = st.find_roles_tab_idx,
+			on_change = ui.Int_Binding{on_change = on_find_roles_tab_seg, user = st},
+			height    = 32,
+			min_tab_w = 136,
+			max_width = 548,
+		}),
+		tab_body,
+		st = ui.Style{gap = f32(12), padding_right = f32(8), align_items = .Stretch},
+	)
+
+	fb_h := fc.window_size.y if (fc != nil && fc.window_size.y > 0) else f32(900)
+	scroll_h := clamp(fb_h - 240, f32(300), f32(520))
+	body := ui.scroll(body_inner, size = {556, scroll_h}, key = "find-roles-modal-scroll")
+
+	return cav.modal_sheet(
+		st.find_roles_modal_open,
+		"Search for Roles",
+		body,
+		footer = ui.row(
+			ui.flex_spacer(),
+			cav.button(cav.Button_Props{
+				key      = "find-roles-close-btn",
+				label    = "Done",
+				variant  = .Secondary,
+				size     = .Compact,
+				on_click = ui.call(on_close_find_roles_modal, st),
+			}),
+		),
+		on_dismiss = ui.call(on_close_find_roles_modal, st),
+		width      = 608,
+		key        = "find-roles-modal",
+	)
+}

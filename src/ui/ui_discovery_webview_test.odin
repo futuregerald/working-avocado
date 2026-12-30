@@ -161,7 +161,11 @@ test_find_roles_and_refresh_jd_end_to_end :: proc(t: ^testing.T) {
 
 	step_frames(&ta, 3)
 	testing.expect(t, jatelo.test_app_click(&ta, "queue-find-roles-btn"))
+	step_frames(&ta, 3)
+	testing.expect(t, st.find_roles_modal_open)
+	testing.expect(t, jatelo.test_app_click(&ta, "find-roles-run-sources-btn"))
 	step_until_hunt_idle(&ta, &st)
+	step_frames(&ta, 20)
 
 	testing.expectf(t, len(st.roles) >= initial_count + 2, "roles=%d initial=%d toast=%q body=%q", len(st.roles), initial_count, st.toast_title, st.toast_body)
 	testing.expectf(t, strings.contains(st.toast_title, "Found"), "toast=%q body=%q", st.toast_title, st.toast_body)
@@ -541,4 +545,258 @@ test_browser_mark_applied_guard_and_autofill_banner_visibility :: proc(t: ^testi
 	step_frames(&ta, 2)
 	testing.expect(t, !jatelo.test_app_has_text(&ta, "Saved offline & searchable"))
 	jatelo.test_app_expect_text(t, &ta, "Not saved yet")
+}
+
+@(test)
+test_first_run_empty_state_and_getting_started_ctas :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	_, perr := store.create_profile(s, "Devon Park", "Engineering Director")
+	testing.expect(t, db.error_ok(perr))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+
+	tl_disc_state = &st
+	defer tl_disc_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = disc_test_view,
+	}, viewport = {1024, 720}))
+	defer jatelo.test_app_destroy(&ta)
+
+	step_frames(&ta, 3)
+	testing.expect(t, !jatelo.test_app_has_text(&ta, "No roles match these filters"))
+	jatelo.test_app_expect_text(t, &ta, "Search for Roles")
+	jatelo.test_app_expect_text(t, &ta, "Add / Import URL")
+	jatelo.test_app_expect_text(t, &ta, "Attach Resume")
+	jatelo.test_app_expect_text(t, &ta, "Import CSV / XLSX")
+	jatelo.test_app_expect_text(t, &ta, "Import JSON")
+
+	testing.expect(t, jatelo.test_app_click(&ta, "hdr-add-role-btn"))
+	step_frames(&ta, 2)
+	testing.expect(t, st.add_role_modal_open)
+
+	st.add_role_modal_open = false
+	step_frames(&ta, 2)
+
+	prof, _ := active_profile(&st)
+	_, _ = store.create_role(s, prof.id, model.Role{company = "Northstar", title = "Director", fit_score = 92, fit_tier = .Solid_Fit})
+	app_state_reload_roles(&st)
+	st.filter.fit = .Stretch
+	app_state_recompute_visible_roles(&st)
+	step_frames(&ta, 3)
+	jatelo.test_app_expect_text(t, &ta, "No roles match these filters")
+	jatelo.test_app_expect_text(t, &ta, "Show all roles")
+}
+
+@(test)
+test_find_roles_agent_first_and_unconfigured_fallback :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	_, _ = store.create_profile(s, "Devon Park", "Engineering Director")
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+	set_owned_str(&st.settings.provider_mode, "direct", st.allocator)
+	set_owned_str(&st.settings.ai_engine, "Anthropic", st.allocator)
+
+	tl_disc_state = &st
+	defer tl_disc_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = disc_test_view,
+	}, viewport = {1440, 900}))
+	defer jatelo.test_app_destroy(&ta)
+
+	step_frames(&ta, 3)
+	testing.expect(t, jatelo.test_app_click(&ta, "empty-search-roles-btn"))
+	step_frames(&ta, 3)
+	testing.expect(t, st.find_roles_modal_open)
+
+	testing.expect(t, jatelo.test_app_click(&ta, "find-roles-agent-search-btn"))
+	step_frames(&ta, 3)
+	testing.expect(t, len(st.find_roles_ai_notice) > 0)
+	jatelo.test_app_expect_text(t, &ta, "Connect AI in Settings")
+
+	testing.expect(t, jatelo.test_app_click(&ta, "find-roles-open-settings-btn"))
+	step_frames(&ta, 2)
+	testing.expect(t, st.settings_modal_open)
+	testing.expect(t, !st.find_roles_modal_open)
+}
+
+@(test)
+test_separate_resume_and_cover_letter_file_attachments :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s)))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+
+	orig_resume_path := strings.clone(st.primary_resume.file_path, context.temp_allocator)
+	st.detail_tab = .Resume_Letter
+
+	tl_disc_state = &st
+	defer tl_disc_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = disc_test_view,
+	}, viewport = {1440, 900}))
+	defer jatelo.test_app_destroy(&ta)
+
+	sys.mock_platform_set_next_pick(&mock_plat, "/tmp/Devon_Cover_Letter.pdf")
+	step_frames(&ta, 3)
+	testing.expect(t, jatelo.test_app_click(&ta, "letter-pick-file-btn"))
+	step_frames(&ta, 3)
+
+	testing.expect_value(t, st.primary_resume.file_path, orig_resume_path)
+	testing.expect(t, st.has_cover_letter)
+	testing.expect_value(t, st.cover_letter.file_path, "/tmp/Devon_Cover_Letter.pdf")
+	testing.expect(t, st.cover_letter_role_ids[st.selected_role_id])
+
+	testing.expect(t, jatelo.test_app_click(&ta, "letter-reveal-file-btn"))
+	step_frames(&ta, 2)
+	testing.expect(t, len(mock_plat.revealed_paths) >= 1)
+	testing.expect_value(t, mock_plat.revealed_paths[len(mock_plat.revealed_paths) - 1], "/tmp/Devon_Cover_Letter.pdf")
+
+	testing.expect(t, jatelo.test_app_click(&ta, "letter-remove-file-btn"))
+	step_frames(&ta, 3)
+	testing.expect_value(t, st.cover_letter.file_path, "")
+}
+
+@(test)
+test_add_role_url_import_and_spreadsheet_import_ui_and_tools :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	_, _ = store.create_profile(s, "Devon Park", "Engineering Director")
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://boards-api.greenhouse.io/v1/boards/cedar-cloud/jobs/8899?content=true",
+		200,
+		`{"title":"Director of Cloud","absolute_url":"https://boards.greenhouse.io/cedar-cloud/jobs/8899","location":{"name":"Remote US"},"content":"<p>Lead cloud platform ($310k - $350k).</p>"}`,
+	)
+
+	st: App_State
+	app_state_init(
+		&st,
+		s,
+		sys.mock_platform_ops(&mock_plat),
+		false,
+		context.allocator,
+		{},
+		jnet.mock_transport_as_transport(&mt),
+	)
+	defer app_state_destroy(&st)
+	st.ai_session.dns_resolver = disc_pub_dns
+
+	tl_disc_state = &st
+	defer tl_disc_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = disc_test_view,
+	}, viewport = {1440, 900}))
+	defer jatelo.test_app_destroy(&ta)
+
+	step_frames(&ta, 3)
+	testing.expect(t, jatelo.test_app_click(&ta, "hdr-add-role-btn"))
+	step_frames(&ta, 2)
+	set_owned_str(&st.add_role_url_draft, "https://boards.greenhouse.io/cedar-cloud/jobs/8899", st.allocator)
+	step_frames(&ta, 2)
+	testing.expect(t, jatelo.test_app_click(&ta, "add-role-fetch-btn"))
+	step_until_hunt_idle(&ta, &st)
+
+	testing.expect_value(t, st.add_role_title_draft, "Director of Cloud")
+	testing.expect(t, jatelo.test_app_click(&ta, "add-role-save-btn"))
+	step_frames(&ta, 3)
+	testing.expect(t, !st.add_role_modal_open)
+	testing.expect_value(t, len(st.roles), 1)
+	testing.expect_value(t, st.roles[0].title, "Director of Cloud")
+
+	tsv_path := fmt.tprintf("/tmp/wa-ui-ss-%d.tsv", time.now()._nsec)
+	defer _ = os.remove(tsv_path)
+	tsv_body := "Employer\tRole\tComp\tURL\nWillow Labs\tVP Engineering\t$330k\thttps://jobs.ashbyhq.com/willow/1\n"
+	testing.expect(t, os.write_entire_file(tsv_path, transmute([]u8)tsv_body) == nil)
+	testing.expect(t, app_state_import_spreadsheet_from_path(&st, tsv_path))
+	testing.expect_value(t, len(st.roles), 2)
+}
+
+@(test)
+test_blocklist_and_agent_instructions_ui_and_tool :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	_, _ = store.create_profile(s, "Devon Park", "Engineering Director")
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+
+	testing.expect(t, app_state_add_blocklist_rule(&st, .Company, "*Staffing*", "Skip agencies"))
+	testing.expect_value(t, len(st.blocklist_rules), 1)
+
+	set_owned_str(&st.agent_instructions_draft, "Remote preferred, climate or healthcare orgs", st.allocator)
+	testing.expect(t, app_state_save_agent_instructions(&st))
+	prof, _ := active_profile(&st)
+	testing.expect_value(t, prof.agent_instructions, "Remote preferred, climate or healthcare orgs")
+
+	set_owned_str(&st.add_role_company_draft, "Apex Staffing Inc", st.allocator)
+	set_owned_str(&st.add_role_title_draft, "Director of Engineering", st.allocator)
+	testing.expect(t, !app_state_save_add_role_modal(&st))
+	testing.expect_value(t, len(st.roles), 0)
 }

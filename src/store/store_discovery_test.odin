@@ -46,7 +46,7 @@ test_schema_v2_fresh_and_v1_upgrade :: proc(t: ^testing.T) {
 	ver, verr := schema_version(s_fresh.conn)
 	testing.expect(t, db.error_ok(verr))
 	testing.expect_value(t, ver, CURRENT_SCHEMA_VERSION)
-	testing.expect_value(t, CURRENT_SCHEMA_VERSION, 4)
+	testing.expect_value(t, CURRENT_SCHEMA_VERSION, 5)
 
 	db_path := fmt.tprintf("/tmp/wa-v1-upgrade-%d.db", os.get_pid())
 	_ = os.remove(db_path)
@@ -118,6 +118,16 @@ test_schema_v2_fresh_and_v1_upgrade :: proc(t: ^testing.T) {
 			user_notes TEXT NOT NULL DEFAULT '',
 			done INTEGER NOT NULL DEFAULT 0,
 			sort_order INTEGER NOT NULL DEFAULT 0,
+			FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
+		);
+		CREATE TABLE cover_letters (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_id INTEGER NOT NULL,
+			role_id INTEGER UNIQUE NOT NULL,
+			body TEXT NOT NULL DEFAULT '',
+			saved INTEGER NOT NULL DEFAULT 0,
+			enc_version INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL DEFAULT '',
 			FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
 		);
 		INSERT INTO schema_migrations(version, applied_at) VALUES(1, datetime('now'));

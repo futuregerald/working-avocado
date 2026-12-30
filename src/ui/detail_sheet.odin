@@ -1,6 +1,7 @@
 package wa_ui
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import cav "jatelo:cavendish"
 import "jatelo:db"
@@ -1160,6 +1161,79 @@ build_resume_editor_card :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 }
 
 @(private="file")
+on_pick_cover_letter_file :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	role, rok := selected_role(st)
+	if !pok || !rok {
+		return
+	}
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Cover_Letter, prof.id, role.id, "Attach Cover Letter File", "~")
+}
+
+@(private="file")
+on_reveal_cover_letter_file :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	if len(st.cover_letter.file_path) == 0 {
+		return
+	}
+	if !st.plat.reveal_in_file_manager(st.plat.user, st.cover_letter.file_path) {
+		show_toast(st, "Could not open file folder", os.base(st.cover_letter.file_path), .Warning)
+	}
+}
+
+@(private="file")
+on_remove_cover_letter_file :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	role, rok := selected_role(st)
+	if !pok || !rok || st.db_store == nil {
+		return
+	}
+	if db.error_ok(store.set_cover_letter_file_path(st.db_store, prof.id, role.id, "")) {
+		app_state_reload_selected_role_details(st)
+		app_state_reload_summaries(st)
+		show_toast(st, "Removed cover letter file", "", .Info)
+	}
+}
+
+@(private="file")
+on_empty_search_roles :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_open_find_roles_modal(st, 0)
+}
+
+@(private="file")
+on_empty_add_url :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_open_add_role_modal(st)
+}
+
+@(private="file")
+on_empty_attach_resume :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Resume, prof.id, 0, "Choose Primary Resume", "~")
+}
+
+@(private="file")
+on_empty_import_spreadsheet :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_Spreadsheet, prof.id, 0, "Import CSV / TSV / XLSX", "~")
+}
+
+@(private="file")
+on_empty_import_json :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_JSON, prof.id, 0, "Import Workspace JSON", "~")
+}
+
+@(private="file")
 build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.Node {
 	fc := ui.current_ctx()
 	th := cav.use_theme()
@@ -1206,10 +1280,58 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 	prov_name := ai.provider_display_name(app_state_active_provider(st))
 	letter_placeholder := fmt.tprintf("Drafting with %s...", prov_name) if is_drafting_this_role else "Write or draft a concise, tailored cover letter..."
 	letter_empty := len(strings.trim_space(st.cover_letter_draft)) == 0
+	has_letter_file := st.has_cover_letter && len(strings.trim_space(st.cover_letter.file_path)) > 0
+	letter_file_name := sys.portable_basename(st.cover_letter.file_path) if has_letter_file else "No cover letter file attached"
+
+	letter_file_actions := make([dynamic]ui.Node, 0, 6, context.temp_allocator)
+	append(&letter_file_actions, ui.icon_view(&fc.sctx, .Folder, size = 14, color = p.fg2))
+	append(&letter_file_actions, ui.text(
+		letter_file_name,
+		max_width = max(f32(120), ta_w - 230),
+		overflow  = .Ellipsis,
+		st        = ui.Style{font_size = 12.5, font_id = fnt_bold if has_letter_file else 0, color = p.fg if has_letter_file else p.fg_mute},
+	))
+	append(&letter_file_actions, ui.flex_spacer())
+	append(&letter_file_actions, cav.button(cav.Button_Props{
+		key      = "letter-pick-file-btn",
+		label    = "Replace file" if has_letter_file else "Attach file",
+		variant  = .Secondary,
+		size     = .Compact,
+		on_click = ui.call(on_pick_cover_letter_file, st),
+	}))
+	if has_letter_file {
+		append(&letter_file_actions, cav.button(cav.Button_Props{
+			key      = "letter-reveal-file-btn",
+			label    = "Open folder",
+			variant  = .Ghost,
+			size     = .Compact,
+			on_click = ui.call(on_reveal_cover_letter_file, st),
+		}))
+		append(&letter_file_actions, cav.button(cav.Button_Props{
+			key      = "letter-remove-file-btn",
+			label    = "Remove",
+			variant  = .Ghost,
+			size     = .Compact,
+			on_click = ui.call(on_remove_cover_letter_file, st),
+		}))
+	}
+	letter_file_bar := ui.row(
+		..letter_file_actions[:],
+		st = ui.Style{
+			gap          = f32(6),
+			align_items  = .Center,
+			padding_x    = f32(10),
+			padding_y    = f32(7),
+			background   = p.bg_subtle,
+			border_width = f32(1),
+			border_color = p.line,
+		},
+	)
 
 	letter_card := cav.card(
 		cav.Card_Props{key = "cover-letter-card", tier = .Hairline, padding = 14, gap = 10},
 		ui.row(..letter_hdr_actions[:], st = ui.Style{gap = f32(8), align_items = .Center}),
+		letter_file_bar,
 		ui.text_area(
 			st.cover_letter_draft,
 			on_change   = ui.String_Binding{on_change = on_cover_letter_change, user = st},
@@ -2049,6 +2171,89 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 
 	role, rok := selected_role(st)
 	if !rok {
+		if len(st.roles) == 0 {
+			card_w := clamp(detail_w - 36, f32(340), f32(516))
+			gs_card := cav.card(
+				cav.Card_Props{key = "detail-empty-getting-started", tier = .Elevated, padding = 24, gap = 16},
+				ui.row(
+					avocado_resting(44),
+					ui.col(
+						ui.text("GETTING STARTED", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+						ui.text("Build your private shortlist", wrap = true, st = ui.Style{font_size = 19.0, font_id = fnt_bold, color = p.fg}),
+						ui.text(
+							"Run an AI-guided role search, paste a posting URL, attach your resume, or import an existing CSV / XLSX tracker.",
+							wrap = true,
+							st   = ui.Style{font_size = 12.5, color = p.fg2},
+						),
+						st = ui.Style{flex = f32(1), gap = f32(4), align_items = .Stretch},
+					),
+					st = ui.Style{gap = f32(14), align_items = .Center},
+				),
+				scene.rect({0, 1}, p.line),
+				ui.col(
+					ui.row(
+						cav.button(cav.Button_Props{
+							key      = "empty-search-roles-btn",
+							label    = "Search for Roles",
+							icon     = .Sparkles,
+							variant  = .Primary,
+							size     = .Compact,
+							on_click = ui.call(on_empty_search_roles, st),
+						}),
+						cav.button(cav.Button_Props{
+							key      = "empty-add-url-btn",
+							label    = "Add / Import URL",
+							icon     = .Plus,
+							variant  = .Secondary,
+							size     = .Compact,
+							on_click = ui.call(on_empty_add_url, st),
+						}),
+						st = ui.Style{gap = f32(8), align_items = .Center},
+					),
+					ui.row(
+						cav.button(cav.Button_Props{
+							key      = "empty-attach-resume-btn",
+							label    = "Attach Resume",
+							icon     = .Folder,
+							variant  = .Secondary,
+							size     = .Compact,
+							on_click = ui.call(on_empty_attach_resume, st),
+						}),
+						cav.button(cav.Button_Props{
+							key      = "empty-import-spreadsheet-btn",
+							label    = "Import CSV / XLSX",
+							icon     = .Folder,
+							variant  = .Ghost,
+							size     = .Compact,
+							on_click = ui.call(on_empty_import_spreadsheet, st),
+						}),
+						st = ui.Style{gap = f32(8), align_items = .Center},
+					),
+					ui.row(
+						cav.button(cav.Button_Props{
+							key      = "empty-import-json-btn",
+							label    = "Import JSON",
+							icon     = .Folder,
+							variant  = .Ghost,
+							size     = .Compact,
+							on_click = ui.call(on_empty_import_json, st),
+						}),
+						st = ui.Style{gap = f32(8), align_items = .Center},
+					),
+					st = ui.Style{gap = f32(8), align_items = .Stretch},
+				),
+			)
+			return ui.col(
+				ui.flex_spacer(),
+				ui.row(
+					ui.flex_spacer(),
+					ui.box(gs_card, st = ui.Style{width = card_w}),
+					ui.flex_spacer(),
+				),
+				ui.flex_spacer(),
+				st = ui.Style{flex = f32(1), background = p.bg, padding = f32(16), align_items = .Stretch},
+			)
+		}
 		return ui.col(
 			ui.flex_spacer(),
 			ui.row(

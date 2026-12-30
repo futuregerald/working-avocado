@@ -80,16 +80,17 @@ Role_Filter :: struct {
 }
 
 Profile :: struct {
-	id:           i64,
-	slug:         string,
-	display_name: string,
-	first_name:   string,
-	email:        string,
-	monogram:     string,
-	subtitle:     string,
-	quote_idx:    int,
-	created_at:   string,
-	updated_at:   string,
+	id:                 i64,
+	slug:               string,
+	display_name:       string,
+	first_name:         string,
+	email:              string,
+	monogram:           string,
+	subtitle:           string,
+	agent_instructions: string,
+	quote_idx:          int,
+	created_at:         string,
+	updated_at:         string,
 }
 
 Role :: struct {
@@ -184,6 +185,7 @@ Cover_Letter :: struct {
 	profile_id: i64,
 	role_id:    i64,
 	body:       string,
+	file_path:  string,
 	saved:      bool,
 	updated_at: string,
 }
@@ -230,6 +232,23 @@ Job_Source :: struct {
 	last_checked_at: string,
 	last_error:      string,
 	created_at:      string,
+}
+
+Blocklist_Scope :: enum u8 {
+	Any,
+	Company,
+	Domain,
+	Title,
+}
+
+Blocklist_Rule :: struct {
+	id:         i64,
+	profile_id: i64,
+	scope:      Blocklist_Scope,
+	pattern:    string,
+	note:       string,
+	enabled:    bool,
+	created_at: string,
 }
 
 Profile_Taste :: struct {
@@ -407,14 +426,15 @@ Role_Snapshot_Entry :: struct {
 }
 
 Workspace_Snapshot :: struct {
-	schema_version: int,
-	exported_at:    string,
-	profile:        Profile,
-	resumes:        []Resume_Record,
-	job_sources:    []Job_Source,
-	taste:          Profile_Taste,
-	has_taste:      bool,
-	roles:          []Role_Snapshot_Entry,
+	schema_version:  int,
+	exported_at:     string,
+	profile:         Profile,
+	resumes:         []Resume_Record,
+	job_sources:     []Job_Source,
+	blocklist_rules: []Blocklist_Rule,
+	taste:           Profile_Taste,
+	has_taste:       bool,
+	roles:           []Role_Snapshot_Entry,
 }
 
 Stage_Counts :: struct {
@@ -670,6 +690,7 @@ destroy_profile :: proc(p: ^Profile, alloc := context.allocator) {
 	free_str(&p.email, alloc)
 	free_str(&p.monogram, alloc)
 	free_str(&p.subtitle, alloc)
+	free_str(&p.agent_instructions, alloc)
 	free_str(&p.created_at, alloc)
 	free_str(&p.updated_at, alloc)
 }
@@ -737,6 +758,7 @@ destroy_resume_record :: proc(r: ^Resume_Record, alloc := context.allocator) {
 destroy_cover_letter :: proc(c: ^Cover_Letter, alloc := context.allocator) {
 	if c == nil { return }
 	free_str(&c.body, alloc)
+	free_str(&c.file_path, alloc)
 	free_str(&c.updated_at, alloc)
 }
 
@@ -880,6 +902,11 @@ destroy_workspace_snapshot :: proc(snap: ^Workspace_Snapshot, alloc := context.a
 	}
 	if len(snap.job_sources) > 0 { delete(snap.job_sources, alloc) }
 	snap.job_sources = nil
+	for i in 0 ..< len(snap.blocklist_rules) {
+		destroy_blocklist_rule(&snap.blocklist_rules[i], alloc)
+	}
+	if len(snap.blocklist_rules) > 0 { delete(snap.blocklist_rules, alloc) }
+	snap.blocklist_rules = nil
 	if snap.has_taste {
 		destroy_profile_taste(&snap.taste, alloc)
 	}
@@ -927,6 +954,34 @@ destroy_job_source :: proc(js: ^Job_Source, alloc := context.allocator) {
 	free_str(&js.last_checked_at, alloc)
 	free_str(&js.last_error, alloc)
 	free_str(&js.created_at, alloc)
+}
+
+blocklist_scope_label :: proc(sc: Blocklist_Scope) -> string {
+	switch sc {
+	case .Any:     return "any"
+	case .Company: return "company"
+	case .Domain:  return "domain"
+	case .Title:   return "title"
+	}
+	return "any"
+}
+
+blocklist_scope_from_label :: proc(label: string) -> (Blocklist_Scope, bool) {
+	t := strings.to_lower(strings.trim_space(label), context.temp_allocator)
+	switch t {
+	case "any", "all", "":  return .Any, true
+	case "company", "org":  return .Company, true
+	case "domain", "host":  return .Domain, true
+	case "title", "role":   return .Title, true
+	}
+	return .Any, false
+}
+
+destroy_blocklist_rule :: proc(br: ^Blocklist_Rule, alloc := context.allocator) {
+	if br == nil { return }
+	free_str(&br.pattern, alloc)
+	free_str(&br.note, alloc)
+	free_str(&br.created_at, alloc)
 }
 
 destroy_profile_taste :: proc(pt: ^Profile_Taste, alloc := context.allocator) {

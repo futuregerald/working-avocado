@@ -22,6 +22,7 @@ Message_Role :: enum u8 {
 
 Prompt_Mode :: enum u8 {
 	Ask_Avocado,
+	Job_Search,
 	Cover_Letter,
 	Interview_Prep,
 }

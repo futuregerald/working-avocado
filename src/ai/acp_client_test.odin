@@ -1,5 +1,6 @@
 package ai
 
+import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
@@ -285,4 +286,54 @@ test_acp_action_bridge_multi_round_and_no_xml_leak :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(joined, "Updating now."))
 	testing.expect(t, strings.contains(joined, "Confirmed: Northstar Cloud is now in Interviewing."))
 	testing.expect(t, !strings.contains(joined, "<working_avocado_action"))
+}
+
+@(test)
+test_acp_path_resolution_env_preservation_and_actionable_errors :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	tmp_dir := fmt.tprintf("/tmp/wa-acp-path-%d", time.now()._nsec)
+	_ = os.make_directory(tmp_dir)
+	stub_name := "agy-stub-bin"
+	when ODIN_OS == .Windows {
+		stub_name = "agy-stub-bin.exe"
+	}
+	stub_path := strings.concatenate([]string{tmp_dir, "/", stub_name}, context.temp_allocator)
+	defer {
+		_ = os.remove(stub_path)
+		_ = os.remove(tmp_dir)
+	}
+	testing.expect(t, os.write_entire_file(stub_path, transmute([]u8)string("#!/bin/sh\necho ok\n")) == nil)
+	when ODIN_OS != .Windows {
+		_ = os.chmod(stub_path, {.Read_User, .Write_User, .Execute_User})
+	}
+
+	extra := [1]string{tmp_dir}
+	resolved, rok := acp_resolve_binary_in_dirs("agy-stub-bin", "/usr/bin:/bin", extra[:], context.temp_allocator)
+	testing.expect(t, rok)
+	testing.expect(t, strings.contains(resolved, "agy-stub-bin"))
+
+	base_env := [2]string{"HOME=/tmp/home", "PATH=/usr/bin:/bin"}
+	enriched := acp_build_enriched_env(base_env[:], extra[:], context.temp_allocator)
+	found_home := false
+	path_count := 0
+	found_extra := false
+	for kv in enriched {
+		if kv == "HOME=/tmp/home" { found_home = true }
+		if strings.has_prefix(kv, "PATH=") {
+			path_count += 1
+			if strings.contains(kv, tmp_dir) { found_extra = true }
+		}
+	}
+	testing.expect(t, found_home)
+	testing.expect_value(t, path_count, 1)
+	testing.expect(t, found_extra)
+
+	agy_msg := acp_missing_binary_message("agy", context.temp_allocator)
+	testing.expect(t, strings.contains(agy_msg, "curl -fsSL https://antigravity.google/cli/install.sh | bash"))
+	npx_msg := acp_missing_binary_message("npx", context.temp_allocator)
+	testing.expect(t, strings.contains(npx_msg, "Node.js"))
+
+	auth_msg := acp_enrich_auth_error(.ACP_Antigravity, "Authentication required", nil, context.temp_allocator)
+	testing.expect(t, strings.contains(auth_msg, "agy acp --login"))
 }

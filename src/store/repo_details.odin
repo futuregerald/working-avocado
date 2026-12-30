@@ -3,6 +3,7 @@ package wa_store
 import "core:strings"
 import "jatelo:db"
 import "../model"
+import "../sec"
 
 @(private="file")
 Note_Row :: struct {
@@ -324,6 +325,7 @@ Cover_Letter_Row :: struct {
 	profile_id:  i64,
 	role_id:     i64,
 	body:        string,
+	file_path:   string,
 	saved:       bool,
 	enc_version: int,
 	updated_at:  string,
@@ -341,7 +343,7 @@ get_cover_letter :: proc(
 	row, found, err := db.query_one(
 		Cover_Letter_Row,
 		s.conn,
-		"SELECT id, profile_id, role_id, body, saved, enc_version, updated_at FROM cover_letters WHERE profile_id = ? AND role_id = ?",
+		"SELECT id, profile_id, role_id, body, file_path, saved, enc_version, updated_at FROM cover_letters WHERE profile_id = ? AND role_id = ?",
 		db.arg(profile_id),
 		db.arg(role_id),
 		allocator = allocator,
@@ -349,29 +351,133 @@ get_cover_letter :: proc(
 	if !db.error_ok(err) || !found {
 		return {}, false, err
 	}
-	dec_body, derr := decrypt_col(s.cipher, row.body, row.enc_version, row.profile_id, "cover_letters", "body", allocator)
+	dec_body, e1 := decrypt_col(s.cipher, row.body, row.enc_version, row.profile_id, "cover_letters", "body", allocator)
+	dec_fp, e2 := decrypt_col(s.cipher, row.file_path, row.enc_version, row.profile_id, "cover_letters", "file_path", allocator)
 	if len(row.body) > 0 { delete(row.body, allocator) }
-	if !db.error_ok(derr) {
+	if len(row.file_path) > 0 { delete(row.file_path, allocator) }
+	if !db.error_ok(e1) || !db.error_ok(e2) {
+		if len(dec_body) > 0 { delete(dec_body, allocator) }
+		if len(dec_fp) > 0 { delete(dec_fp, allocator) }
 		if len(row.updated_at) > 0 { delete(row.updated_at, allocator) }
-		return {}, false, derr
+		return {}, false, e1 if !db.error_ok(e1) else e2
 	}
 	return model.Cover_Letter{
 		id         = row.id,
 		profile_id = row.profile_id,
 		role_id    = row.role_id,
 		body       = dec_body,
+		file_path  = dec_fp,
 		saved      = row.saved,
 		updated_at = row.updated_at,
 	}, true, {}
 }
 
 @(private="file")
-Upsert_Cover_Letter_Ctx :: struct {
-	profile_id:  i64,
-	role_id:     i64,
+Existing_Cover_Letter_Row :: struct {
 	body:        string,
+	file_path:   string,
 	saved:       bool,
 	enc_version: int,
+}
+
+@(private="file")
+Upsert_Cover_Letter_Ctx :: struct {
+	profile_id:       i64,
+	role_id:          i64,
+	body:             string,
+	file_path:        string,
+	saved:            bool,
+	update_body:      bool,
+	update_file_path: bool,
+	cipher:           ^sec.Cipher,
+}
+
+@(private="file")
+upsert_cover_letter_tx :: proc(c: ^db.DB, u: rawptr) -> db.Error {
+	p := cast(^Upsert_Cover_Letter_Ctx)u
+	ok, berr := role_belongs_to_profile(c, p.profile_id, p.role_id)
+	if !db.error_ok(berr) {
+		return berr
+	}
+	if !ok {
+		return db.make_error(.Not_Found, "role not found in profile")
+	}
+
+	existing, found, qerr := db.query_one(
+		Existing_Cover_Letter_Row,
+		c,
+		"SELECT body, file_path, saved, enc_version FROM cover_letters WHERE profile_id = ? AND role_id = ?",
+		db.arg(p.profile_id),
+		db.arg(p.role_id),
+		allocator = context.temp_allocator,
+	)
+	if !db.error_ok(qerr) {
+		return qerr
+	}
+	defer if found { db.free_row(Existing_Cover_Letter_Row, &existing, context.temp_allocator) }
+
+	if !found && p.update_file_path && !p.update_body && len(p.file_path) == 0 {
+		return {}
+	}
+
+	final_body := p.body
+	if !p.update_body {
+		if found {
+			dec_b, e1 := decrypt_col(p.cipher, existing.body, existing.enc_version, p.profile_id, "cover_letters", "body", context.temp_allocator)
+			if !db.error_ok(e1) { return e1 }
+			final_body = dec_b
+		} else {
+			final_body = ""
+		}
+	}
+
+	final_fp := p.file_path
+	if !p.update_file_path {
+		if found {
+			dec_fp, e2 := decrypt_col(p.cipher, existing.file_path, existing.enc_version, p.profile_id, "cover_letters", "file_path", context.temp_allocator)
+			if !db.error_ok(e2) { return e2 }
+			final_fp = dec_fp
+		} else {
+			final_fp = ""
+		}
+	}
+
+	final_saved := p.saved if p.update_body else (existing.saved if found else false)
+
+	enc_body, enc_ver, eb_err := encrypt_col(p.cipher, final_body, p.profile_id, "cover_letters", "body", context.temp_allocator)
+	if !db.error_ok(eb_err) {
+		return eb_err
+	}
+	enc_fp, _, ef_err := encrypt_col(p.cipher, final_fp, p.profile_id, "cover_letters", "file_path", context.temp_allocator)
+	if !db.error_ok(ef_err) {
+		return ef_err
+	}
+
+	res, err := db.exec(
+		c,
+		`INSERT INTO cover_letters(profile_id, role_id, body, file_path, saved, enc_version, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, datetime('now'))
+		 ON CONFLICT(role_id) DO UPDATE SET
+		   body = excluded.body,
+		   file_path = excluded.file_path,
+		   saved = excluded.saved,
+		   enc_version = excluded.enc_version,
+		   updated_at = datetime('now')
+		 WHERE cover_letters.profile_id = excluded.profile_id`,
+		db.arg(p.profile_id),
+		db.arg(p.role_id),
+		db.arg(enc_body),
+		db.arg(enc_fp),
+		db.arg(final_saved),
+		db.arg(enc_ver),
+	)
+	if !db.error_ok(err) {
+		return err
+	}
+	if res.rows_affected == 0 {
+		return db.make_error(.Not_Found, "cover letter not found in profile")
+	}
+	return {}
 }
 
 upsert_cover_letter :: proc(
@@ -384,46 +490,34 @@ upsert_cover_letter :: proc(
 	if s == nil || s.conn == nil {
 		return db.make_error(.Closed, "store is closed")
 	}
-	enc_body, enc_ver, eerr := encrypt_col(s.cipher, body, profile_id, "cover_letters", "body", context.temp_allocator)
-	if !db.error_ok(eerr) {
-		return eerr
-	}
 	ctx := Upsert_Cover_Letter_Ctx{
 		profile_id  = profile_id,
 		role_id     = role_id,
-		body        = enc_body,
+		body        = body,
 		saved       = saved,
-		enc_version = enc_ver,
+		update_body = true,
+		cipher      = s.cipher,
 	}
-	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
-		p := cast(^Upsert_Cover_Letter_Ctx)u
-		ok, berr := role_belongs_to_profile(c, p.profile_id, p.role_id)
-		if !db.error_ok(berr) {
-			return berr
-		}
-		if !ok {
-			return db.make_error(.Not_Found, "role not found in profile")
-		}
-		res, err := db.exec(
-			c,
-			`INSERT INTO cover_letters(profile_id, role_id, body, saved, enc_version, updated_at)
-			 VALUES(?, ?, ?, ?, ?, datetime('now'))
-			 ON CONFLICT(role_id) DO UPDATE SET body = excluded.body, saved = excluded.saved, enc_version = excluded.enc_version, updated_at = datetime('now')
-			 WHERE cover_letters.profile_id = excluded.profile_id`,
-			db.arg(p.profile_id),
-			db.arg(p.role_id),
-			db.arg(p.body),
-			db.arg(p.saved),
-			db.arg(p.enc_version),
-		)
-		if !db.error_ok(err) {
-			return err
-		}
-		if res.rows_affected == 0 {
-			return db.make_error(.Not_Found, "cover letter not found in profile")
-		}
-		return {}
-	})
+	return db.tx_with_user(s.conn, &ctx, upsert_cover_letter_tx)
+}
+
+set_cover_letter_file_path :: proc(
+	s: ^Store,
+	profile_id: i64,
+	role_id: i64,
+	file_path: string,
+) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	ctx := Upsert_Cover_Letter_Ctx{
+		profile_id       = profile_id,
+		role_id          = role_id,
+		file_path        = strings.trim_space(file_path),
+		update_file_path = true,
+		cipher           = s.cipher,
+	}
+	return db.tx_with_user(s.conn, &ctx, upsert_cover_letter_tx)
 }
 
 list_cover_letter_role_ids :: proc(
@@ -440,7 +534,7 @@ list_cover_letter_role_ids :: proc(
 		`SELECT cl.role_id
 		 FROM cover_letters cl
 		 JOIN roles r ON r.id = cl.role_id AND r.profile_id = cl.profile_id
-		 WHERE cl.profile_id = ? AND r.is_archived = 0 AND length(cl.body) > 0`,
+		 WHERE cl.profile_id = ? AND r.is_archived = 0 AND (length(cl.body) > 0 OR length(cl.file_path) > 0)`,
 		db.arg(profile_id),
 		allocator = allocator,
 	)

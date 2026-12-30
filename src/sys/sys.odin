@@ -10,8 +10,10 @@ import "jatelo:platform"
 File_Pick_Target_Kind :: enum u8 {
 	None,
 	Resume,
+	Cover_Letter,
 	Offer_Vault,
 	Import_CSV,
+	Import_Spreadsheet,
 	Import_JSON,
 	Export_CSV,
 	Export_JSON,
@@ -72,6 +74,20 @@ read_regular_file_bounded   :: platform.read_regular_file_bounded
 secure_wipe_and_remove_file :: platform.secure_wipe_and_remove_file
 find_executable_in_path     :: platform.find_executable_in_path
 run_subprocess_bounded      :: platform.run_subprocess_bounded
+
+portable_basename :: proc(path: string) -> string {
+	trimmed := strings.trim_right(strings.trim_space(path), "/\\")
+	if len(trimmed) == 0 {
+		return ""
+	}
+	slash := strings.last_index_byte(trimmed, '/')
+	bslash := strings.last_index_byte(trimmed, '\\')
+	cut := max(slash, bslash)
+	if cut >= 0 && cut + 1 < len(trimmed) {
+		return trimmed[cut + 1:]
+	}
+	return trimmed
+}
 
 file_pick_arm :: proc(slot: ^File_Pick_Slot, kind: File_Pick_Target_Kind, profile_id: i64, role_id: i64) -> u64 {
 	if slot == nil {

@@ -9,18 +9,22 @@ import "jatelo:db"
 import "../model"
 import "../sec"
 
+MAX_AGENT_INSTRUCTIONS_BYTES :: 8192
+
 @(private="file")
 Profile_Row :: struct {
-	id:           i64,
-	slug:         string,
-	display_name: string,
-	first_name:   string,
-	email:        string,
-	monogram:     string,
-	subtitle:     string,
-	quote_idx:    int,
-	created_at:   string,
-	updated_at:   string,
+	id:                 i64,
+	slug:               string,
+	display_name:       string,
+	first_name:         string,
+	email:              string,
+	monogram:           string,
+	subtitle:           string,
+	agent_instructions: string,
+	enc_version:        int,
+	quote_idx:          int,
+	created_at:         string,
+	updated_at:         string,
 }
 
 @(private="package")
@@ -188,7 +192,7 @@ list_profiles :: proc(s: ^Store, allocator := context.allocator) -> ([]model.Pro
 	rows, err := db.query(
 		Profile_Row,
 		s.conn,
-		"SELECT id, slug, display_name, first_name, email, monogram, subtitle, quote_idx, created_at, updated_at FROM profiles ORDER BY id ASC",
+		"SELECT id, slug, display_name, first_name, email, monogram, subtitle, agent_instructions, enc_version, quote_idx, created_at, updated_at FROM profiles ORDER BY id ASC",
 		allocator = allocator,
 	)
 	if !db.error_ok(err) || len(rows) == 0 {
@@ -196,21 +200,63 @@ list_profiles :: proc(s: ^Store, allocator := context.allocator) -> ([]model.Pro
 	}
 	out := make([]model.Profile, len(rows), allocator)
 	for r, i in rows {
+		dec_instr, derr := decrypt_col(s.cipher, r.agent_instructions, r.enc_version, r.id, "profiles", "agent_instructions", allocator)
+		if !db.error_ok(derr) {
+			for k in 0 ..< i {
+				model.destroy_profile(&out[k], allocator)
+			}
+			delete(out, allocator)
+			for j in i ..< len(rows) {
+				db.free_row(Profile_Row, &rows[j], allocator)
+			}
+			delete(rows, allocator)
+			return nil, derr
+		}
+		if len(r.agent_instructions) > 0 { delete(r.agent_instructions, allocator) }
 		out[i] = model.Profile{
-			id           = r.id,
-			slug         = r.slug,
-			display_name = r.display_name,
-			first_name   = r.first_name,
-			email        = r.email,
-			monogram     = r.monogram,
-			subtitle     = r.subtitle,
-			quote_idx    = r.quote_idx,
-			created_at   = r.created_at,
-			updated_at   = r.updated_at,
+			id                 = r.id,
+			slug               = r.slug,
+			display_name       = r.display_name,
+			first_name         = r.first_name,
+			email              = r.email,
+			monogram           = r.monogram,
+			subtitle           = r.subtitle,
+			agent_instructions = dec_instr,
+			quote_idx          = r.quote_idx,
+			created_at         = r.created_at,
+			updated_at         = r.updated_at,
 		}
 	}
 	delete(rows, allocator)
 	return out, {}
+}
+
+update_profile_agent_instructions :: proc(s: ^Store, profile_id: i64, instructions: string) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	trimmed := strings.trim_space(instructions)
+	if len(trimmed) > MAX_AGENT_INSTRUCTIONS_BYTES {
+		return db.make_error(.Invalid_Arg, "agent instructions exceed 8192 byte limit")
+	}
+	enc_val, enc_ver, eerr := encrypt_col(s.cipher, trimmed, profile_id, "profiles", "agent_instructions", context.temp_allocator)
+	if !db.error_ok(eerr) {
+		return eerr
+	}
+	res, err := db.exec(
+		s.conn,
+		"UPDATE profiles SET agent_instructions = ?, enc_version = ?, updated_at = datetime('now') WHERE id = ?",
+		db.arg(enc_val),
+		db.arg(enc_ver),
+		db.arg(profile_id),
+	)
+	if !db.error_ok(err) {
+		return err
+	}
+	if res.rows_affected == 0 {
+		return db.make_error(.Not_Found, "profile not found")
+	}
+	return {}
 }
 
 @(private="package")
@@ -306,16 +352,18 @@ create_profile :: proc(
 			}
 			eff_slug = fmt.tprintf("%s-%d", p.slug, suffix + 1)
 		}
+		p_ver := 1 if (p.cipher != nil && p.cipher.initialized) else 0
 		res, ierr := db.exec(
 			c,
-			`INSERT INTO profiles(slug, display_name, first_name, email, monogram, subtitle, quote_idx, created_at, updated_at)
-			 VALUES(?, ?, ?, ?, ?, ?, 0, datetime('now'), datetime('now'))`,
+			`INSERT INTO profiles(slug, display_name, first_name, email, monogram, subtitle, quote_idx, enc_version, created_at, updated_at)
+			 VALUES(?, ?, ?, ?, ?, ?, 0, ?, datetime('now'), datetime('now'))`,
 			db.arg(eff_slug),
 			db.arg(p.display_name),
 			db.arg(p.first_name),
 			db.arg(p.email),
 			db.arg(p.monogram),
 			db.arg(p.subtitle),
+			db.arg(p_ver),
 		)
 		if !db.error_ok(ierr) {
 			return ierr
@@ -573,13 +621,62 @@ Create_Role_Ctx :: struct {
 	out_id:     i64,
 }
 
+find_duplicate_role_id :: proc(
+	s: ^Store,
+	profile_id: i64,
+	company: string,
+	title: string,
+	raw_url: string,
+) -> (dup_id: i64, found: bool, err: db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, false, db.make_error(.Closed, "store is closed")
+	}
+	canon_url := model.canonicalize_job_url(raw_url, context.temp_allocator)
+	if len(canon_url) > 0 {
+		id, ok, qerr := db.query_one(
+			i64,
+			s.conn,
+			"SELECT id FROM roles WHERE profile_id = ? AND apply_url != '' AND LOWER(apply_url) = LOWER(?) LIMIT 1",
+			db.arg(profile_id),
+			db.arg(canon_url),
+		)
+		if !db.error_ok(qerr) {
+			return 0, false, qerr
+		}
+		if ok {
+			return id, true, {}
+		}
+	}
+	trimmed_comp := strings.trim_space(company)
+	trimmed_title := strings.trim_space(title)
+	if len(trimmed_comp) > 0 && len(trimmed_title) > 0 {
+		id, ok, qerr := db.query_one(
+			i64,
+			s.conn,
+			"SELECT id FROM roles WHERE profile_id = ? AND LOWER(TRIM(company)) = LOWER(?) AND LOWER(TRIM(title)) = LOWER(?) LIMIT 1",
+			db.arg(profile_id),
+			db.arg(trimmed_comp),
+			db.arg(trimmed_title),
+		)
+		if !db.error_ok(qerr) {
+			return 0, false, qerr
+		}
+		if ok {
+			return id, true, {}
+		}
+	}
+	return 0, false, {}
+}
+
 create_role :: proc(s: ^Store, profile_id: i64, role: model.Role) -> (i64, db.Error) {
 	if s == nil || s.conn == nil {
 		return 0, db.make_error(.Closed, "store is closed")
 	}
+	canon_role := role
+	canon_role.apply_url = model.canonicalize_job_url(role.apply_url, context.temp_allocator)
 	ctx := Create_Role_Ctx{
 		profile_id = profile_id,
-		role       = role,
+		role       = canon_role,
 		omit_notes = is_encrypted(s),
 	}
 	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {

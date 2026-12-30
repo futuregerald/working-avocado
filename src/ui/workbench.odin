@@ -87,6 +87,8 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 		build_filter_popover(st),
 		build_dock_stage_popover(st),
 		ask_drawer_node,
+		build_add_role_modal(st),
+		build_find_roles_modal(st),
 		build_settings_modal(st),
 		build_shortcuts_modal(st),
 		build_command_palette(st),

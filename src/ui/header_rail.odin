@@ -11,8 +11,16 @@ import "../model"
 on_open_palette :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	close_settings_modal(st)
+	st.add_role_modal_open = false
+	st.find_roles_modal_open = false
 	st.palette_open = true
 	st.palette_query = {}
+}
+
+@(private="file")
+on_open_add_role :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_open_add_role_modal(st)
 }
 
 @(private="file")
@@ -22,6 +30,8 @@ on_toggle_ask_drawer :: proc(user: rawptr) {
 	if st.ask_drawer_open {
 		close_settings_modal(st)
 		st.shortcuts_modal_open = false
+		st.add_role_modal_open = false
+		st.find_roles_modal_open = false
 		st.palette_open = false
 		st.filter_popover_open = false
 		st.dock_stage_pop_open = false
@@ -34,6 +44,8 @@ on_open_settings :: proc(user: rawptr) {
 	st.settings_modal_open = true
 	st.ask_drawer_open = false
 	st.shortcuts_modal_open = false
+	st.add_role_modal_open = false
+	st.find_roles_modal_open = false
 	st.palette_open = false
 	set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
 	app_state_refresh_saved_key_status(st)
@@ -44,6 +56,8 @@ on_open_shortcuts :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	st.shortcuts_modal_open = true
 	st.ask_drawer_open = false
+	st.add_role_modal_open = false
+	st.find_roles_modal_open = false
 	close_settings_modal(st)
 	st.palette_open = false
 }
@@ -115,13 +129,18 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 	fnt_semi := cav.resolve_font_semibold(r, th.fonts)
 	fnt_bold := cav.resolve_font_bold(r, th.fonts)
 
+	win_w := fc.window_size.x if (fc != nil && fc.window_size.x > 0) else f32(1440)
+	is_compact_hdr := win_w < 1160
+	search_w: f32 = 200 if is_compact_hdr else 280
+	search_lbl := "Jump or search..." if is_compact_hdr else "Jump to role, action, or shortcut..."
+
 	search_bg := p.bg if p.is_dark else render.rgb(0xFFFFFF)
 	search_bdr := p.border if p.is_dark else p.ink
 	chip_bg := p.bg_muted if p.is_dark else p.bg_subtle
 	chip_bdr := p.border if p.is_dark else p.line
 	search_face := ui.pressable(
 		ui.icon_view(&fc.sctx, .Search, size = 14, color = p.fg_mute),
-		ui.text("Jump to role, action, or shortcut...", st = ui.Style{font_size = ty.compact_button_label, color = p.fg_mute, font_id = fnt_semi}),
+		ui.text(search_lbl, st = ui.Style{font_size = ty.compact_button_label, color = p.fg_mute, font_id = fnt_semi}),
 		ui.flex_spacer(),
 		scene.row(
 			scene.text("Ctrl+K", size = 10.5, color = p.fg2, font = fnt_bold),
@@ -135,7 +154,7 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 		on_click       = ui.call(on_open_palette, st),
 		direction      = .Row,
 		st             = ui.Style{
-			width         = f32(280),
+			width         = search_w,
 			height        = f32(32),
 			padding_x     = f32(10),
 			gap           = f32(8),
@@ -154,7 +173,7 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 	search_trigger := scene.col(
 		search_face,
 		scene.spacer(3),
-		width        = 280,
+		width        = search_w,
 		bg           = p.lip,
 		radius       = 9,
 		border_width = 1 if p.is_dark else 0,
@@ -168,7 +187,15 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 	}
 	view_idx := 1 if st.view == .Kanban else 0
 
-	trailing := make([dynamic]ui.Node, 0, 2, context.temp_allocator)
+	trailing := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+	append(&trailing, cav.button(cav.Button_Props{
+		key       = "hdr-add-role-btn",
+		label     = "+ Add Role",
+		variant   = .Secondary,
+		size      = .Compact,
+		on_header = true,
+		on_click  = ui.call(on_open_add_role, st),
+	}))
 	append(&trailing, cav.segmented_tabs(cav.Segmented_Tabs_Props{
 		key       = "hdr-view-seg",
 		options   = view_opts[:],

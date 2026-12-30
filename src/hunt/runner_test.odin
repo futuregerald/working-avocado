@@ -254,3 +254,67 @@ test_runner_async_prep_research_and_stale_audit :: proc(t: ^testing.T) {
 	testing.expect_value(t, off_out.checked_count, 0)
 	testing.expect_value(t, off_out.stale_count, 0)
 }
+
+@(test)
+test_hunt_enforces_blocklist_and_async_url_import :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://api.ashbyhq.com/posting-api/job-board/acme-cloud?includeCompensation=true",
+		200,
+		`{"jobs":[
+			{"title":"Engineering Intern","location":"Remote","isRemote":true,"jobUrl":"https://jobs.ashbyhq.com/acme-cloud/intern-1"},
+			{"title":"Director of Runtime","location":"Remote","isRemote":true,"jobUrl":"https://jobs.ashbyhq.com/acme-cloud/dir-1"}
+		]}`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://api.lever.co/v0/postings/vela-sys/abc123?mode=json",
+		200,
+		`{"text":"VP of Infrastructure","hostedUrl":"https://jobs.lever.co/vela-sys/abc123","categories":{"location":"Remote US"},"descriptionPlain":"Lead cloud infrastructure ($310k - $350k)."}`,
+	)
+
+	opts := Fetch_Options{
+		transport    = jnet.mock_transport_as_transport(&mt),
+		dns_resolver = runner_test_dns,
+	}
+	sources := [1]model.Job_Source{
+		{id = 1, profile_id = 10, kind = .Ashby, slug_or_url = "acme-cloud", label = "Acme Cloud", enabled = true},
+	}
+	rules := [1]model.Blocklist_Rule{
+		{id = 1, profile_id = 10, scope = .Title, pattern = "*Intern*", enabled = true},
+	}
+
+	batch := run_hunt_sync(10, "Director", "Cloud runtime", model.Profile_Taste{}, sources[:], nil, nil, nil, opts, 0, context.allocator, rules[:])
+	defer destroy_hunt_batch_result(&batch)
+	testing.expect_value(t, len(batch.roles), 1)
+	testing.expect_value(t, batch.roles[0].title, "Director of Runtime")
+
+	r: Async_Runner
+	runner_init(&r)
+	defer runner_destroy(&r)
+
+	testing.expect(t, runner_start_import_url(&r, 10, "https://jobs.lever.co/vela-sys/abc123", opts))
+	got := false
+	out: URL_Import_Outcome
+	for _ in 0 ..< 200 {
+		if o, ok := runner_poll_import_url(&r); ok {
+			out = o
+			got = true
+			break
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, got)
+	defer destroy_url_import_outcome(&out)
+	testing.expect(t, out.ok)
+	testing.expect_value(t, out.role.title, "VP of Infrastructure")
+	testing.expect_value(t, out.role.pay_max_k, 350)
+}

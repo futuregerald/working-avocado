@@ -440,6 +440,21 @@ on_add_profile_submit :: proc(user: rawptr) {
 }
 
 @(private="file")
+on_settings_manage_sources :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	close_settings_modal(st)
+	app_state_open_find_roles_modal(st, 0)
+}
+
+@(private="file")
+on_settings_import_spreadsheet :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if !pok { return }
+	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_Spreadsheet, prof.id, 0, "Import CSV / TSV / XLSX", "~")
+}
+
+@(private="file")
 on_settings_import_csv :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	prof, pok := active_profile(st)
@@ -772,11 +787,23 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		if js.enabled { enabled_srcs += 1 }
 		if js.auto_discovered { auto_srcs += 1 }
 	}
-	disc_line := fmt.tprintf("%d active job sources (%d auto-discovered) · taste profile %s", enabled_srcs, auto_srcs, "synced" if st.has_profile_taste else "ready")
+	active_bl := 0
+	for bl in st.blocklist_rules {
+		if bl.enabled { active_bl += 1 }
+	}
+	disc_line := fmt.tprintf("%d active job sources (%d auto) · %d blocklist rules · taste %s", enabled_srcs, auto_srcs, active_bl, "synced" if st.has_profile_taste else "ready")
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
 		title            = "Discovery & Taste",
 		subtitle         = disc_line,
 		show_top_divider = true,
+		wrap_on_narrow   = true,
+		trailing         = cav.button(cav.Button_Props{
+			key      = "settings-manage-sources-btn",
+			label    = "Manage Search, Blocklist & Sources",
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_settings_manage_sources, st),
+		}),
 	}))
 
 	prof_summary := make([dynamic]string, 0, len(st.profiles), context.temp_allocator)
@@ -975,6 +1002,13 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				ui.text("Import & Export", st = ui.Style{font_size = 12.0, color = p.fg2}),
 				ui.row(
 					cav.button(cav.Button_Props{
+						key      = "settings-import-spreadsheet-btn",
+						label    = "Import CSV / XLSX",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_import_spreadsheet, st),
+					}),
+					cav.button(cav.Button_Props{
 						key      = "settings-import-csv-btn",
 						label    = "Import CSV",
 						variant  = .Secondary,
@@ -982,18 +1016,21 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 						on_click = ui.call(on_settings_import_csv, st),
 					}),
 					cav.button(cav.Button_Props{
-						key      = "settings-export-csv-btn",
-						label    = "Export CSV",
-						variant  = .Secondary,
-						size     = .Compact,
-						on_click = ui.call(on_settings_export_csv, st),
-					}),
-					cav.button(cav.Button_Props{
 						key      = "settings-import-json-btn",
 						label    = "Import JSON",
 						variant  = .Secondary,
 						size     = .Compact,
 						on_click = ui.call(on_settings_import_json, st),
+					}),
+					st = ui.Style{gap = f32(6), align_items = .Center},
+				),
+				ui.row(
+					cav.button(cav.Button_Props{
+						key      = "settings-export-csv-btn",
+						label    = "Export CSV",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_settings_export_csv, st),
 					}),
 					cav.button(cav.Button_Props{
 						key      = "settings-export-json-btn",
@@ -1233,9 +1270,11 @@ build_shortcuts_modal :: proc(st: ^App_State) -> ui.Node {
 }
 
 build_command_palette :: proc(st: ^App_State) -> ui.Node {
-	actions := make([dynamic]ui.Palette_Action, 0, 16 + len(st.roles) + len(st.profiles), context.temp_allocator)
+	actions := make([dynamic]ui.Palette_Action, 0, 20 + len(st.roles) + len(st.profiles), context.temp_allocator)
 	append(&actions, ui.Palette_Action{title = "Ask Avocado", category = "Assistant", shortcut = "", icon = .Sparkles})
-	append(&actions, ui.Palette_Action{title = "Find new roles (Hunt now)", category = "Discovery", shortcut = "", icon = .Search})
+	append(&actions, ui.Palette_Action{title = "Search for Roles", category = "Discovery", shortcut = "", icon = .Search})
+	append(&actions, ui.Palette_Action{title = "Add or Import Role by URL", category = "Discovery", shortcut = "", icon = .Plus})
+	append(&actions, ui.Palette_Action{title = "Import Spreadsheet (CSV / TSV / XLSX)", category = "Data", shortcut = "", icon = .Folder})
 	append(&actions, ui.Palette_Action{title = "Switch to List View", category = "View", shortcut = "L", icon = .List})
 	append(&actions, ui.Palette_Action{title = "Switch to Board View", category = "View", shortcut = "B", icon = .Columns})
 	append(&actions, ui.Palette_Action{title = "Toggle Light / Dark Theme", category = "Appearance", shortcut = "", icon = .Sun})
@@ -1291,66 +1330,76 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 			st.ask_drawer_open = true
 			close_settings_modal(st)
 		case 1:
-			app_state_start_hunt(st)
+			app_state_open_find_roles_modal(st, 0)
 		case 2:
+			app_state_open_add_role_modal(st)
+		case 3:
+			if prof, pok := active_profile(st); pok {
+				_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_Spreadsheet, prof.id, 0, "Import CSV / TSV / XLSX", "~")
+			}
+		case 4:
 			st.view = .Workbench
 			app_state_recompute_visible_roles(st)
-		case 3:
+		case 5:
 			st.view = .Kanban
 			app_state_recompute_visible_roles(st)
-		case 4:
+		case 6:
 			st.settings.dark_theme = !st.settings.dark_theme
 			app_state_apply_theme_and_motion(st)
 			app_state_persist_settings(st)
-		case 5:
-			st.view = .Resumes
-		case 6:
-			st.view = .Offers
 		case 7:
+			st.view = .Resumes
+		case 8:
+			st.view = .Offers
+		case 9:
 			st.settings_modal_open = true
 			st.ask_drawer_open = false
+			st.add_role_modal_open = false
+			st.find_roles_modal_open = false
 			set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
 			app_state_refresh_saved_key_status(st)
-		case 8:
+		case 10:
 			close_settings_modal(st)
 			st.shortcuts_modal_open = true
-		case 9:
+		case 11:
 			st.view = .Workbench
 			st.detail_tab = .Notes
-		case 10:
+		case 12:
 			st.view = .Workbench
 			st.detail_tab = .Offer
-		case 11:
+		case 13:
 			st.view = .Trends
-		case 12:
+		case 14:
 			st.view = .Trends
 			app_state_start_stale_audit(st)
-		case 13:
+		case 15:
 			if prof, pok := active_profile(st); pok {
 				_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_CSV, prof.id, 0, "Import CSV Tracker", "~")
 			}
-		case 14:
+		case 16:
 			if prof, pok := active_profile(st); pok {
 				def_name := fmt.tprintf("~/working-avocado-%s.csv", prof.slug if len(prof.slug) > 0 else "roles")
 				_ = sys.save_file_for_slot(st.plat, &st.file_pick, .Export_CSV, prof.id, "Export CSV Tracker", def_name)
 			}
-		case 15:
+		case 17:
 			if len(strings.trim_space(st.settings.backup_dir)) == 0 {
 				st.settings_modal_open = true
 				st.ask_drawer_open = false
 				st.shortcuts_modal_open = false
+				st.add_role_modal_open = false
+				st.find_roles_modal_open = false
 				set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
 				app_state_refresh_saved_key_status(st)
 				show_toast(st, "Choose a backup folder first", "Set your local backup folder in Private & Local.", .Info)
 			} else {
 				_ = app_state_backup_now(st)
 			}
-		case 16:
+		case 18:
 			if prof, pok := active_profile(st); pok {
 				def_dir := st.settings.backup_dir if len(st.settings.backup_dir) > 0 else "~"
 				_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Restore_Backup, prof.id, 0, "Restore Encrypted Backup", def_dir)
 			}
-		case 17:
+		case 19:
 			st.view = .Trends
 		case:
 			if idx >= prof_start && idx < role_start {

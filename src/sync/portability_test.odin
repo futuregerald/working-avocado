@@ -267,3 +267,46 @@ test_workspace_json_roundtrip_and_security_rejections :: proc(t: ^testing.T) {
 	defer if len(bjs_err) > 0 { delete(bjs_err) }
 	testing.expect(t, !bjs_ok)
 }
+
+@(test)
+test_json_cover_letter_file_path_roundtrip_and_traversal_reject :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	bl := [1]model.Blocklist_Rule{{scope = .Domain, pattern = "*.staffing.com", note = "No agencies", enabled = true}}
+	roles := [1]model.Role_Snapshot_Entry{
+		{
+			role = model.Role{company = "Northstar", title = "Director"},
+			cover_letter = model.Cover_Letter{
+				body      = "Dear Northstar team",
+				file_path = "~/Documents/CoverLetter_Northstar.pdf",
+				saved     = true,
+			},
+			has_cover_letter = true,
+		},
+	}
+	snap := model.Workspace_Snapshot{
+		schema_version  = 5,
+		exported_at     = "2026-12-30T10:00:00Z",
+		profile         = model.Profile{slug = "devon", display_name = "Devon Park", agent_instructions = "Remote preferred, product-led teams"},
+		blocklist_rules = bl[:],
+		roles           = roles[:],
+	}
+
+	encoded, eok := encode_workspace_json(snap, context.allocator)
+	testing.expect(t, eok && len(encoded) > 0)
+	defer delete(encoded)
+
+	decoded, derr, dok := decode_workspace_json(encoded, context.allocator)
+	defer model.destroy_workspace_snapshot(&decoded)
+	defer if len(derr) > 0 { delete(derr) }
+	testing.expectf(t, dok, "decode failed: %s", derr)
+	testing.expect_value(t, decoded.profile.agent_instructions, "Remote preferred, product-led teams")
+	testing.expect_value(t, len(decoded.blocklist_rules), 1)
+	testing.expect_value(t, decoded.blocklist_rules[0].pattern, "*.staffing.com")
+	testing.expect_value(t, decoded.roles[0].cover_letter.file_path, "~/Documents/CoverLetter_Northstar.pdf")
+
+	bad_cl, bcl_err, bcl_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":5,"roles":[{"company":"X","title":"Y","cover_letter":{"body":"hi","file_path":"../../etc/passwd","saved":true}}]}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_cl)
+	defer if len(bcl_err) > 0 { delete(bcl_err) }
+	testing.expect(t, !bcl_ok)
+}

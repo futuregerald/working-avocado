@@ -151,6 +151,9 @@ ai_wake_cb :: proc(user: rawptr) {
 
 @(private="file")
 app_on_window_open :: proc(w: platform.Window_Handle) {
+	if !sys.is_headless_run() {
+		_ = sys.apply_app_window_icon(w)
+	}
 	_ = wa_ui.app_state_attach_window(&g_state, w)
 }
 
@@ -277,6 +280,18 @@ run_scheduled_cli :: proc(
 			delete(sources)
 		}
 
+		bl_rules, bl_err := store.list_blocklist_rules(s, prof.id, true, context.allocator)
+		if !db.error_ok(bl_err) {
+			all_ok = false
+			continue
+		}
+		defer {
+			for i in 0 ..< len(bl_rules) {
+				model.destroy_blocklist_rule(&bl_rules[i])
+			}
+			delete(bl_rules)
+		}
+
 		taste, _, terr := store.get_profile_taste(s, prof.id, context.allocator)
 		if !db.error_ok(terr) {
 			all_ok = false
@@ -339,6 +354,7 @@ run_scheduled_cli :: proc(
 				opts,
 				sched.id,
 				context.allocator,
+				bl_rules,
 			)
 			for i in 0 ..< len(existing_roles) {
 				model.destroy_role(&existing_roles[i])
