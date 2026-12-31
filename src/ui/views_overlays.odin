@@ -162,6 +162,7 @@ build_resumes_view :: proc(st: ^App_State) -> ui.Node {
 	win_w := fc.window_size.x if (fc != nil && fc.window_size.x > 0) else f32(1440)
 	card_w := max(f32(420), min(f32(776), win_w - 280))
 	master_card := build_resume_editor_card(st, card_w)
+	base_cl_card := build_base_cover_letter_card(st, card_w)
 
 	role_cards := make([dynamic]ui.Node, 0, len(st.roles), context.temp_allocator)
 	for role in st.roles {
@@ -195,6 +196,7 @@ build_resumes_view :: proc(st: ^App_State) -> ui.Node {
 	content := ui.col(
 		ui.text(heading, st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
 		master_card,
+		base_cl_card,
 		ui.text("TAILORED COVER LETTERS", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, padding_top = f32(6)}),
 		ui.col(..role_cards[:], st = ui.Style{gap = f32(8), align_items = .Stretch}),
 		st = ui.Style{gap = f32(12), padding = f32(22), max_width = f32(820), align_items = .Stretch},
@@ -328,6 +330,7 @@ on_settings_provider_mode_seg :: proc(idx: int, user: rawptr) {
 	}
 	st.settings_conn_ok = nil
 	set_owned_str(&st.settings_conn_status, "", st.allocator)
+	app_state_reset_acp_safe(st)
 	app_state_refresh_saved_key_status(st)
 	app_state_persist_settings(st)
 }
@@ -339,7 +342,50 @@ on_settings_engine_select :: proc(val: string, user: rawptr) {
 	set_owned_str(&st.settings.ai_engine, val, st.allocator)
 	st.settings_conn_ok = nil
 	set_owned_str(&st.settings_conn_status, "", st.allocator)
+	app_state_reset_acp_safe(st)
 	app_state_refresh_saved_key_status(st)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_chat_model_select :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.ai_model, model_stored_value(val), st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_chat_think_select :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.ai_thinking_level, thinking_value_from_label(val), st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_search_model_select :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.search_model, model_stored_value(val), st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_search_think_select :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.search_thinking_level, thinking_value_from_label(val), st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_writing_model_select :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.writing_model, model_stored_value(val), st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_settings_writing_think_select :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.writing_thinking_level, thinking_value_from_label(val), st.allocator)
 	app_state_persist_settings(st)
 }
 
@@ -384,6 +430,7 @@ on_settings_op_ref_change :: proc(val: string, user: rawptr) {
 on_settings_acp_cmd_change :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	set_owned_str(&st.settings.custom_acp_cmd, val, st.allocator)
+	st.acp_reset_pending = true
 	app_state_persist_settings(st)
 }
 
@@ -915,6 +962,50 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		}) if st.settings.voice_cloud_opt_in else ui.box(),
 	)
 
+	chat_m_opts := model_options_for_state(st, st.settings.ai_model, context.temp_allocator)
+	chat_t_opts := thinking_options_for_state(st, st.settings.ai_thinking_level, context.temp_allocator)
+	search_m_opts := model_options_for_state(st, st.settings.search_model, context.temp_allocator)
+	search_t_opts := thinking_options_for_state(st, st.settings.search_thinking_level, context.temp_allocator)
+	write_m_opts := model_options_for_state(st, st.settings.writing_model, context.temp_allocator)
+	write_t_opts := thinking_options_for_state(st, st.settings.writing_thinking_level, context.temp_allocator)
+
+	routing_group := cav.settings_group(
+		cav.Settings_Group_Props{
+			eyebrow  = "Model & Thinking Routing",
+			title    = "Per-Activity AI Defaults",
+			subtitle = "Choose separate models and thinking budgets for chat, job search, and writing. Blank slots inherit Ask Avocado Chat.",
+		},
+		cav.settings_row(cav.Settings_Row_Props{
+			title          = "Ask Avocado Chat",
+			wrap_on_narrow = true,
+			trailing       = ui.row(
+				ui.select(model_display_value(st.settings.ai_model), chat_m_opts, on_change = ui.String_Binding{on_change = on_settings_chat_model_select, user = st}, width = 176, key = "settings-chat-model-select"),
+				ui.select(thinking_label_from_value(st.settings.ai_thinking_level), chat_t_opts, on_change = ui.String_Binding{on_change = on_settings_chat_think_select, user = st}, width = 104, key = "settings-chat-thinking-select"),
+				st = ui.Style{gap = f32(6), align_items = .Center},
+			),
+		}),
+		cav.settings_row(cav.Settings_Row_Props{
+			title            = "Job Search & Discovery",
+			show_top_divider = true,
+			wrap_on_narrow   = true,
+			trailing         = ui.row(
+				ui.select(model_display_value(st.settings.search_model), search_m_opts, on_change = ui.String_Binding{on_change = on_settings_search_model_select, user = st}, width = 176, key = "settings-search-model-select"),
+				ui.select(thinking_label_from_value(st.settings.search_thinking_level), search_t_opts, on_change = ui.String_Binding{on_change = on_settings_search_think_select, user = st}, width = 104, key = "settings-search-thinking-select"),
+				st = ui.Style{gap = f32(6), align_items = .Center},
+			),
+		}),
+		cav.settings_row(cav.Settings_Row_Props{
+			title            = "Cover Letters & Writing",
+			show_top_divider = true,
+			wrap_on_narrow   = true,
+			trailing         = ui.row(
+				ui.select(model_display_value(st.settings.writing_model), write_m_opts, on_change = ui.String_Binding{on_change = on_settings_writing_model_select, user = st}, width = 176, key = "settings-writing-model-select"),
+				ui.select(thinking_label_from_value(st.settings.writing_thinking_level), write_t_opts, on_change = ui.String_Binding{on_change = on_settings_writing_think_select, user = st}, width = 104, key = "settings-writing-thinking-select"),
+				st = ui.Style{gap = f32(6), align_items = .Center},
+			),
+		}),
+	)
+
 	body_inner := ui.col(
 		cav.settings_group(
 			cav.Settings_Group_Props{
@@ -924,6 +1015,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			},
 			..priv_rows[:],
 		),
+		routing_group,
 		voice_group,
 		cav.settings_group(
 			cav.Settings_Group_Props{
@@ -1135,7 +1227,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		footer = ui.col(
 			scene.rect({0, 1}, p.line),
 			ui.row(
-				ui.text("Private local vault protected on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+				ui.text(fmt.tprintf("Private local vault on this device · %s", model.app_version_display(context.temp_allocator)), st = ui.Style{font_size = 11.5, color = p.fg_mute}),
 				ui.flex_spacer(),
 				cav.button(cav.Button_Props{
 					key      = "settings-close-btn",

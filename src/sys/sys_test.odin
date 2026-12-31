@@ -252,6 +252,15 @@ test_embedded_app_icon_png_decode_and_headless_noop :: proc(t: ^testing.T) {
 	testing.expect_value(t, h, i32(128))
 	testing.expect_value(t, len(pixels), 128 * 128 * 4)
 
+	alpha_at :: proc(buf: []u8, width: i32, x: i32, y: i32) -> u8 {
+		return buf[int((y * width + x) * 4 + 3)]
+	}
+	testing.expect_value(t, alpha_at(pixels, w, 0, 0), u8(0))
+	testing.expect_value(t, alpha_at(pixels, w, w - 1, 0), u8(0))
+	testing.expect_value(t, alpha_at(pixels, w, 0, h - 1), u8(0))
+	testing.expect_value(t, alpha_at(pixels, w, w - 1, h - 1), u8(0))
+	testing.expect_value(t, alpha_at(pixels, w, w / 2, h / 2), u8(255))
+
 	testing.expect(t, apply_app_window_icon(platform.Window_Handle{}))
 
 	testing.expect_value(t, portable_basename(`C:\Work\Docs\CoverLetter.pdf`), "CoverLetter.pdf")

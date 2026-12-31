@@ -348,6 +348,20 @@ on_find_roles_open_schedules :: proc(user: rawptr) {
 }
 
 @(private="file")
+on_find_search_model_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.search_model, model_stored_value(val), st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_find_search_thinking_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.search_thinking_level, thinking_value_from_label(val), st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
 on_agent_instructions_change :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	set_owned_str(&st.agent_instructions_draft, val, st.allocator)
@@ -551,6 +565,11 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 			ai_notice_card = ui.box()
 		}
 
+		active_scheds := 0
+		for sc in st.schedules {
+			if sc.enabled { active_scheds += 1 }
+		}
+		sched_lbl := fmt.tprintf("Scheduled Searches (%d active)", active_scheds) if active_scheds > 0 else "Scheduled Searches"
 		footer_actions := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
 		if enabled_sources > 0 {
 			append(&footer_actions, cav.button(cav.Button_Props{
@@ -565,24 +584,32 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 		}
 		append(&footer_actions, cav.button(cav.Button_Props{
 			key      = "find-roles-open-schedules-btn",
-			label    = "Scheduled Searches",
-			icon     = .Clock,
-			variant  = .Ghost,
+			label    = sched_lbl,
+			icon     = .Chevron_Right,
+			variant  = .Secondary,
 			size     = .Compact,
 			on_click = ui.call(on_find_roles_open_schedules, st),
 		}))
 
 		prov_lbl := ai.provider_display_name(app_state_active_provider(st))
+		prof, has_prof := active_profile(st)
+		saved_target := strings.trim_space(prof.target_role) if has_prof else ""
+		search_m_opts := model_options_for_state(st, st.settings.search_model, context.temp_allocator)
+		search_t_opts := thinking_options_for_state(st, st.settings.search_thinking_level, context.temp_allocator)
+
+		agent_hdr_items := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
+		append(&agent_hdr_items, ui.text("AI-Guided Multi-Channel Search", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}))
+		append(&agent_hdr_items, ui.flex_spacer())
+		if len(saved_target) > 0 {
+			append(&agent_hdr_items, cav.pill(cav.Pill_Props{label = fmt.tprintf("Target: %s", saved_target), tone = .Green, compact = true}))
+		}
+		append(&agent_hdr_items, cav.pill(cav.Pill_Props{label = prov_lbl, tone = .Neutral, compact = true}))
+
 		tab_body = ui.col(
 			cav.card(
 				cav.Card_Props{key = "find-roles-agent-card", tier = .Hairline, padding = 12, gap = 8},
-				ui.row(
-					ui.text("AI-Guided Multi-Channel Search", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
-					ui.flex_spacer(),
-					cav.pill(cav.Pill_Props{label = prov_lbl, tone = .Neutral, compact = true}),
-					st = ui.Style{align_items = .Center},
-				),
-				ui.text("Uses your resume, custom instructions, wildcard blocklist, and embedded Job-Search Playbook. No source setup required.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.row(..agent_hdr_items[:], st = ui.Style{gap = f32(6), align_items = .Center}),
+				ui.text("Uses your resume, saved target role, custom instructions, wildcard blocklist, and Job-Search Playbook. Roles save live as they are verified.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
 				ui.row(
 					ui.input(
 						st.find_roles_query_draft,
@@ -600,6 +627,27 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 						size     = .Compact,
 						on_click = ui.call(on_find_roles_agent_search_click, st),
 					}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+				ui.row(
+					ui.text("Search Model", st = ui.Style{font_size = 11.5, color = p.fg2}),
+					ui.select(
+						model_display_value(st.settings.search_model),
+						search_m_opts,
+						on_change  = ui.String_Binding{on_change = on_find_search_model_change, user = st},
+						width      = 196,
+						key        = "find-search-model-select",
+						a11y_label = "Job search model",
+					),
+					ui.text("Thinking", st = ui.Style{font_size = 11.5, color = p.fg2}),
+					ui.select(
+						thinking_label_from_value(st.settings.search_thinking_level),
+						search_t_opts,
+						on_change  = ui.String_Binding{on_change = on_find_search_thinking_change, user = st},
+						width      = 112,
+						key        = "find-search-thinking-select",
+						a11y_label = "Job search thinking level",
+					),
 					st = ui.Style{gap = f32(8), align_items = .Center},
 				),
 				ai_notice_card,

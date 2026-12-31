@@ -803,13 +803,18 @@ execute_app_tool_sync :: proc(
 		case .Offer:         tab_str = "offer"
 		}
 		role, rok := selected_role(st)
+		base_cl_file := sys.portable_basename(prof.base_cover_letter_path) if len(strings.trim_space(prof.base_cover_letter_path)) > 0 else ""
 		sb: strings.Builder
-		strings.builder_init_len_cap(&sb, 0, 512, context.temp_allocator)
+		strings.builder_init_len_cap(&sb, 0, 640, context.temp_allocator)
 		strings.write_byte(&sb, '{')
 		jnet.json_write_string_field(&sb, "view", view_str, false)
 		jnet.json_write_string_field(&sb, "detail_tab", tab_str, true)
 		jnet.json_write_string_field(&sb, "profile_name", prof.display_name, true)
 		jnet.json_write_string_field(&sb, "profile_slug", prof.slug, true)
+		jnet.json_write_string_field(&sb, "target_role", prof.target_role, true)
+		jnet.json_write_string_field(&sb, "target_location", prof.target_location, true)
+		jnet.json_write_string_field(&sb, "target_min_comp", prof.target_min_comp, true)
+		jnet.json_write_string_field(&sb, "base_cover_letter_file", base_cl_file, true)
 		jnet.json_write_int_field(&sb, "selected_role_id", role.id if rok else 0, true)
 		jnet.json_write_string_field(&sb, "selected_company", role.company if rok else "", true)
 		jnet.json_write_string_field(&sb, "search_query", st.search_query, true)
@@ -1009,6 +1014,9 @@ execute_app_tool_sync :: proc(
 			return tool_err(call, "Failed to create role", allocator)
 		}
 		st.ai_turn_mutations += 1
+		if call.origin == .Direct {
+			st.ask_roles_saved_this_turn += 1
+		}
 		app_state_reload_roles(st)
 		pill := fmt.tprintf("Added role %s - %s", new_r.company, new_r.title)
 		audit_log(st, profile_id, call, "role", rid, pill, "ok")
@@ -1488,15 +1496,20 @@ execute_app_tool_sync :: proc(
 	case "get_agent_context":
 		role, has_role := selected_role(st)
 		res_base := sys.portable_basename(st.primary_resume.file_path) if (st.has_primary_resume && len(st.primary_resume.file_path) > 0) else ""
+		base_cl_base := sys.portable_basename(prof.base_cover_letter_path) if len(strings.trim_space(prof.base_cover_letter_path)) > 0 else ""
 		cl_base := sys.portable_basename(st.cover_letter.file_path) if (st.has_cover_letter && len(st.cover_letter.file_path) > 0) else ""
 		sb: strings.Builder
 		strings.builder_init_len_cap(&sb, 0, 1024, context.temp_allocator)
 		strings.write_byte(&sb, '{')
 		jnet.json_write_string_field(&sb, "profile_name", prof.display_name, false)
 		jnet.json_write_string_field(&sb, "profile_subtitle", prof.subtitle, true)
+		jnet.json_write_string_field(&sb, "target_role", prof.target_role, true)
+		jnet.json_write_string_field(&sb, "target_location", prof.target_location, true)
+		jnet.json_write_string_field(&sb, "target_min_comp", prof.target_min_comp, true)
 		jnet.json_write_string_field(&sb, "agent_instructions", prof.agent_instructions, true)
 		jnet.json_write_string_field(&sb, "primary_resume_mode", "paste" if (st.has_primary_resume && st.primary_resume.mode == .Paste) else "file", true)
 		jnet.json_write_string_field(&sb, "primary_resume_file", res_base, true)
+		jnet.json_write_string_field(&sb, "base_cover_letter_file", base_cl_base, true)
 		jnet.json_write_int_field(&sb, "selected_role_id", role.id if has_role else 0, true)
 		jnet.json_write_string_field(&sb, "selected_cover_letter_file", cl_base, true)
 		jnet.json_write_int_field(&sb, "role_count", i64(len(st.roles)), true)
@@ -1603,6 +1616,39 @@ execute_app_tool_sync :: proc(
 		pill := "Saved custom agent instructions"
 		audit_log(st, profile_id, call, "profile", profile_id, pill, "ok")
 		return tool_ok(call, fmt.tprintf(`{{"ok":true,"length":%d}}`, len(trimmed)), pill, allocator)
+
+	case "update_profile_search_prefs":
+		eff_role := prof.target_role
+		eff_loc := prof.target_location
+		eff_comp := prof.target_min_comp
+		if v, ok := arg_str(&args, "target_role"); ok {
+			eff_role = strings.trim_space(v)
+		}
+		if v, ok := arg_str(&args, "target_location"); ok {
+			eff_loc = strings.trim_space(v)
+		}
+		if v, ok := arg_str(&args, "target_min_comp"); ok {
+			eff_comp = strings.trim_space(v)
+		}
+		if err := store.update_profile_search_prefs(st.db_store, profile_id, eff_role, eff_loc, eff_comp); !db.error_ok(err) {
+			return tool_err(call, "Failed to update profile search preferences", allocator)
+		}
+		st.ai_turn_mutations += 1
+		for i in 0 ..< len(st.profiles) {
+			if st.profiles[i].id == profile_id {
+				set_owned_str(&st.profiles[i].target_role, eff_role, st.allocator)
+				set_owned_str(&st.profiles[i].target_location, eff_loc, st.allocator)
+				set_owned_str(&st.profiles[i].target_min_comp, eff_comp, st.allocator)
+				break
+			}
+		}
+		set_owned_str(&st.gs_target_role_draft, eff_role, st.allocator)
+		set_owned_str(&st.gs_target_location_draft, eff_loc, st.allocator)
+		set_owned_str(&st.gs_target_min_comp_draft, eff_comp, st.allocator)
+		_ = app_state_recompute_taste_and_rescore(st, false)
+		pill := "Updated saved target role preferences"
+		audit_log(st, profile_id, call, "profile", profile_id, pill, "ok")
+		return tool_ok(call, `{"ok":true}`, pill, allocator)
 
 	case "inspect_import_file":
 		if call.after_untrusted_web {
@@ -1772,6 +1818,9 @@ execute_app_tool_sync :: proc(
 			return tool_err(call, "Failed to save imported role", allocator)
 		}
 		st.ai_turn_mutations += 1
+		if call.origin == .Direct {
+			st.ask_roles_saved_this_turn += 1
+		}
 		app_state_reload_roles(st)
 		_ = app_state_recompute_taste_and_rescore(st, false)
 		final_fit := 75
@@ -1874,7 +1923,7 @@ Hybrid_Tool_Ctx :: struct {
 	disc_exec: ai.Tool_Executor,
 }
 
-@(private="file")
+@(private="package")
 is_research_tool_name :: proc(name: string) -> bool {
 	switch name {
 	case "search_ats_board",

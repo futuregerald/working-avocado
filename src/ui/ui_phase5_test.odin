@@ -5,13 +5,16 @@ import "core:mem"
 import "core:net"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import jatelo "jatelo:."
 import cav "jatelo:cavendish"
 import "jatelo:db"
 import jnet "jatelo:net"
 import "jatelo:ui"
+import "../ai"
 import "../hunt"
 import "../model"
 import "../sec"
@@ -182,7 +185,7 @@ test_phase5_e2e_voice_to_ai_schedule_and_stage_mutation :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_phase5_acp_action_bridge_e2e :: proc(t: ^testing.T) {
+test_phase5_acp_mcp_bridge_e2e :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
 	mock_bin := os.get_env("WA_MOCK_ACP_BIN", context.temp_allocator)
@@ -220,7 +223,94 @@ test_phase5_acp_action_bridge_e2e :: proc(t: ^testing.T) {
 	st.ask_drawer_open = true
 	for _ in 0 ..< 10 { jatelo.test_app_advance_ms(&ta, 16) }
 
-	app_state_send_ask_prompt(&st, "ACTION_BRIDGE move Northstar Cloud")
+	app_state_send_ask_prompt(&st, "PERSIST_PROBE TURN1_WORKSPACE_CTX first turn")
+	step_until_p5_idle(&ta, &st)
+
+	testing.expect(t, st.mcp_ipc.running)
+	testing.expect(t, len(st.acp_discovered_options.models) >= 2)
+	testing.expect(t, len(st.acp_discovered_options.thinking_levels) >= 4)
+	testing.expect(t, len(st.ask_messages) >= 2)
+	reply1 := st.ask_messages[len(st.ask_messages) - 1].content
+	testing.expectf(t, strings.contains(reply1, "turn=1") && strings.contains(reply1, "mcp=true"), "reply1=%s", reply1)
+
+	app_state_send_ask_prompt(&st, "PERSIST_PROBE second turn")
+	step_until_p5_idle(&ta, &st)
+	reply2 := st.ask_messages[len(st.ask_messages) - 1].content
+	testing.expectf(t, strings.contains(reply2, "turn=2") && strings.contains(reply2, "has_ctx=false"), "reply2=%s", reply2)
+
+	pid_idx1 := strings.index(reply1, "pid=")
+	pid_end1 := strings.index(reply1, " turn=")
+	pid_idx2 := strings.index(reply2, "pid=")
+	pid_end2 := strings.index(reply2, " turn=")
+	testing.expect(t, pid_idx1 >= 0 && pid_end1 > pid_idx1 && pid_idx2 >= 0 && pid_end2 > pid_idx2)
+	pid1 := reply1[pid_idx1:pid_end1]
+	pid2 := reply2[pid_idx2:pid_end2]
+	testing.expect_value(t, pid1, pid2)
+
+	app_state_send_ask_prompt(&st, "SLOW_STREAM keep turn active for live IPC")
+	jatelo.test_app_advance_ms(&ta, 16)
+	testing.expect(t, st.ask_busy)
+
+	bad_req := ai.mcp_encode_ipc_request("wrong-token", "list_roles", "{}", context.temp_allocator)
+	bad_raw, bad_ok := sys.ipc_client_call(st.mcp_ipc.address, bad_req, 5000, nil, context.temp_allocator)
+	testing.expect(t, bad_ok)
+	bad_resp, bad_dec := ai.mcp_decode_ipc_response(bad_raw, context.temp_allocator)
+	testing.expect(t, bad_dec && (!bad_resp.ok || bad_resp.is_error))
+
+	IPC_Call_Ctx :: struct {
+		addr:  string,
+		line:  string,
+		alloc: mem.Allocator,
+		reply: string,
+		ok:    bool,
+	}
+	run_ipc_while_stepping :: proc(ta: ^jatelo.Test_App, addr: string, line: string) -> (string, bool) {
+		c := IPC_Call_Ctx{addr = addr, line = line, alloc = context.allocator}
+		th := thread.create(proc(t: ^thread.Thread) {
+			cc := cast(^IPC_Call_Ctx)t.data
+			cc.reply, cc.ok = sys.ipc_client_call(cc.addr, cc.line, 10_000, nil, cc.alloc)
+		})
+		th.data = &c
+		thread.start(th)
+		for _ in 0 ..< 150 {
+			jatelo.test_app_advance_ms(ta, 16)
+			if thread.is_done(th) {
+				break
+			}
+			time.sleep(5 * time.Millisecond)
+		}
+		thread.join(th)
+		thread.destroy(th)
+		return c.reply, c.ok
+	}
+
+	move_req := ai.mcp_encode_ipc_request(st.mcp_ipc.token, "set_role_stage", `{"company":"Northstar Cloud","stage":"Interviewing"}`, context.temp_allocator)
+	move_raw, move_ok := run_ipc_while_stepping(&ta, st.mcp_ipc.address, move_req)
+	defer if len(move_raw) > 0 { delete(move_raw) }
+	testing.expect(t, move_ok)
+	move_resp, move_dec := ai.mcp_decode_ipc_response(move_raw, context.temp_allocator)
+	testing.expectf(t, move_dec && move_resp.ok && !move_resp.is_error, "move_raw=%s", move_raw)
+
+	create_req := ai.mcp_encode_ipc_request(st.mcp_ipc.token, "create_role", `{"company":"LiveStream Labs","title":"VP Engineering"}`, context.temp_allocator)
+	create_raw, create_ok := run_ipc_while_stepping(&ta, st.mcp_ipc.address, create_req)
+	defer if len(create_raw) > 0 { delete(create_raw) }
+	testing.expect(t, create_ok)
+	create_resp, create_dec := ai.mcp_decode_ipc_response(create_raw, context.temp_allocator)
+	testing.expectf(t, create_dec && create_resp.ok && !create_resp.is_error, "create_raw=%s", create_raw)
+	jatelo.test_app_advance_ms(&ta, 16)
+	testing.expect_value(t, st.ask_roles_saved_this_turn, 1)
+
+	sync.mutex_lock(&st.mcp_turn.mu)
+	st.mcp_turn.saw_untrusted_web = true
+	sync.mutex_unlock(&st.mcp_turn.mu)
+	taint_req := ai.mcp_encode_ipc_request(st.mcp_ipc.token, "update_resume_text", `{"body_text":"blocked after web"}`, context.temp_allocator)
+	taint_raw, taint_ok := run_ipc_while_stepping(&ta, st.mcp_ipc.address, taint_req)
+	defer if len(taint_raw) > 0 { delete(taint_raw) }
+	testing.expect(t, taint_ok)
+	taint_resp, taint_dec := ai.mcp_decode_ipc_response(taint_raw, context.temp_allocator)
+	testing.expect(t, taint_dec && taint_resp.is_error)
+
+	app_state_cancel_ai(&st)
 	step_until_p5_idle(&ta, &st)
 
 	moved := false
@@ -231,11 +321,31 @@ test_phase5_acp_action_bridge_e2e :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, moved)
-	testing.expect(t, len(st.ask_action_pills) >= 1)
-	testing.expect(t, len(st.ask_messages) >= 2)
-	last_msg := st.ask_messages[len(st.ask_messages) - 1].content
-	testing.expect(t, strings.contains(last_msg, "Confirmed"))
-	testing.expect(t, !strings.contains(last_msg, "<working_avocado_action"))
+
+	prof, _ := active_profile(&st)
+	logs, lerr := store.list_ai_actions(s, prof.id, 10)
+	testing.expect(t, db.error_ok(lerr))
+	defer {
+		for i in 0 ..< len(logs) { model.destroy_ai_action_log(&logs[i]) }
+		delete(logs)
+	}
+	saw_acp := false
+	for lg in logs {
+		if lg.tool_name == "set_role_stage" && lg.origin == "acp" {
+			saw_acp = true
+		}
+	}
+	testing.expect(t, saw_acp)
+
+	app_state_clear_ask_chat(&st)
+	app_state_send_ask_prompt(&st, "PERSIST_PROBE after clear")
+	step_until_p5_idle(&ta, &st)
+	reply3 := st.ask_messages[len(st.ask_messages) - 1].content
+	testing.expectf(t, strings.contains(reply3, "turn=1"), "expected reset turn=1 after clear, got %s", reply3)
+	pid_idx3 := strings.index(reply3, "pid=")
+	pid_end3 := strings.index(reply3, " turn=")
+	testing.expect(t, pid_idx3 >= 0 && pid_end3 > pid_idx3)
+	testing.expect(t, reply3[pid_idx3:pid_end3] != pid1)
 }
 
 @(test)

@@ -1198,42 +1198,6 @@ on_remove_cover_letter_file :: proc(user: rawptr) {
 }
 
 @(private="file")
-on_empty_search_roles :: proc(user: rawptr) {
-	st := cast(^App_State)user
-	app_state_open_find_roles_modal(st, 0)
-}
-
-@(private="file")
-on_empty_add_url :: proc(user: rawptr) {
-	st := cast(^App_State)user
-	app_state_open_add_role_modal(st)
-}
-
-@(private="file")
-on_empty_attach_resume :: proc(user: rawptr) {
-	st := cast(^App_State)user
-	prof, pok := active_profile(st)
-	if !pok { return }
-	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Resume, prof.id, 0, "Choose Primary Resume", "~")
-}
-
-@(private="file")
-on_empty_import_spreadsheet :: proc(user: rawptr) {
-	st := cast(^App_State)user
-	prof, pok := active_profile(st)
-	if !pok { return }
-	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_Spreadsheet, prof.id, 0, "Import CSV / TSV / XLSX", "~")
-}
-
-@(private="file")
-on_empty_import_json :: proc(user: rawptr) {
-	st := cast(^App_State)user
-	prof, pok := active_profile(st)
-	if !pok { return }
-	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_JSON, prof.id, 0, "Import Workspace JSON", "~")
-}
-
-@(private="file")
 build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.Node {
 	fc := ui.current_ctx()
 	th := cav.use_theme()
@@ -2171,89 +2135,6 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 
 	role, rok := selected_role(st)
 	if !rok {
-		if len(st.roles) == 0 {
-			card_w := clamp(detail_w - 36, f32(340), f32(516))
-			gs_card := cav.card(
-				cav.Card_Props{key = "detail-empty-getting-started", tier = .Elevated, padding = 24, gap = 16},
-				ui.row(
-					avocado_resting(44),
-					ui.col(
-						ui.text("GETTING STARTED", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
-						ui.text("Build your private shortlist", wrap = true, st = ui.Style{font_size = 19.0, font_id = fnt_bold, color = p.fg}),
-						ui.text(
-							"Run an AI-guided role search, paste a posting URL, attach your resume, or import an existing CSV / XLSX tracker.",
-							wrap = true,
-							st   = ui.Style{font_size = 12.5, color = p.fg2},
-						),
-						st = ui.Style{flex = f32(1), gap = f32(4), align_items = .Stretch},
-					),
-					st = ui.Style{gap = f32(14), align_items = .Center},
-				),
-				scene.rect({0, 1}, p.line),
-				ui.col(
-					ui.row(
-						cav.button(cav.Button_Props{
-							key      = "empty-search-roles-btn",
-							label    = "Search for Roles",
-							icon     = .Sparkles,
-							variant  = .Primary,
-							size     = .Compact,
-							on_click = ui.call(on_empty_search_roles, st),
-						}),
-						cav.button(cav.Button_Props{
-							key      = "empty-add-url-btn",
-							label    = "Add / Import URL",
-							icon     = .Plus,
-							variant  = .Secondary,
-							size     = .Compact,
-							on_click = ui.call(on_empty_add_url, st),
-						}),
-						st = ui.Style{gap = f32(8), align_items = .Center},
-					),
-					ui.row(
-						cav.button(cav.Button_Props{
-							key      = "empty-attach-resume-btn",
-							label    = "Attach Resume",
-							icon     = .Folder,
-							variant  = .Secondary,
-							size     = .Compact,
-							on_click = ui.call(on_empty_attach_resume, st),
-						}),
-						cav.button(cav.Button_Props{
-							key      = "empty-import-spreadsheet-btn",
-							label    = "Import CSV / XLSX",
-							icon     = .Folder,
-							variant  = .Ghost,
-							size     = .Compact,
-							on_click = ui.call(on_empty_import_spreadsheet, st),
-						}),
-						st = ui.Style{gap = f32(8), align_items = .Center},
-					),
-					ui.row(
-						cav.button(cav.Button_Props{
-							key      = "empty-import-json-btn",
-							label    = "Import JSON",
-							icon     = .Folder,
-							variant  = .Ghost,
-							size     = .Compact,
-							on_click = ui.call(on_empty_import_json, st),
-						}),
-						st = ui.Style{gap = f32(8), align_items = .Center},
-					),
-					st = ui.Style{gap = f32(8), align_items = .Stretch},
-				),
-			)
-			return ui.col(
-				ui.flex_spacer(),
-				ui.row(
-					ui.flex_spacer(),
-					ui.box(gs_card, st = ui.Style{width = card_w}),
-					ui.flex_spacer(),
-				),
-				ui.flex_spacer(),
-				st = ui.Style{flex = f32(1), background = p.bg, padding = f32(16), align_items = .Stretch},
-			)
-		}
 		return ui.col(
 			ui.flex_spacer(),
 			ui.row(
@@ -2271,7 +2152,7 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 		)
 	}
 
-	inner_w := max(f32(360), min(f32(820), detail_w - 44))
+	inner_w := max(f32(280), min(f32(820), detail_w - 36))
 
 	eyebrow := fmt.tprintf("%s · %s · %s", role.company, role.source if len(role.source) > 0 else "Saved role", role.age_label)
 	if len(role.org_note) > 0 {

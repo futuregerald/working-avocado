@@ -2,6 +2,7 @@ package main
 
 import "core:crypto"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -64,6 +65,12 @@ g_open_trends_on_start: bool
 g_run_scheduled: bool
 
 @(private="file")
+g_show_version: bool
+
+@(private="file")
+g_mcp_server_mode: bool
+
+@(private="file")
 g_schedule_force: bool
 
 @(private="file")
@@ -113,6 +120,10 @@ parse_cli_args :: proc() {
 			g_open_trends_on_start = true
 		} else if arg == "--run-scheduled" {
 			g_run_scheduled = true
+		} else if arg == "--version" || arg == "-v" {
+			g_show_version = true
+		} else if arg == "--mcp-server" {
+			g_mcp_server_mode = true
 		} else if arg == "--force" {
 			g_schedule_force = true
 		} else if strings.has_prefix(arg, "--schedule-id=") {
@@ -342,9 +353,10 @@ run_scheduled_cli :: proc(
 			}
 
 			started_at := eff_now
+			eff_target := strings.trim_space(prof.target_role) if len(strings.trim_space(prof.target_role)) > 0 else prof.subtitle
 			batch := hunt.run_hunt_sync(
 				prof.id,
-				prof.subtitle,
+				eff_target,
 				resume_txt,
 				taste,
 				sources,
@@ -439,8 +451,74 @@ app_view :: proc() -> ui.Node {
 	return wa_ui.workbench_view(&g_state)
 }
 
+@(private="file")
+IPC_Proxy_Ctx :: struct {
+	addr:  string,
+	token: string,
+}
+
+@(private="file")
+ipc_proxy_mcp_tool_handler :: proc(
+	user: rawptr,
+	tool_name: string,
+	args_json: string,
+	allocator: mem.Allocator,
+) -> (content: string, is_error: bool) {
+	p := cast(^IPC_Proxy_Ctx)user
+	if p == nil {
+		return strings.clone("IPC proxy unavailable", allocator), true
+	}
+	req_line := ai.mcp_encode_ipc_request(p.token, tool_name, args_json, context.temp_allocator)
+	raw, ok := sys.ipc_client_call(p.addr, req_line, sys.IPC_DEFAULT_TIMEOUT_MS, nil, context.temp_allocator)
+	if !ok {
+		return strings.clone("Failed to reach Working Avocado GUI IPC bridge", allocator), true
+	}
+	resp, dec_ok := ai.mcp_decode_ipc_response(raw, context.temp_allocator)
+	if !dec_ok {
+		return strings.clone("Invalid IPC bridge response", allocator), true
+	}
+	if !resp.ok {
+		msg := resp.err_msg if len(resp.err_msg) > 0 else (resp.content if len(resp.content) > 0 else "IPC bridge rejected tool call")
+		return strings.clone(msg, allocator), true
+	}
+	return strings.clone(resp.content, allocator), resp.is_error
+}
+
+@(private="file")
+cleanup_cli_globals :: proc() {
+	if len(g_db_path) > 0 {
+		delete(g_db_path)
+		g_db_path = ""
+	}
+	if len(g_profile_filter) > 0 {
+		delete(g_profile_filter)
+		g_profile_filter = ""
+	}
+}
+
 main :: proc() {
 	parse_cli_args()
+
+	if g_show_version {
+		fmt.println(model.app_version_cli_line(context.temp_allocator))
+		cleanup_cli_globals()
+		os.exit(0)
+	}
+
+	if g_mcp_server_mode {
+		ipc_addr := strings.trim_space(os.get_env("WA_MCP_IPC_ADDR", context.allocator))
+		ipc_token := strings.trim_space(os.get_env("WA_MCP_IPC_TOKEN", context.allocator))
+		if len(ipc_addr) > 0 && len(ipc_token) > 0 {
+			proxy := IPC_Proxy_Ctx{addr = ipc_addr, token = ipc_token}
+			ai.mcp_serve_stdio(os.stdin, os.stdout, ipc_proxy_mcp_tool_handler, &proxy)
+			sys.ipc_wipe_string(&ipc_token, context.allocator)
+			delete(ipc_addr, context.allocator)
+			cleanup_cli_globals()
+			os.exit(0)
+		}
+		if len(ipc_addr) > 0 { delete(ipc_addr, context.allocator) }
+		if len(ipc_token) > 0 { sys.ipc_wipe_string(&ipc_token, context.allocator) }
+	}
 
 	theme_env := strings.to_lower(strings.trim_space(os.get_env("JATELO_THEME", context.temp_allocator)), context.temp_allocator)
 	if theme_env == "dark" {
@@ -535,6 +613,20 @@ main :: proc() {
 		if db.error_ok(perr) && len(existing) == 0 {
 			_ = store.seed_demo_profiles(g_store)
 		}
+	}
+
+	if g_mcp_server_mode {
+		_, _ = db.exec(g_store.conn, "PRAGMA busy_timeout = 5000;")
+		wa_ui.run_headless_mcp_server(g_store, os.stdin, os.stdout, jnet.default_transport())
+		store.close_store(g_store)
+		g_store = nil
+		sec.cipher_destroy(&g_cipher)
+		if g_use_demo_secrets {
+			sec.mock_secret_store_destroy(&g_demo_secrets)
+			g_use_demo_secrets = false
+		}
+		cleanup_cli_globals()
+		os.exit(0)
 	}
 
 	if g_run_scheduled {

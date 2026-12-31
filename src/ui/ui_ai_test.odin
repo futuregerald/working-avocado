@@ -410,3 +410,298 @@ test_private_local_settings_keychain_op_loopback_and_health_check :: proc(t: ^te
 	testing.expect_value(t, e_ok, sec.Sec_Error.None)
 	ai.destroy_inference_config(&cfg_local, context.temp_allocator)
 }
+
+@(test)
+test_ask_drawer_markdown_rendering_streaming_and_safe_links :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	norm_bt := normalize_streaming_markdown("Intro\n```odin\nfmt.println(1)", context.temp_allocator)
+	testing.expect(t, strings.has_suffix(norm_bt, "\n```"))
+
+	norm_tilde := normalize_streaming_markdown("Intro\n~~~\nline one", context.temp_allocator)
+	testing.expect(t, strings.has_suffix(norm_tilde, "\n~~~"))
+
+	norm_closed := normalize_streaming_markdown("```odin\nx := 1\n```", context.temp_allocator)
+	testing.expect_value(t, norm_closed, "```odin\nx := 1\n```")
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s)))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+	st.ask_drawer_open = true
+
+	append(&st.ask_messages, ai.Chat_Message{
+		role    = .User,
+		content = strings.clone("Compare my options", st.allocator),
+	})
+	append(&st.ask_messages, ai.Chat_Message{
+		role    = .Assistant,
+		content = strings.clone("## Top Matches\n\n- **Northstar Cloud** uses `Odin` and [Career Page](https://example.com/job)\n\n| Role | Fit |\n|---|---|\n| Director | 92% |\n\n```sh\necho ready\n```", st.allocator),
+	})
+	set_owned_str(&st.ask_streaming_reply, "Streaming preview:\n```json\n{\"status\":\"ok\"}", st.allocator)
+	st.ask_busy = true
+
+	tl_ai_state = &st
+	defer tl_ai_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = ai_test_view,
+	}, viewport = {1440, 900}))
+	defer jatelo.test_app_destroy(&ta)
+
+	for _ in 0 ..< 10 { jatelo.test_app_advance_ms(&ta, 16) }
+	jatelo.test_app_expect_text(t, &ta, "Top Matches")
+	jatelo.test_app_expect_text(t, &ta, "Northstar Cloud")
+	jatelo.test_app_expect_text(t, &ta, "Director")
+
+	st.settings.dark_theme = true
+	jatelo.test_app_advance_ms(&ta, 16)
+	jatelo.test_app_expect_text(t, &ta, "Top Matches")
+
+	on_ask_md_link("javascript:alert(1)", &st)
+	testing.expect_value(t, len(mock_plat.opened_urls), 0)
+	on_ask_md_link("https://example.com/job", &st)
+	testing.expect_value(t, len(mock_plat.opened_urls), 1)
+	testing.expect_value(t, mock_plat.opened_urls[0], "https://example.com/job")
+}
+
+@(test)
+test_per_activity_model_and_thinking_routing_ui :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s)))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+	set_owned_str(&st.settings.provider_mode, "acp", st.allocator)
+	set_owned_str(&st.settings.ai_engine, "Antigravity (ACP)", st.allocator)
+	set_owned_str(&st.settings.ai_model, "gemini-helium", st.allocator)
+	set_owned_str(&st.settings.ai_thinking_level, "medium", st.allocator)
+	set_owned_str(&st.settings.search_model, "gemini-4-neon-high", st.allocator)
+	set_owned_str(&st.settings.search_thinking_level, "xhigh", st.allocator)
+	set_owned_str(&st.settings.writing_model, "", st.allocator)
+	set_owned_str(&st.settings.writing_thinking_level, "high", st.allocator)
+	app_state_persist_settings(&st)
+
+	cfg_chat, e1, _ := app_state_resolve_ai_config_for_activity(&st, .Chat, context.temp_allocator)
+	testing.expect_value(t, e1, sec.Sec_Error.None)
+	testing.expect_value(t, cfg_chat.model, "gemini-helium")
+	testing.expect_value(t, cfg_chat.thinking_level, "medium")
+	ai.destroy_inference_config(&cfg_chat, context.temp_allocator)
+
+	cfg_search, e2, _ := app_state_resolve_ai_config_for_activity(&st, .Job_Search, context.temp_allocator)
+	testing.expect_value(t, e2, sec.Sec_Error.None)
+	testing.expect_value(t, cfg_search.model, "gemini-4-neon-high")
+	testing.expect_value(t, cfg_search.thinking_level, "xhigh")
+	ai.destroy_inference_config(&cfg_search, context.temp_allocator)
+
+	cfg_write, e3, _ := app_state_resolve_ai_config_for_activity(&st, .Cover_Letter, context.temp_allocator)
+	testing.expect_value(t, e3, sec.Sec_Error.None)
+	testing.expect_value(t, cfg_write.model, "gemini-helium")
+	testing.expect_value(t, cfg_write.thinking_level, "high")
+	ai.destroy_inference_config(&cfg_write, context.temp_allocator)
+
+	set_owned_str(&st.settings.search_model, "bad model; rm -rf", st.allocator)
+	_, e_bad_m, _ := app_state_resolve_ai_config_for_activity(&st, .Job_Search, context.temp_allocator)
+	testing.expect(t, e_bad_m != .None)
+	set_owned_str(&st.settings.search_model, "gemini-4-neon-high", st.allocator)
+
+	set_owned_str(&st.settings.search_thinking_level, "turbo_invalid", st.allocator)
+	_, e_bad_t, _ := app_state_resolve_ai_config_for_activity(&st, .Job_Search, context.temp_allocator)
+	testing.expect(t, e_bad_t != .None)
+	set_owned_str(&st.settings.search_thinking_level, "xhigh", st.allocator)
+
+	tl_ai_state = &st
+	defer tl_ai_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = ai_test_view,
+	}, viewport = {1440, 900}))
+	defer jatelo.test_app_destroy(&ta)
+
+	st.ask_drawer_open = true
+	for _ in 0 ..< 10 { jatelo.test_app_advance_ms(&ta, 16) }
+	_, has_ask_model := jatelo.test_app_find_by_key(&ta, "ask-model-select")
+	_, has_ask_think := jatelo.test_app_find_by_key(&ta, "ask-thinking-select")
+	testing.expect(t, has_ask_model && has_ask_think)
+
+	st.ask_drawer_open = false
+	app_state_open_find_roles_modal(&st, 0)
+	for _ in 0 ..< 8 { jatelo.test_app_advance_ms(&ta, 16) }
+	_, has_search_model := jatelo.test_app_find_by_key(&ta, "find-search-model-select")
+	_, has_search_think := jatelo.test_app_find_by_key(&ta, "find-search-thinking-select")
+	testing.expect(t, has_search_model && has_search_think)
+
+	st.find_roles_modal_open = false
+	st.settings_modal_open = true
+	for _ in 0 ..< 8 { jatelo.test_app_advance_ms(&ta, 16) }
+	scroll_key_into_view(&ta, "settings-chat-model-select")
+	_, has_s_chat := jatelo.test_app_find_by_key(&ta, "settings-chat-model-select")
+	_, has_s_search := jatelo.test_app_find_by_key(&ta, "settings-search-model-select")
+	_, has_s_write := jatelo.test_app_find_by_key(&ta, "settings-writing-model-select")
+	testing.expect(t, has_s_chat && has_s_search && has_s_write)
+}
+
+@(test)
+test_get_started_unified_target_role_base_docs_and_no_clipping_with_ask_open :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	_, perr := store.create_profile(s, "Devon Park", "Engineering Leader")
+	testing.expect(t, db.error_ok(perr))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+
+	tl_ai_state = &st
+	defer tl_ai_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = ai_test_view,
+	}, viewport = {1024, 720}))
+	defer jatelo.test_app_destroy(&ta)
+
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+
+	_, has_old_queue_empty := jatelo.test_app_find_by_key(&ta, "queue-empty-fresh")
+	testing.expect(t, !has_old_queue_empty)
+
+	_, has_ver := jatelo.test_app_find_by_key(&ta, "rail-version-label")
+	testing.expect(t, has_ver)
+
+	set_owned_str(&st.gs_target_role_draft, "VP of Engineering", st.allocator)
+	set_owned_str(&st.gs_target_location_draft, "Remote (US East)", st.allocator)
+	set_owned_str(&st.gs_target_min_comp_draft, "$280k+", st.allocator)
+	jatelo.test_app_step_frame(&ta)
+	testing.expect(t, jatelo.test_app_click(&ta, "gs-save-target-btn"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+	prof, _ := active_profile(&st)
+	testing.expect_value(t, prof.target_role, "VP of Engineering")
+	testing.expect_value(t, prof.target_location, "Remote (US East)")
+	testing.expect_value(t, prof.target_min_comp, "$280k+")
+
+	sys.mock_platform_set_next_pick(&mock_plat, "/tmp/Base_Cover_Letter.pdf")
+	testing.expect(t, jatelo.test_app_click(&ta, "gs-attach-base-cl-btn"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+	testing.expect_value(t, prof.base_cover_letter_path, "/tmp/Base_Cover_Letter.pdf")
+
+	st.ask_drawer_open = true
+	for _ in 0 ..< 14 { jatelo.test_app_advance_ms(&ta, 16) }
+	drawer_left_x := f32(1024 - 420)
+	check_keys := [4]string{"gs-step-1", "gs-step-2", "gs-step-3", "gs-save-target-btn"}
+	for k in check_keys {
+		if id, ok := jatelo.test_app_find_by_key(&ta, k); ok {
+			if rect, rok := jatelo.test_app_rect_for_id(&ta, id); rok && rect.w > 0 {
+				testing.expectf(t, rect.x + rect.w <= drawer_left_x + 4, "widget %s clipped under Ask drawer: right=%.1f > %.1f", k, rect.x + rect.w, drawer_left_x)
+			}
+		}
+	}
+
+	st.ask_drawer_open = false
+	for _ in 0 ..< 14 { jatelo.test_app_advance_ms(&ta, 16) }
+	set_owned_str(&st.find_roles_query_draft, "", st.allocator)
+	app_state_open_find_roles_modal(&st, 0)
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+	testing.expect_value(t, st.find_roles_query_draft, "VP of Engineering")
+	st.find_roles_modal_open = false
+
+	st.view = .Resumes
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+	jatelo.test_app_expect_text(t, &ta, "Base Cover Letter")
+	_, has_base_cl_pick := jatelo.test_app_find_by_key(&ta, "base-cl-pick-btn")
+	testing.expect(t, has_base_cl_pick)
+}
+
+@(test)
+test_ask_live_activity_timer_and_stop_button :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s)))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st)
+	st.settings.reduced_motion = true
+
+	tl_ai_state = &st
+	defer tl_ai_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = ai_test_view,
+	}, viewport = {1440, 900}))
+	defer jatelo.test_app_destroy(&ta)
+
+	ta.bundle.anim.reduced_motion = true
+	st.ask_drawer_open = true
+	st.ai_active_purpose = .Ask_Chat
+	st.ask_busy = true
+	st.ask_is_job_search = true
+	set_owned_str(&st.ask_search_target_label, "Director of Engineering", st.allocator)
+	st.ask_started_ns = ta.now_ns
+	set_owned_str(&st.ask_phase_text, "Searching Ashby boards...", st.allocator)
+	set_owned_str(&st.ask_thought_preview, "Checking remote leadership openings", st.allocator)
+	st.ask_roles_saved_this_turn = 2
+
+	jatelo.test_app_advance_ms(&ta, 3200)
+	jatelo.test_app_expect_text(t, &ta, "Searching Ashby boards...")
+	jatelo.test_app_expect_text(t, &ta, "2 roles saved")
+	jatelo.test_app_expect_text(t, &ta, "3s")
+	jatelo.test_app_expect_text(t, &ta, "Stop")
+
+	dl_busy := ta.ws_store.next_frame_deadline_ns
+	testing.expect(t, dl_busy > ta.now_ns && dl_busy <= ta.now_ns + 600_000_000)
+
+	testing.expect(t, jatelo.test_app_click(&ta, "ask-thought-toggle-btn"))
+	jatelo.test_app_advance_ms(&ta, 16)
+	testing.expect(t, st.ask_thought_expanded)
+	jatelo.test_app_expect_text(t, &ta, "Checking remote leadership openings")
+
+	testing.expect(t, jatelo.test_app_click(&ta, "ask-cancel-btn"))
+	jatelo.test_app_advance_ms(&ta, 16)
+	testing.expect(t, !st.ask_busy)
+	testing.expect_value(t, st.ai_active_purpose, AI_Run_Purpose.None)
+	jatelo.test_app_step_frame(&ta)
+	testing.expect_value(t, ta.ws_store.next_frame_deadline_ns, i64(0))
+}

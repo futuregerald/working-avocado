@@ -2,12 +2,121 @@ package wa_ui
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 import "jatelo:anim"
 import cav "jatelo:cavendish"
 import "jatelo:render"
 import "jatelo:scene"
 import "jatelo:ui"
 import "../ai"
+import "../sys"
+
+normalize_streaming_markdown :: proc(src: string, allocator := context.temp_allocator) -> string {
+	if len(src) == 0 {
+		return ""
+	}
+	in_fence := false
+	fence_ch: u8 = 0
+	fence_len := 0
+	lines := strings.split(src, "\n", context.temp_allocator)
+	for raw_line in lines {
+		line := strings.trim_left_space(raw_line)
+		if len(line) >= 3 && (line[0] == '`' || line[0] == '~') {
+			ch := line[0]
+			cnt := 0
+			for cnt < len(line) && line[cnt] == ch {
+				cnt += 1
+			}
+			if !in_fence {
+				in_fence = true
+				fence_ch = ch
+				fence_len = cnt
+			} else if ch == fence_ch && cnt >= fence_len {
+				rest := strings.trim_space(line[cnt:])
+				if len(rest) == 0 {
+					in_fence = false
+					fence_ch = 0
+					fence_len = 0
+				}
+			}
+		}
+	}
+	if !in_fence {
+		return strings.clone(src, allocator)
+	}
+	sb: strings.Builder
+	strings.builder_init_len_cap(&sb, 0, len(src) + fence_len + 2, allocator)
+	strings.write_string(&sb, src)
+	if !strings.has_suffix(src, "\n") {
+		strings.write_byte(&sb, '\n')
+	}
+	for _ in 0 ..< fence_len {
+		strings.write_byte(&sb, fence_ch)
+	}
+	return strings.to_string(sb)
+}
+
+on_ask_md_link :: proc(url: string, user: rawptr) {
+	st := cast(^App_State)user
+	if st == nil || st.plat.open_url == nil {
+		return
+	}
+	if !sys.validate_external_url(url) {
+		return
+	}
+	_ = st.plat.open_url(st.plat.user, url)
+}
+
+@(private="file")
+render_ask_markdown :: proc(st: ^App_State, src: string, max_w: f32, key: string) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+
+	prev_accent: render.Color
+	swapped := false
+	if !p.is_dark && fc != nil && fc.sctx.tokens != nil {
+		prev_accent = fc.sctx.tokens.colors[.Accent]
+		fc.sctx.tokens.colors[.Accent] = p.green_text
+		swapped = true
+	}
+	node := ui.markdown(
+		src,
+		max_width    = max_w,
+		on_link      = on_ask_md_link,
+		on_link_user = st,
+		selectable   = true,
+		key          = key,
+	)
+	if swapped {
+		fc.sctx.tokens.colors[.Accent] = prev_accent
+	}
+	if fc != nil && fc.sctx.a11y != nil && len(src) > 0 {
+		md_id := scene.widget_resolve_id(&fc.sctx, ui.scoped_id(key))
+		scene.a11y_emit(fc.sctx.a11y, .Text, "Avocado reply", id = md_id, text_value = src)
+	}
+	return node
+}
+
+@(private="file")
+on_ask_model_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.ai_model, model_stored_value(val), st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_ask_thinking_change :: proc(val: string, user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.settings.ai_thinking_level, thinking_value_from_label(val), st.allocator)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_ask_thought_toggle :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.ask_thought_expanded = !st.ask_thought_expanded
+}
 
 @(private="file")
 on_ask_close :: proc(user: rawptr) {
@@ -251,6 +360,31 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		cross_align  = .Stretch,
 	)
 
+	model_opts := model_options_for_state(st, st.settings.ai_model, context.temp_allocator)
+	think_opts := thinking_options_for_state(st, st.settings.ai_thinking_level, context.temp_allocator)
+	model_sel_w := max(f32(130), inner_w - 116)
+	routing_bar := ui.row(
+		ui.select(
+			model_display_value(st.settings.ai_model),
+			model_opts,
+			on_change  = ui.String_Binding{on_change = on_ask_model_change, user = st},
+			width      = model_sel_w,
+			key        = "ask-model-select",
+			a11y_label = "Ask Avocado chat model",
+		),
+		ui.select(
+			thinking_label_from_value(st.settings.ai_thinking_level),
+			think_opts,
+			on_change  = ui.String_Binding{on_change = on_ask_thinking_change, user = st},
+			width      = 108,
+			key        = "ask-thinking-select",
+			a11y_label = "Ask Avocado thinking level",
+		),
+		st = ui.Style{gap = f32(8), align_items = .Center},
+	)
+
+	md_max_w := max(f32(200), inner_w - 30)
+
 	msg_nodes := make([dynamic]ui.Node, 0, len(st.ask_messages) + 4, context.temp_allocator)
 	if len(st.ask_messages) == 0 && len(st.ask_streaming_reply) == 0 && !st.ask_busy {
 		empty_heading := "Quiet counsel on this role" if has_role else "Quiet counsel for your desk"
@@ -329,14 +463,21 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 			st = ui.Style{gap = f32(8), padding = f32(12), width = inner_w - 8, align_items = .Stretch},
 		))
 	} else {
-		for m in st.ask_messages {
+		for m, idx in st.ask_messages {
 			is_user := m.role == .User
 			lbl := "You" if is_user else "Avocado"
 			bubble_bg := p.yellow_callout if is_user else p.bg_subtle
 			bubble_border := p.ochre if is_user else p.line
+			body_node: ui.Node
+			if is_user {
+				body_node = ui.text(m.content, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg})
+			} else {
+				md_key := fmt.tprintf("ask-msg-md-%d", idx)
+				body_node = render_ask_markdown(st, m.content, md_max_w, md_key)
+			}
 			append(&msg_nodes, scene.col(
 				ui.text(lbl, st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
-				ui.text(m.content, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg}),
+				body_node,
 				spacing      = 4,
 				padding      = scene.pad(10),
 				bg           = bubble_bg,
@@ -346,16 +487,70 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 				cross_align  = .Stretch,
 			))
 		}
-		if st.ask_busy || len(st.ask_streaming_reply) > 0 {
-			reply_txt := st.ask_streaming_reply if len(st.ask_streaming_reply) > 0 else (st.ask_tool_status if len(st.ask_tool_status) > 0 else "Thinking...")
-			badge_lbl := "Researching" if len(st.ask_tool_status) > 0 else "Streaming"
+		if st.ask_busy {
+			now_ns := fc.sctx.now_ns if (fc != nil && fc.sctx.now_ns > 0) else time.now()._nsec
+			elapsed_s := int(max(i64(0), (now_ns - st.ask_started_ns) / 1_000_000_000)) if st.ask_started_ns > 0 else 0
+			elapsed_txt := fmt.tprintf("%ds", elapsed_s)
+			phase_lbl := st.ask_tool_status if len(st.ask_tool_status) > 0 else (st.ask_phase_text if len(st.ask_phase_text) > 0 else "Thinking...")
+
+			act_children := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+			hdr_items := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+			append(&hdr_items, cav.pill(cav.Pill_Props{label = "Working", tone = .Yellow, compact = true}))
+			append(&hdr_items, ui.text(elapsed_txt, st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}))
+			if st.ask_roles_saved_this_turn > 0 {
+				saved_lbl := fmt.tprintf("%d %s saved", st.ask_roles_saved_this_turn, "role" if st.ask_roles_saved_this_turn == 1 else "roles")
+				append(&hdr_items, cav.pill(cav.Pill_Props{label = saved_lbl, tone = .Green, compact = true}))
+			}
+			append(&hdr_items, ui.flex_spacer())
+			append(&hdr_items, cav.button(cav.Button_Props{
+				key      = "ask-activity-stop-btn",
+				label    = "Stop",
+				icon     = .Close,
+				variant  = .Danger,
+				size     = .Compact,
+				on_click = ui.call(on_ask_cancel_click, st),
+			}))
+			append(&act_children, ui.row(..hdr_items[:], st = ui.Style{gap = f32(6), align_items = .Center}))
+			append(&act_children, ui.text(phase_lbl, wrap = true, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg}))
+
+			if len(strings.trim_space(st.ask_thought_preview)) > 0 {
+				append(&act_children, ui.row(
+					cav.button(cav.Button_Props{
+						key      = "ask-thought-toggle-btn",
+						label    = "Hide thoughts" if st.ask_thought_expanded else "Show thoughts",
+						icon     = .Chevron_Down if st.ask_thought_expanded else .Chevron_Right,
+						variant  = .Ghost,
+						size     = .Compact,
+						on_click = ui.call(on_ask_thought_toggle, st),
+					}),
+					ui.flex_spacer(),
+					st = ui.Style{align_items = .Center},
+				))
+				if st.ask_thought_expanded {
+					append(&act_children, ui.text(st.ask_thought_preview, wrap = true, st = ui.Style{font_size = 11.5, color = p.fg_mute}))
+				}
+			}
+
+			append(&msg_nodes, scene.col(
+				..act_children[:],
+				spacing      = 6,
+				padding      = scene.pad(10),
+				bg           = p.yellow_callout,
+				radius       = 10,
+				border_width = 1,
+				border_color = p.ochre,
+				cross_align  = .Stretch,
+			))
+		}
+		if len(st.ask_streaming_reply) > 0 {
+			norm_md := normalize_streaming_markdown(st.ask_streaming_reply, context.temp_allocator)
 			append(&msg_nodes, scene.col(
 				ui.row(
 					ui.text("Avocado", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
-					cav.pill(cav.Pill_Props{label = badge_lbl, tone = .Yellow, compact = true}),
+					cav.pill(cav.Pill_Props{label = "Streaming", tone = .Yellow, compact = true}),
 					st = ui.Style{gap = f32(6), align_items = .Center},
 				),
-				ui.text(reply_txt, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg}),
+				render_ask_markdown(st, norm_md, md_max_w, "ask-stream-md"),
 				spacing      = 4,
 				padding      = scene.pad(10),
 				bg           = p.bg_subtle,
@@ -427,9 +622,9 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	if st.ask_busy {
 		send_or_cancel = cav.button(cav.Button_Props{
 			key      = "ask-cancel-btn",
-			label    = "Cancel",
+			label    = "Stop",
 			icon     = .Close,
-			variant  = .Secondary,
+			variant  = .Danger,
 			size     = .Compact,
 			on_click = ui.call(on_ask_cancel_click, st),
 		})
@@ -486,6 +681,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		header,
 		scene.rect({0, 1}, p.line),
 		context_strip,
+		routing_bar,
 		transcript,
 		scene.rect({0, 1}, p.line),
 		composer,

@@ -496,6 +496,18 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 	)
 	append(&parts, footer_row)
 
+	ver_txt := model.app_version_display(context.temp_allocator)
+	ver_node, _ := scene.zone(
+		&fc.sctx,
+		ui.row(
+			ui.text(ver_txt, st = ui.Style{font_size = 10.5, color = p.fg_mute}),
+			ui.flex_spacer(),
+			st = ui.Style{padding_x = f32(6), padding_top = f32(2), align_items = .Center},
+		),
+		ui.scoped_id("rail-version-label") | scene.WIDGET_ID_EXPLICIT_BIT,
+	)
+	append(&parts, ver_node)
+
 	return ui.row(
 		scene.col(
 			..parts[:],
