@@ -18,6 +18,9 @@ IPC_Platform_Server :: struct {
 }
 
 when ODIN_OS == .Darwin {
+	@(private="file")
+	DARWIN_SO_NOSIGPIPE :: 0x1022
+
 	foreign import libc "system:System.framework"
 	@(default_calling_convention="c")
 	foreign libc {
@@ -29,6 +32,25 @@ when ODIN_OS == .Darwin {
 	@(default_calling_convention="c")
 	foreign libc {
 		getpeereid :: proc(s: posix.FD, euid: ^posix.uid_t, egid: ^posix.gid_t) -> c.int ---
+	}
+}
+
+@(private="file")
+ipc_posix_set_cloexec :: proc(fd: posix.FD) {
+	if fd < 0 {
+		return
+	}
+	_ = posix.fcntl(fd, .SETFD, c.int(posix.FD_CLOEXEC))
+}
+
+@(private="file")
+ipc_posix_set_nosigpipe :: proc(fd: posix.FD) {
+	if fd < 0 {
+		return
+	}
+	when ODIN_OS == .Darwin {
+		one := c.int(1)
+		_ = posix.setsockopt(fd, posix.SOL_SOCKET, posix.Sock_Option(DARWIN_SO_NOSIGPIPE), &one, size_of(c.int))
 	}
 }
 
@@ -148,9 +170,14 @@ ipc_posix_write_all :: proc(
 			return false
 		}
 		rem := len(data) - off
-		n := posix.write(fd, raw_data(data[off:]), c.size_t(rem))
+		n: int
+		when ODIN_OS == .Linux {
+			n = int(posix.send(fd, raw_data(data[off:]), c.size_t(rem), {.NOSIGNAL}))
+		} else {
+			n = int(posix.send(fd, raw_data(data[off:]), c.size_t(rem), {}))
+		}
 		if n > 0 {
-			off += int(n)
+			off += n
 			continue
 		}
 		if n < 0 && posix.errno() == .EINTR {
@@ -240,6 +267,8 @@ ipc_posix_worker_proc :: proc(t: ^thread.Thread) {
 		if client_fd < 0 {
 			continue
 		}
+		ipc_posix_set_cloexec(client_fd)
+		ipc_posix_set_nosigpipe(client_fd)
 		if !ipc_posix_verify_peer_uid(client_fd) {
 			_ = posix.close(client_fd)
 			continue
@@ -325,6 +354,8 @@ ipc_platform_server_start :: proc(srv: ^IPC_Server) -> bool {
 		_ = posix.rmdir(dir_c)
 		return false
 	}
+	ipc_posix_set_cloexec(lfd)
+	ipc_posix_set_nosigpipe(lfd)
 
 	addr: posix.sockaddr_un
 	alen, aok := ipc_posix_fill_sockaddr(&addr, sock_path)
@@ -348,6 +379,8 @@ ipc_platform_server_start :: proc(srv: ^IPC_Server) -> bool {
 		_ = posix.rmdir(dir_c)
 		return false
 	}
+	ipc_posix_set_cloexec(wpipe[0])
+	ipc_posix_set_cloexec(wpipe[1])
 
 	srv.platform.listen_fd = lfd
 	srv.platform.wake_pipe = wpipe
@@ -417,6 +450,8 @@ ipc_platform_client_call :: proc(
 		return "", false
 	}
 	defer _ = posix.close(fd)
+	ipc_posix_set_cloexec(fd)
+	ipc_posix_set_nosigpipe(fd)
 
 	addr: posix.sockaddr_un
 	alen, aok := ipc_posix_fill_sockaddr(&addr, address)
@@ -424,6 +459,9 @@ ipc_platform_client_call :: proc(
 		return "", false
 	}
 	if posix.connect(fd, cast(^posix.sockaddr)&addr, alen) != .OK {
+		return "", false
+	}
+	if !ipc_posix_verify_peer_uid(fd) {
 		return "", false
 	}
 

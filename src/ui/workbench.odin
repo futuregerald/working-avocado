@@ -20,7 +20,7 @@ on_desk_search_stop_click :: proc(user: rawptr) {
 }
 
 @(private="file")
-build_desk_search_banner :: proc(st: ^App_State) -> (ui.Node, bool) {
+build_desk_search_banner :: proc(st: ^App_State, avail_w: f32) -> (ui.Node, bool) {
 	ai_searching := st.ask_busy && st.ask_is_job_search
 	native_searching := hunt.runner_status(&st.hunt_runner) == .Hunting
 	if !ai_searching && !native_searching {
@@ -38,10 +38,11 @@ build_desk_search_banner :: proc(st: ^App_State) -> (ui.Node, bool) {
 	saved_cnt := st.ask_roles_saved_this_turn if ai_searching else st.hunt_streamed_saved_count
 	role_word := "role" if saved_cnt == 1 else "roles"
 	banner_txt := fmt.tprintf(`Searching for "%s" · %d %s saved`, target, saved_cnt, role_word)
+	txt_max_w := max(f32(100), avail_w - 200)
 
 	return scene.row(
 		cav.pill(cav.Pill_Props{label = "Live Search", tone = .Yellow, compact = true}),
-		ui.text(banner_txt, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg}),
+		ui.text(banner_txt, max_width = txt_max_w, overflow = .Ellipsis, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg}),
 		ui.flex_spacer(),
 		cav.button(cav.Button_Props{
 			key      = "desk-search-stop-btn",
@@ -117,7 +118,7 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 					st = ui.Style{flex = f32(1), background = p.bg, align_items = .Stretch},
 				)
 			}
-			if banner, has_banner := build_desk_search_banner(st); has_banner {
+			if banner, has_banner := build_desk_search_banner(st, avail_w); has_banner {
 				stage_pane = ui.col(
 					banner,
 					stage_pane,
@@ -127,7 +128,7 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 		case .Kanban:
 			stage_pane = build_kanban_board(st)
 		case .Resumes:
-			stage_pane = build_resumes_view(st)
+			stage_pane = build_resumes_view(st, avail_w)
 		case .Offers:
 			stage_pane = build_offers_view(st)
 		case .Trends:

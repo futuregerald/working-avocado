@@ -14,6 +14,7 @@ import jnet "jatelo:net"
 import "jatelo:scene"
 import "jatelo:ui"
 import "../ai"
+import "../model"
 import "../sec"
 import store "../store"
 import "../sys"
@@ -611,6 +612,11 @@ test_get_started_unified_target_role_base_docs_and_no_clipping_with_ask_open :: 
 	testing.expect_value(t, prof.target_role, "VP of Engineering")
 	testing.expect_value(t, prof.target_location, "Remote (US East)")
 	testing.expect_value(t, prof.target_min_comp, "$280k+")
+	db_taste, has_db_t, t_err := store.get_profile_taste(s, prof.id, context.temp_allocator)
+	testing.expect(t, db.error_ok(t_err) && has_db_t)
+	testing.expect_value(t, db_taste.target_titles, "VP of Engineering")
+	testing.expect_value(t, db_taste.min_comp_k, 280)
+	testing.expect_value(t, db_taste.preferred_work_mode, model.Work_Mode.Remote)
 
 	sys.mock_platform_set_next_pick(&mock_plat, "/tmp/Base_Cover_Letter.pdf")
 	testing.expect(t, jatelo.test_app_click(&ta, "gs-attach-base-cl-btn"))

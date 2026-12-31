@@ -601,7 +601,15 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 		append(&agent_hdr_items, ui.text("AI-Guided Multi-Channel Search", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}))
 		append(&agent_hdr_items, ui.flex_spacer())
 		if len(saved_target) > 0 {
-			append(&agent_hdr_items, cav.pill(cav.Pill_Props{label = fmt.tprintf("Target: %s", saved_target), tone = .Green, compact = true}))
+			capped_target := saved_target
+			if len(capped_target) > 26 {
+				cut := 23
+				for cut > 0 && (capped_target[cut] & 0xC0) == 0x80 {
+					cut -= 1
+				}
+				capped_target = fmt.tprintf("%s...", capped_target[:cut])
+			}
+			append(&agent_hdr_items, cav.pill(cav.Pill_Props{label = fmt.tprintf("Target: %s", capped_target), tone = .Green, compact = true}))
 		}
 		append(&agent_hdr_items, cav.pill(cav.Pill_Props{label = prov_lbl, tone = .Neutral, compact = true}))
 

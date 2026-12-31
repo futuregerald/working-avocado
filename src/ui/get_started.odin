@@ -536,7 +536,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 		step2_node,
 		step3_node,
 		st = ui.Style{
-			width       = content_w,
+			width       = content_w + pad_x * 2,
 			gap         = f32(14),
 			padding_x   = pad_x,
 			padding_y   = f32(20),

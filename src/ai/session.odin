@@ -105,6 +105,14 @@ session_cancel :: proc(s: ^Async_Session) {
 	sync.mutex_unlock(&s.mu)
 }
 
+session_wait_idle :: proc(s: ^Async_Session) {
+	if s == nil {
+		return
+	}
+	sync.atomic_store(&s.cancel_flag, true)
+	join_worker_if_any(s)
+}
+
 session_reset_acp :: proc(s: ^Async_Session) {
 	if s == nil {
 		return

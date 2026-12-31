@@ -6,6 +6,7 @@ import "core:strings"
 import "jatelo:db"
 import "../model"
 import "../sec"
+import "../sys"
 
 @(private="file")
 Export_Profile_Row :: struct {
@@ -662,7 +663,7 @@ import_profile_snapshot :: proc(
 		trimmed_tc := strings.trim_space(p.snap.profile.target_min_comp)
 
 		has_new_instr := len(trimmed_instr) > 0 && len(trimmed_instr) <= MAX_AGENT_INSTRUCTIONS_BYTES
-		has_new_base_cl := len(trimmed_base_cl) > 0 && len(trimmed_base_cl) <= 4096
+		has_new_base_cl := len(trimmed_base_cl) > 0 && len(trimmed_base_cl) <= 4096 && !sys.has_control_bytes(trimmed_base_cl) && !sys.has_dotdot_segment(trimmed_base_cl)
 		if has_new_instr || has_new_base_cl {
 			final_instr := trimmed_instr
 			if !has_new_instr {
@@ -692,9 +693,9 @@ import_profile_snapshot :: proc(
 			}
 		}
 
-		final_tr := trimmed_tr if (len(trimmed_tr) > 0 && len(trimmed_tr) <= MAX_PROFILE_SEARCH_PREF_BYTES) else existing_prof.target_role
-		final_tl := trimmed_tl if (len(trimmed_tl) > 0 && len(trimmed_tl) <= MAX_PROFILE_SEARCH_PREF_BYTES) else existing_prof.target_location
-		final_tc := trimmed_tc if (len(trimmed_tc) > 0 && len(trimmed_tc) <= MAX_PROFILE_SEARCH_PREF_BYTES) else existing_prof.target_min_comp
+		final_tr := trimmed_tr if (len(trimmed_tr) > 0 && len(trimmed_tr) <= MAX_PROFILE_SEARCH_PREF_BYTES && !sys.has_control_bytes(trimmed_tr)) else existing_prof.target_role
+		final_tl := trimmed_tl if (len(trimmed_tl) > 0 && len(trimmed_tl) <= MAX_PROFILE_SEARCH_PREF_BYTES && !sys.has_control_bytes(trimmed_tl)) else existing_prof.target_location
+		final_tc := trimmed_tc if (len(trimmed_tc) > 0 && len(trimmed_tc) <= MAX_PROFILE_SEARCH_PREF_BYTES && !sys.has_control_bytes(trimmed_tc)) else existing_prof.target_min_comp
 		if final_tr != existing_prof.target_role || final_tl != existing_prof.target_location || final_tc != existing_prof.target_min_comp {
 			if _, sperr := db.exec(
 				c,

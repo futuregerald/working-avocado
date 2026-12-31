@@ -148,7 +148,7 @@ on_jump_role_tab :: proc(user: rawptr) {
 	app_state_jump_to_role(c.st, c.role_id, .Workbench, c.tab)
 }
 
-build_resumes_view :: proc(st: ^App_State) -> ui.Node {
+build_resumes_view :: proc(st: ^App_State, avail_w: f32 = 0) -> ui.Node {
 	fc := ui.current_ctx()
 	th := cav.use_theme()
 	p := th.palette
@@ -160,7 +160,8 @@ build_resumes_view :: proc(st: ^App_State) -> ui.Node {
 	heading := fmt.tprintf("%s's Resumes & Letters", prof.first_name if has_prof else "Your")
 
 	win_w := fc.window_size.x if (fc != nil && fc.window_size.x > 0) else f32(1440)
-	card_w := max(f32(420), min(f32(776), win_w - 280))
+	eff_w := avail_w if avail_w > 0 else (win_w - 226)
+	card_w := max(f32(280), min(f32(776), eff_w - 52))
 	master_card := build_resume_editor_card(st, card_w)
 	base_cl_card := build_base_cover_letter_card(st, card_w)
 

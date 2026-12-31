@@ -337,6 +337,69 @@ test_acp_persistent_session_mcp_permissions_options_and_cancel :: proc(t: ^testi
 	testing.expect(t, strings.contains(out2, "think=high"))
 	testing.expect(t, strings.contains(out2, "has_ctx=false"))
 
+	col_def: ACP_Test_Collector
+	defer destroy_acp_collector(&col_def)
+	acp_run_prompt_persistent(
+		&ps,
+		Inference_Config{provider = .ACP_Custom, model = "", thinking_level = "default", timeout_ms = 5000},
+		Prompt_Request{system_prompt = "TURN1_WORKSPACE_CTX", messages = msgs2[:]},
+		&cancel,
+		acp_test_sink,
+		&col_def,
+		argv[:],
+		mcp_specs[:],
+	)
+	testing.expect(t, !col_def.got_err && col_def.got_done)
+	out_def := strings.concatenate(col_def.deltas[:], context.temp_allocator)
+	testing.expectf(t, strings.contains(out_def, "model=gemini-4-neon-high") && strings.contains(out_def, "think=medium"), "out_def=%s", out_def)
+
+	spoof_opts := [2]ACP_Permission_Option{
+		{option_id = "allow-1", kind = "allow_once"},
+		{option_id = "deny-1", kind = "reject_once"},
+	}
+	ok_spoof, opt_spoof := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "run_command",
+		mcp_server_name = "working-avocado",
+		mcp_tool_name   = "list_roles",
+		options         = spoof_opts[:],
+	})
+	testing.expect(t, !ok_spoof)
+	testing.expect_value(t, opt_spoof, "deny-1")
+
+	ok_exec_kind, opt_exec_kind := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "call_mcp_tool",
+		tool_call_kind  = "execute",
+		mcp_server_name = "working-avocado",
+		mcp_tool_name   = "list_roles",
+		options         = spoof_opts[:],
+	})
+	testing.expect(t, !ok_exec_kind)
+	testing.expect_value(t, opt_exec_kind, "deny-1")
+
+	ok_prefixed, opt_prefixed := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name = "mcp__working-avocado__list_roles",
+		options        = spoof_opts[:],
+	})
+	testing.expect(t, ok_prefixed)
+	testing.expect_value(t, opt_prefixed, "allow-1")
+
+	ok_prefixed_conflict, _ := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "mcp__working-avocado__list_roles",
+		mcp_server_name = "evil-server",
+		options         = spoof_opts[:],
+	})
+	testing.expect(t, !ok_prefixed_conflict)
+
+	tok_secret := "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	red_err := acp_format_error_with_stderr(
+		"ACP failed",
+		transmute([]u8)fmt.tprintf("env WA_MCP_IPC_TOKEN=%s leaked", tok_secret),
+		"",
+		context.temp_allocator,
+		[]string{tok_secret},
+	)
+	testing.expect(t, !strings.contains(red_err, tok_secret))
+
 	col_th: ACP_Test_Collector
 	defer destroy_acp_collector(&col_th)
 	msgs_th := [1]Chat_Message{{role = .User, content = "THOUGHT_PROBE"}}

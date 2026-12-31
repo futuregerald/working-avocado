@@ -491,6 +491,7 @@ app_state_destroy :: proc(st: ^App_State) {
 		return
 	}
 	a := st.allocator
+	ai.session_cancel(&st.ai_session)
 	app_mcp_ipc_stop(st)
 	tool_bridge_cancel(&st.tool_bridge)
 	ai.session_destroy(&st.ai_session)
@@ -1868,8 +1869,9 @@ app_state_send_ask_prompt_with_mode :: proc(st: ^App_State, prompt: string, prom
 	st.ai_turn_profile_id = prof.id if has_prof else 0
 	st.ai_turn_mutations = 0
 	st.pending_profile_switch_id = 0
+	mcp_turn_mark_inactive(st)
 	tool_bridge_cancel(&st.tool_bridge)
-	ai.session_cancel(&st.ai_session)
+	ai.session_wait_idle(&st.ai_session)
 	tool_bridge_reset_for_turn(&st.tool_bridge)
 
 	taste_txt := hunt.format_taste_summary_for_ai(st.profile_taste, context.temp_allocator) if st.has_profile_taste else ""
@@ -2506,12 +2508,17 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				}
 			case .Progress:
 				if len(ev.phase_text) > 0 {
+					set_owned_str(&st.ask_tool_status, "", st.allocator)
 					set_owned_str(&st.ask_phase_text, ev.phase_text, st.allocator)
 				}
 				if len(ev.thought_delta) > 0 && len(st.ask_thought_preview) < 2048 {
 					joined_th := strings.concatenate({st.ask_thought_preview, ev.thought_delta}, context.temp_allocator)
 					if len(joined_th) > 2048 {
-						joined_th = joined_th[:2048]
+						cut := 2048
+						for cut > 0 && (joined_th[cut] & 0xC0) == 0x80 {
+							cut -= 1
+						}
+						joined_th = joined_th[:cut]
 					}
 					set_owned_str(&st.ask_thought_preview, joined_th, st.allocator)
 				}
@@ -2689,10 +2696,18 @@ app_state_recompute_taste_and_rescore :: proc(st: ^App_State, show_resume_toast 
 	}
 
 	eff_target := effective_profile_target_role(prof^)
-	base_taste := st.profile_taste if st.has_profile_taste else model.Profile_Taste{
-		profile_id          = prof.id,
-		target_titles       = eff_target,
-		preferred_work_mode = .Remote,
+	db_taste, has_db_taste, db_terr := store.get_profile_taste(st.db_store, prof.id, context.temp_allocator)
+	base_taste: model.Profile_Taste
+	if db.error_ok(db_terr) && has_db_taste {
+		base_taste = db_taste
+	} else if st.has_profile_taste {
+		base_taste = st.profile_taste
+	} else {
+		base_taste = model.Profile_Taste{
+			profile_id          = prof.id,
+			target_titles       = eff_target,
+			preferred_work_mode = .Remote,
+		}
 	}
 	new_taste, resume_changed := hunt.rebuild_taste_profile(
 		base_taste,
@@ -3156,10 +3171,7 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				if blk, _ := model.role_matches_blocklist(sr.company, sr.title, sr.apply_url, st.blocklist_rules[:]); blk {
 					continue
 				}
-				if _, is_dup, derr := store.find_duplicate_role_id(st.db_store, prof.id, sr.company, sr.title, sr.apply_url); db.error_ok(derr) && is_dup {
-					continue
-				}
-				if _, cerr := store.create_role(st.db_store, prof.id, sr); db.error_ok(cerr) {
+				if _, inserted, uerr := store.upsert_discovered_role(st.db_store, prof.id, sr); db.error_ok(uerr) && inserted {
 					st.hunt_streamed_saved_count += 1
 					saved_any = true
 				}

@@ -33,6 +33,7 @@ ACP_Permission_Option :: struct {
 
 ACP_Permission_Request :: struct {
 	tool_call_name:  string,
+	tool_call_kind:  string,
 	mcp_server_name: string,
 	mcp_tool_name:   string,
 	options:         []ACP_Permission_Option,
@@ -193,10 +194,33 @@ acp_encode_method_not_supported :: proc(id_raw: string, id_fallback: i64, alloca
 	return strings.concatenate({`{"jsonrpc":"2.0","id":`, id_str, `,"error":{"code":-32601,"message":"Method not supported"}}` + "\n"}, allocator)
 }
 
+@(private="file")
+is_dangerous_permission_kind :: proc(kind: string) -> bool {
+	k := strings.to_lower(strings.trim_space(kind), context.temp_allocator)
+	switch k {
+	case "execute", "edit", "delete", "read", "fetch", "move", "write", "shell", "bash", "terminal":
+		return true
+	}
+	return false
+}
+
 acp_should_approve_permission :: proc(perm: ACP_Permission_Request) -> (approved: bool, option_id: string) {
+	tc_name := strings.trim_space(perm.tool_call_name)
 	srv := strings.trim_space(perm.mcp_server_name)
 	tool := strings.trim_space(perm.mcp_tool_name)
-	want_allow := srv == "working-avocado" && is_known_app_tool(tool)
+
+	want_allow := false
+	if !is_dangerous_permission_kind(perm.tool_call_kind) {
+		if tc_name == "call_mcp_tool" {
+			want_allow = srv == "working-avocado" && is_known_app_tool(tool)
+		} else if strings.has_prefix(tc_name, "mcp__working-avocado__") {
+			suffix := tc_name[len("mcp__working-avocado__"):]
+			srv_ok := len(srv) == 0 || srv == "working-avocado"
+			tool_ok := len(tool) == 0 || tool == suffix
+			want_allow = srv_ok && tool_ok && is_known_app_tool(suffix)
+		}
+	}
+
 	if want_allow {
 		for opt in perm.options {
 			if opt.kind == "allow_once" && len(opt.option_id) > 0 {
@@ -318,6 +342,10 @@ parse_permission_tool_call :: proc(sc: ^jnet.JSON_Scanner, perm: ^ACP_Permission
 		case "name":
 			if v, vok := json_read_nullable_string(sc, allocator); vok {
 				perm.tool_call_name = v
+			}
+		case "kind":
+			if v, vok := json_read_nullable_string(sc, allocator); vok {
+				perm.tool_call_kind = v
 			}
 		case "args", "rawInput", "input", "arguments":
 			parse_mcp_args_object(sc, perm, allocator)
@@ -850,6 +878,7 @@ ACP_Persistent_Session :: struct {
 	applied_model:    string,
 	applied_thinking: string,
 	options:          ACP_Session_Options,
+	mcp_secrets:      [dynamic]string,
 	allocator:        mem.Allocator,
 }
 
@@ -1230,19 +1259,54 @@ acp_read_next_line :: proc(
 }
 
 @(private="file")
-acp_format_error_with_stderr :: proc(base_msg: string, stderr_bytes: []u8, extra_secret: string, allocator := context.temp_allocator) -> string {
+collect_acp_redaction_secrets :: proc(
+	api_key: string,
+	mcp_servers: []ACP_MCP_Server_Spec,
+	stored_secrets: []string,
+	allocator := context.temp_allocator,
+) -> []string {
+	out := make([dynamic]string, 0, len(stored_secrets) + 4, allocator)
+	if len(api_key) >= 4 {
+		append(&out, api_key)
+	}
+	for s in stored_secrets {
+		if len(s) >= 4 {
+			append(&out, s)
+		}
+	}
+	for sp in mcp_servers {
+		for ev in sp.env {
+			if len(ev.value) >= 4 {
+				append(&out, ev.value)
+			}
+		}
+	}
+	return out[:]
+}
+
+@(private="package")
+acp_format_error_with_stderr :: proc(
+	base_msg: string,
+	stderr_bytes: []u8,
+	extra_secret: string,
+	allocator := context.temp_allocator,
+	extra_secrets: []string = nil,
+) -> string {
 	err_txt := strings.trim_space(string(stderr_bytes))
 	raw := base_msg
 	if len(err_txt) > 0 {
 		raw = fmt.tprintf("%s: %s", base_msg, err_txt)
 	}
-	extras: [1]string
-	extras_slice: []string = nil
-	if len(extra_secret) > 0 {
-		extras[0] = extra_secret
-		extras_slice = extras[:]
+	all_sec := make([dynamic]string, 0, len(extra_secrets) + 1, context.temp_allocator)
+	if len(extra_secret) >= 4 {
+		append(&all_sec, extra_secret)
 	}
-	return sec.redact_text(raw, extras_slice, allocator)
+	for s in extra_secrets {
+		if len(s) >= 4 {
+			append(&all_sec, s)
+		}
+	}
+	return sec.redact_text(raw, all_sec[:], allocator)
 }
 
 @(private="file")
@@ -1336,6 +1400,10 @@ acp_persistent_destroy :: proc(ps: ^ACP_Persistent_Session) {
 		if len(ps.custom_acp_cmd) > 0 { delete(ps.custom_acp_cmd, alloc) }
 		if len(ps.applied_model) > 0 { delete(ps.applied_model, alloc) }
 		if len(ps.applied_thinking) > 0 { delete(ps.applied_thinking, alloc) }
+		for i in 0 ..< len(ps.mcp_secrets) {
+			sec.wipe_string(&ps.mcp_secrets[i], alloc)
+		}
+		delete(ps.mcp_secrets)
 		destroy_acp_session_options(&ps.options, alloc)
 	}
 	ps^ = {}
@@ -1389,7 +1457,11 @@ acp_apply_session_model_and_thinking :: proc(
 	allow_mcp_perm: bool,
 ) -> (eof_hit: bool, cancelled_hit: bool) {
 	dm := strings.trim_space(desired_model)
+	if len(dm) == 0 || strings.equal_fold(dm, "default") {
+		dm = strings.trim_space(ps.options.current_model)
+	}
 	if len(dm) > 0 && dm != ps.applied_model {
+		applied := false
 		if len(ps.options.model_config_id) > 0 {
 			sb: strings.Builder
 			strings.builder_init_len_cap(&sb, 0, len(ps.session_id) + len(dm) + 64, context.temp_allocator)
@@ -1402,11 +1474,9 @@ acp_apply_session_model_and_thinking :: proc(
 			strings.write_byte(&sb, '}')
 			ok, eof_f, canc_f := acp_send_and_wait_config_rpc(ps, "session/set_config_option", strings.to_string(sb), cancel_flag, start, timeout_ms, allow_mcp_perm)
 			if eof_f || canc_f { return eof_f, canc_f }
-			if ok {
-				if len(ps.applied_model) > 0 { delete(ps.applied_model, ps.allocator) }
-				ps.applied_model = strings.clone(dm, ps.allocator)
-			}
-		} else {
+			applied = ok
+		}
+		if !applied {
 			sb: strings.Builder
 			strings.builder_init_len_cap(&sb, 0, len(ps.session_id) + len(dm) + 48, context.temp_allocator)
 			strings.write_string(&sb, `{"sessionId":`)
@@ -1416,14 +1486,18 @@ acp_apply_session_model_and_thinking :: proc(
 			strings.write_byte(&sb, '}')
 			ok, eof_f, canc_f := acp_send_and_wait_config_rpc(ps, "session/set_model", strings.to_string(sb), cancel_flag, start, timeout_ms, allow_mcp_perm)
 			if eof_f || canc_f { return eof_f, canc_f }
-			if ok {
-				if len(ps.applied_model) > 0 { delete(ps.applied_model, ps.allocator) }
-				ps.applied_model = strings.clone(dm, ps.allocator)
-			}
+			applied = ok
+		}
+		if applied {
+			if len(ps.applied_model) > 0 { delete(ps.applied_model, ps.allocator) }
+			ps.applied_model = strings.clone(dm, ps.allocator)
 		}
 	}
 
 	dt := strings.to_lower(strings.trim_space(desired_thinking), context.temp_allocator)
+	if len(dt) == 0 || dt == "default" {
+		dt = strings.to_lower(strings.trim_space(ps.options.current_thinking), context.temp_allocator)
+	}
 	if len(dt) > 0 && dt != "default" && dt != ps.applied_thinking && len(ps.options.thinking_config_id) > 0 {
 		sb: strings.Builder
 		strings.builder_init_len_cap(&sb, 0, len(ps.session_id) + len(dt) + 64, context.temp_allocator)
@@ -1473,6 +1547,7 @@ acp_spawn_and_handshake_persistent :: proc(
 		return false
 	}
 
+	all_secrets := collect_acp_redaction_secrets(cfg.api_key, mcp_servers, nil, context.temp_allocator)
 	init_ok := false
 	for !init_ok {
 		line, got, cancelled, timed_out, eof := acp_read_next_line(&sp, cancel_flag, start, timeout_ms, context.temp_allocator)
@@ -1487,7 +1562,7 @@ acp_spawn_and_handshake_persistent :: proc(
 			return false
 		}
 		if eof || !got {
-			msg := acp_format_error_with_stderr("ACP process closed before initialize", sp.stderr_buf[:], cfg.api_key)
+			msg := acp_format_error_with_stderr("ACP process closed before initialize", sp.stderr_buf[:], cfg.api_key, context.temp_allocator, all_secrets)
 			acp_close_and_reap(&sp)
 			sink(sink_user, Stream_Event{kind = .Error, err_msg = msg})
 			return false
@@ -1496,7 +1571,7 @@ acp_spawn_and_handshake_persistent :: proc(
 		if msg.kind == .Server_Request {
 			acp_handle_server_request(&sp, msg, len(mcp_servers) > 0)
 		} else if msg.kind == .Error && msg.id == 1 {
-			formatted := acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key)
+			formatted := acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key, context.temp_allocator, all_secrets)
 			acp_close_and_reap(&sp)
 			sink(sink_user, Stream_Event{kind = .Error, err_msg = formatted})
 			return false
@@ -1532,7 +1607,7 @@ acp_spawn_and_handshake_persistent :: proc(
 			return false
 		}
 		if eof || !got {
-			msg := acp_format_error_with_stderr("ACP process closed before session/new", sp.stderr_buf[:], cfg.api_key)
+			msg := acp_format_error_with_stderr("ACP process closed before session/new", sp.stderr_buf[:], cfg.api_key, context.temp_allocator, all_secrets)
 			acp_close_and_reap(&sp)
 			sink(sink_user, Stream_Event{kind = .Error, err_msg = msg})
 			return false
@@ -1541,7 +1616,7 @@ acp_spawn_and_handshake_persistent :: proc(
 		if msg.kind == .Server_Request {
 			acp_handle_server_request(&sp, msg, len(mcp_servers) > 0)
 		} else if msg.kind == .Error && msg.id == 2 {
-			formatted := acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key)
+			formatted := acp_format_error_with_stderr(msg.err_msg, sp.stderr_buf[:], cfg.api_key, context.temp_allocator, all_secrets)
 			enriched := acp_enrich_auth_error(cfg.provider, formatted, sp.stderr_buf[:])
 			acp_close_and_reap(&sp)
 			sink(sink_user, Stream_Event{kind = .Error, err_msg = enriched})
@@ -1551,6 +1626,15 @@ acp_spawn_and_handshake_persistent :: proc(
 			if msg.has_options {
 				disc_opts = clone_acp_session_options(msg.options, allocator)
 				has_opts = true
+			}
+		}
+	}
+
+	stored_mcp_sec := make([dynamic]string, 0, 4, allocator)
+	for msp in mcp_servers {
+		for ev in msp.env {
+			if len(ev.value) >= 4 {
+				append(&stored_mcp_sec, strings.clone(ev.value, allocator))
 			}
 		}
 	}
@@ -1566,6 +1650,7 @@ acp_spawn_and_handshake_persistent :: proc(
 		applied_model    = strings.clone(disc_opts.current_model, allocator) if len(disc_opts.current_model) > 0 else "",
 		applied_thinking = strings.clone(disc_opts.current_thinking, allocator) if len(disc_opts.current_thinking) > 0 else "",
 		options          = disc_opts,
+		mcp_secrets      = stored_mcp_sec,
 		allocator        = allocator,
 	}
 
@@ -1703,7 +1788,8 @@ acp_run_prompt_persistent :: proc(
 				return
 			}
 			if eof || !got {
-				err_str := acp_format_error_with_stderr("ACP process ended unexpectedly", ps.sp.stderr_buf[:], cfg.api_key)
+				red_secs := collect_acp_redaction_secrets(cfg.api_key, mcp_servers, ps.mcp_secrets[:], context.temp_allocator)
+				err_str := acp_format_error_with_stderr("ACP process ended unexpectedly", ps.sp.stderr_buf[:], cfg.api_key, context.temp_allocator, red_secs)
 				acp_persistent_destroy(ps)
 				if reused && !received_any_event && attempt == 0 {
 					break
@@ -1739,7 +1825,8 @@ acp_run_prompt_persistent :: proc(
 				sink(sink_user, Stream_Event{kind = .Tool_Use, tool_call = msg.tool_call})
 			case .Error:
 				if msg.id == req_id || msg.id == 0 {
-					formatted := acp_format_error_with_stderr(msg.err_msg, ps.sp.stderr_buf[:], cfg.api_key)
+					red_secs := collect_acp_redaction_secrets(cfg.api_key, mcp_servers, ps.mcp_secrets[:], context.temp_allocator)
+					formatted := acp_format_error_with_stderr(msg.err_msg, ps.sp.stderr_buf[:], cfg.api_key, context.temp_allocator, red_secs)
 					sink(sink_user, Stream_Event{kind = .Error, err_msg = acp_enrich_auth_error(cfg.provider, formatted, ps.sp.stderr_buf[:])})
 					return
 				}
