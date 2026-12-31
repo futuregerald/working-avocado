@@ -204,6 +204,20 @@ is_dangerous_permission_kind :: proc(kind: string) -> bool {
 	return false
 }
 
+acp_deny_permission_option :: proc(perm: ACP_Permission_Request) -> string {
+	for opt in perm.options {
+		if opt.kind == "reject_once" && len(opt.option_id) > 0 {
+			return opt.option_id
+		}
+	}
+	for opt in perm.options {
+		if opt.kind == "reject" && len(opt.option_id) > 0 {
+			return opt.option_id
+		}
+	}
+	return ""
+}
+
 acp_should_approve_permission :: proc(perm: ACP_Permission_Request) -> (approved: bool, option_id: string) {
 	tc_name := strings.trim_space(perm.tool_call_name)
 	srv := strings.trim_space(perm.mcp_server_name)
@@ -234,17 +248,7 @@ acp_should_approve_permission :: proc(perm: ACP_Permission_Request) -> (approved
 		}
 		return false, ""
 	}
-	for opt in perm.options {
-		if opt.kind == "reject_once" && len(opt.option_id) > 0 {
-			return false, opt.option_id
-		}
-	}
-	for opt in perm.options {
-		if opt.kind == "reject" && len(opt.option_id) > 0 {
-			return false, opt.option_id
-		}
-	}
-	return false, ""
+	return false, acp_deny_permission_option(perm)
 }
 
 acp_encode_permission_reply :: proc(
@@ -1349,16 +1353,13 @@ acp_encode_session_new_params :: proc(
 @(private="file")
 acp_handle_server_request :: proc(sp: ^ACP_Session_Pipes, msg: ACP_Parsed_Message, allow_mcp_perm: bool) {
 	if msg.method == "session/request_permission" {
+		opt_id := ""
 		if allow_mcp_perm {
-			_, opt_id := acp_should_approve_permission(msg.permission)
-			_ = write_all_pipe(sp.in_w, acp_encode_permission_reply(msg.id_raw, msg.id, opt_id, context.temp_allocator))
+			_, opt_id = acp_should_approve_permission(msg.permission)
 		} else {
-			deny_perm := msg.permission
-			deny_perm.mcp_server_name = ""
-			deny_perm.mcp_tool_name = ""
-			_, opt_id := acp_should_approve_permission(deny_perm)
-			_ = write_all_pipe(sp.in_w, acp_encode_permission_reply(msg.id_raw, msg.id, opt_id, context.temp_allocator))
+			opt_id = acp_deny_permission_option(msg.permission)
 		}
+		_ = write_all_pipe(sp.in_w, acp_encode_permission_reply(msg.id_raw, msg.id, opt_id, context.temp_allocator))
 		return
 	}
 	_ = write_all_pipe(sp.in_w, acp_encode_method_not_supported(msg.id_raw, msg.id, context.temp_allocator))

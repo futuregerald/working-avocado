@@ -390,6 +390,12 @@ test_acp_persistent_session_mcp_permissions_options_and_cancel :: proc(t: ^testi
 	})
 	testing.expect(t, !ok_prefixed_conflict)
 
+	deny_all_opt := acp_deny_permission_option(ACP_Permission_Request{
+		tool_call_name = "mcp__working-avocado__list_roles",
+		options        = spoof_opts[:],
+	})
+	testing.expect_value(t, deny_all_opt, "deny-1")
+
 	tok_secret := "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 	red_err := acp_format_error_with_stderr(
 		"ACP failed",
