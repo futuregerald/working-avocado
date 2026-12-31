@@ -943,3 +943,144 @@ test_get_started_one_click_search_and_options :: proc(t: ^testing.T) {
 	testing.expect(t, st.find_roles_modal_open)
 	testing.expect(t, !st.ask_drawer_open)
 }
+
+@(test)
+test_home_nav_item_and_persistent_home_screen :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	s_empty, err_e := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err_e))
+	defer store.close_store(s_empty)
+	_, perr_e := store.create_profile(s_empty, "Devon Park", "Engineering Leader")
+	testing.expect(t, db.error_ok(perr_e))
+
+	st_empty: App_State
+	app_state_init(&st_empty, s_empty, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st_empty)
+	st_empty.settings.reduced_motion = true
+
+	tl_ai_state = &st_empty
+	defer tl_ai_state = nil
+
+	ta_empty: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta_empty, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = ai_test_view,
+	}, viewport = {1280, 800}))
+	defer jatelo.test_app_destroy(&ta_empty)
+	ta_empty.bundle.anim.reduced_motion = true
+
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_empty, 16) }
+	jatelo.test_app_expect_text(t, &ta_empty, "Home")
+	jatelo.test_app_expect_text(t, &ta_empty, "GET STARTED")
+
+	testing.expect(t, jatelo.test_app_click(&ta_empty, "rail-nav-resumes"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_empty, 16) }
+	testing.expect_value(t, st_empty.view, Workspace_View.Resumes)
+
+	testing.expect(t, jatelo.test_app_click(&ta_empty, "nav-home"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_empty, 16) }
+	testing.expect_value(t, st_empty.view, Workspace_View.Home)
+	jatelo.test_app_expect_text(t, &ta_empty, "Save Target Role")
+	jatelo.test_app_expect_text(t, &ta_empty, "Upload Base Documents")
+	jatelo.test_app_expect_text(t, &ta_empty, "Search for Roles")
+	testing.expect(t, !jatelo.test_app_has_text(&ta_empty, "Your Active Pipeline"))
+
+	testing.expect(t, jatelo.test_app_click(&ta_empty, "rail-nav-offers"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_empty, 16) }
+	testing.expect_value(t, st_empty.view, Workspace_View.Offers)
+
+	testing.expect(t, jatelo.test_app_click(&ta_empty, "nav-home"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_empty, 16) }
+	testing.expect_value(t, st_empty.view, Workspace_View.Home)
+
+	s_full, err_f := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err_f))
+	defer store.close_store(s_full)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s_full)))
+
+	st_full: App_State
+	app_state_init(&st_full, s_full, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st_full)
+	st_full.settings.reduced_motion = true
+	testing.expect_value(t, st_full.view, Workspace_View.Workbench)
+
+	tl_ai_state = &st_full
+
+	ta_full: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta_full, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = ai_test_view,
+	}, viewport = {1280, 800}))
+	defer jatelo.test_app_destroy(&ta_full)
+	ta_full.bundle.anim.reduced_motion = true
+
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_full, 16) }
+
+	testing.expect(t, jatelo.test_app_click(&ta_full, "nav-home"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_full, 16) }
+	testing.expect_value(t, st_full.view, Workspace_View.Home)
+	jatelo.test_app_expect_text(t, &ta_full, "Your job search desk")
+	jatelo.test_app_expect_text(t, &ta_full, "Your Active Pipeline")
+	jatelo.test_app_expect_text(t, &ta_full, "Save Target Role")
+	jatelo.test_app_expect_text(t, &ta_full, "Upload Base Documents")
+	jatelo.test_app_expect_text(t, &ta_full, "Search for Roles")
+	jatelo.test_app_expect_text(t, &ta_full, "Open Today's Picks (")
+
+	testing.expect(t, jatelo.test_app_click(&ta_full, "home-open-picks-btn"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_full, 16) }
+	testing.expect_value(t, st_full.view, Workspace_View.Workbench)
+	testing.expect(t, st_full.filter.stage == nil)
+
+	testing.expect(t, jatelo.test_app_click(&ta_full, "rail-nav-resumes"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_full, 16) }
+	testing.expect_value(t, st_full.view, Workspace_View.Resumes)
+
+	testing.expect(t, jatelo.test_app_click(&ta_full, "nav-home"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_full, 16) }
+	testing.expect_value(t, st_full.view, Workspace_View.Home)
+
+	testing.expect(t, jatelo.test_app_click(&ta_full, "rail-nav-offers"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_full, 16) }
+	testing.expect_value(t, st_full.view, Workspace_View.Offers)
+
+	testing.expect(t, jatelo.test_app_click(&ta_full, "wa-wordmark"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_full, 16) }
+	testing.expect_value(t, st_full.view, Workspace_View.Home)
+
+	res_set, p_set := execute_app_tool_sync(&st_full, ai.Tool_Call{
+		id             = "ui-home-1",
+		name           = "update_ui_state",
+		arguments_json = `{"view":"workbench"}`,
+	}, context.allocator)
+	defer ai.destroy_tool_result(&res_set)
+	defer if len(p_set) > 0 { delete(p_set) }
+	testing.expect(t, !res_set.is_error)
+	testing.expect_value(t, st_full.view, Workspace_View.Workbench)
+
+	res_home, p_home := execute_app_tool_sync(&st_full, ai.Tool_Call{
+		id             = "ui-home-2",
+		name           = "update_ui_state",
+		arguments_json = `{"view":"home"}`,
+	}, context.allocator)
+	defer ai.destroy_tool_result(&res_home)
+	defer if len(p_home) > 0 { delete(p_home) }
+	testing.expect(t, !res_home.is_error)
+	testing.expect_value(t, st_full.view, Workspace_View.Home)
+
+	res_get, p_get := execute_app_tool_sync(&st_full, ai.Tool_Call{
+		id             = "ui-home-3",
+		name           = "get_app_state",
+		arguments_json = `{}`,
+	}, context.allocator)
+	defer ai.destroy_tool_result(&res_get)
+	defer if len(p_get) > 0 { delete(p_get) }
+	testing.expect(t, !res_get.is_error)
+	testing.expect(t, strings.contains(res_get.content, `"view":"home"`))
+}

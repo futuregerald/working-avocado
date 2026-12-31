@@ -133,6 +133,15 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 			stage_pane = build_offers_view(st)
 		case .Trends:
 			stage_pane = build_trends_view(st)
+		case .Home:
+			stage_pane = build_get_started_workspace(st, avail_w)
+			if banner, has_banner := build_desk_search_banner(st, avail_w); has_banner {
+				stage_pane = ui.col(
+					banner,
+					stage_pane,
+					st = ui.Style{flex = f32(1), background = p.bg, align_items = .Stretch},
+				)
+			}
 		}
 		if st.ask_drawer_open {
 			ask_drawer_node := build_ask_drawer(st)

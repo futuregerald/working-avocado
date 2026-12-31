@@ -35,6 +35,7 @@ Workspace_View :: enum u8 {
 	Resumes,
 	Offers,
 	Trends,
+	Home,
 }
 
 Detail_Tab :: enum u8 {

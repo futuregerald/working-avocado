@@ -4,7 +4,7 @@ Working Avocado is a calm, local-first desktop job search workbench. Your roles,
 
 ## 1. Quick Start and Unified Get Started Desk
 
-When you open a fresh workspace with zero saved roles, Working Avocado hides the empty queue column and presents a unified, scrollable **Get Started** desk with three clear steps:
+When you open a fresh workspace with zero saved roles, Working Avocado hides the empty queue column and presents a unified, scrollable **Home / Get Started** desk with three clear steps. You can return to **Home** anytime from the **Home** item at the top of the left rail (or **Go to Home** in the Command Palette), where an active pipeline summary lets you jump straight back into **Today's Picks**:
 
 1. **Step 1 — Save Your Target Role:** Enter your target role title, preferred location or work mode, and minimum compensation, then click **Save Target Role**. Your target role syncs into your taste profile, pre-fills **Search for Roles**, and grounds Ask Avocado automatically.
 2. **Step 2 — Upload Base Documents:** Attach your **Base Resume** and optional **Base Cover Letter** (also editable anytime at the top of **Resumes & Letters**). Both paths are stored privately and encrypted at rest on this device.

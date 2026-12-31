@@ -793,6 +793,7 @@ execute_app_tool_sync :: proc(
 		case .Resumes:   view_str = "resumes"
 		case .Offers:    view_str = "offers"
 		case .Trends:    view_str = "trends"
+		case .Home:      view_str = "home"
 		}
 		tab_str := "overview"
 		switch st.detail_tab {
@@ -1410,6 +1411,7 @@ execute_app_tool_sync :: proc(
 		changed_desc := "Updated workspace view"
 		if v, ok := arg_str(&args, "view"); ok {
 			switch strings.to_lower(strings.trim_space(v), context.temp_allocator) {
+			case "home":              st.view = .Home;      changed_desc = "Opened Home"
 			case "workbench", "list": st.view = .Workbench; changed_desc = "Switched to Today's Picks"
 			case "kanban", "board":   st.view = .Kanban;    changed_desc = "Switched to Board view"
 			case "resumes":           st.view = .Resumes;   changed_desc = "Opened Resumes & Letters"

@@ -65,9 +65,7 @@ on_open_shortcuts :: proc(user: rawptr) {
 @(private="file")
 on_wordmark_click :: proc(user: rawptr) {
 	st := cast(^App_State)user
-	st.view = .Workbench
-	st.filter.stage = nil
-	app_state_recompute_visible_roles(st)
+	st.view = .Home
 }
 
 @(private="file")
@@ -311,7 +309,7 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 	fnt_semi := cav.resolve_font_semibold(r, th.fonts)
 	counts := model.compute_stage_counts(st.roles[:])
 
-	parts := make([dynamic]ui.Node, 0, 14, context.temp_allocator)
+	parts := make([dynamic]ui.Node, 0, 16, context.temp_allocator)
 
 	if len(st.profiles) >= 2 {
 		prof, _ := active_profile(st)
@@ -354,6 +352,19 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 
 	append(&parts, ui.text("YOUR DESK", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6), padding_x = f32(6)}))
 
+	nav_home := new(Nav_Click_Ctx, context.temp_allocator)
+	nav_home^ = Nav_Click_Ctx{st = st, view = .Home}
+	append(&parts, rail_row_item(
+		"nav-home",
+		"Home",
+		-1,
+		st.view == .Home || (st.view == .Workbench && len(st.roles) == 0),
+		{},
+		false,
+		.Grid,
+		ui.call(on_rail_nav_click, nav_home),
+	))
+
 	nav_picks := new(Nav_Click_Ctx, context.temp_allocator)
 	nav_picks^ = Nav_Click_Ctx{st = st, view = .Workbench}
 	_, has_stage_filter := st.filter.stage.?
@@ -361,7 +372,7 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 		"rail-nav-picks",
 		"Today's Picks",
 		counts.total,
-		(st.view == .Workbench || st.view == .Kanban) && !has_stage_filter,
+		(st.view == .Workbench || st.view == .Kanban) && !has_stage_filter && len(st.roles) > 0,
 		{},
 		false,
 		.Sparkles,

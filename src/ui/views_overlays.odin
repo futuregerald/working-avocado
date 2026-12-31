@@ -1403,6 +1403,7 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 	append(&actions, ui.Palette_Action{title = "Backup workspace now", category = "Backup", shortcut = "", icon = .Check})
 	append(&actions, ui.Palette_Action{title = "Restore encrypted backup", category = "Backup", shortcut = "", icon = .Folder})
 	append(&actions, ui.Palette_Action{title = "Manage scheduled hunts", category = "Discovery", shortcut = "", icon = .Clock})
+	append(&actions, ui.Palette_Action{title = "Go to Home", category = "View", shortcut = "", icon = .Grid})
 
 	fixed_count := len(actions)
 	prof_start := fixed_count
@@ -1509,6 +1510,8 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 			}
 		case 18:
 			st.view = .Trends
+		case 19:
+			st.view = .Home
 		case:
 			if idx >= prof_start && idx < role_start {
 				p_idx := idx - prof_start

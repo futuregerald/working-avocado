@@ -184,7 +184,7 @@ app_mutation_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_De
 	defs[14] = Tool_Def{
 		name              = "update_ui_state",
 		description       = "Switch workbench view, search query, fit/work/recency/stage filters, sort, selected role, profile switch, dark theme, or reduced motion.",
-		input_schema_json = `{"type":"object","properties":{"view":{"type":"string","enum":["workbench","kanban","resumes","offers","trends"]},"search":{"type":"string"},"fit":{"type":"string","enum":["All","Solid Fit","Stretch"]},"work_mode":{"type":"string","enum":["Any","Remote","Hybrid"]},"recency":{"type":"string","enum":["Any","3d","7d"]},"stage":{"type":"string"},"sort":{"type":"string"},"select_role_id":{"type":"integer"},"select_company":{"type":"string"},"profile_slug":{"type":"string"},"dark_theme":{"type":"boolean"},"reduced_motion":{"type":"boolean"}}}`,
+		input_schema_json = `{"type":"object","properties":{"view":{"type":"string","enum":["home","workbench","kanban","resumes","offers","trends"]},"search":{"type":"string"},"fit":{"type":"string","enum":["All","Solid Fit","Stretch"]},"work_mode":{"type":"string","enum":["Any","Remote","Hybrid"]},"recency":{"type":"string","enum":["Any","3d","7d"]},"stage":{"type":"string"},"sort":{"type":"string"},"select_role_id":{"type":"integer"},"select_company":{"type":"string"},"profile_slug":{"type":"string"},"dark_theme":{"type":"boolean"},"reduced_motion":{"type":"boolean"}}}`,
 	}
 	defs[15] = Tool_Def{
 		name              = "manage_blocklist",

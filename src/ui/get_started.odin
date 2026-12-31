@@ -6,6 +6,7 @@ import cav "jatelo:cavendish"
 import "jatelo:scene"
 import "jatelo:ui"
 import "../ai"
+import "../model"
 import "../sys"
 
 @(private="package")
@@ -195,6 +196,14 @@ on_base_cl_remove_click :: proc(user: rawptr) {
 }
 
 @(private="file")
+on_home_open_picks_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.view = .Workbench
+	st.filter.stage = nil
+	app_state_recompute_visible_roles(st)
+}
+
+@(private="file")
 on_gs_search_roles_click :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	prof, pok := active_profile(st)
@@ -337,12 +346,17 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	very_narrow_buttons := content_w < 440
 	narrow_buttons := content_w < 740
 
+	has_roles := len(st.roles) > 0
+	hero_eyebrow := "HOME" if has_roles else "GET STARTED"
+	hero_title := "Your job search desk" if has_roles else "Build your private shortlist"
+	hero_sub := "Manage your target role, base documents, and searches, or jump back into your active pipeline." if has_roles else "Save what you are looking for, attach your base documents, and start discovering roles."
+
 	hero := ui.row(
 		avocado_ripe_hero(40),
 		ui.col(
-			ui.text("GET STARTED", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
-			ui.text("Build your private shortlist", wrap = true, st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
-			ui.text("Save what you are looking for, attach your base documents, and start discovering roles.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
+			ui.text(hero_eyebrow, st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+			ui.text(hero_title, wrap = true, st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
+			ui.text(hero_sub, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
 			st = ui.Style{flex = f32(1), gap = f32(3), align_items = .Stretch},
 		),
 		st = ui.Style{gap = f32(12), align_items = .Center},
@@ -564,11 +578,64 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	)
 	step3_node, _ := scene.zone(&fc.sctx, step3_card_raw, ui.scoped_id("gs-step-3") | scene.WIDGET_ID_EXPLICIT_BIT)
 
+	inner_items := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+	append(&inner_items, hero)
+	if has_roles {
+		counts := model.compute_stage_counts(st.roles[:])
+		picks_lbl := fmt.tprintf("Open Today's Picks (%d)", counts.total)
+		breakdown_txt := fmt.tprintf(
+			"Up Next: %d · Applied: %d · Interviewing: %d · Offer: %d",
+			counts.up_next,
+			counts.applied,
+			counts.interviewing,
+			counts.offer,
+		)
+		open_picks_btn := cav.button(cav.Button_Props{
+			key      = "home-open-picks-btn",
+			label    = picks_lbl,
+			icon     = .Sparkles,
+			variant  = .Primary,
+			size     = .Compact,
+			on_click = ui.call(on_home_open_picks_click, st),
+		})
+		pipe_hdr: ui.Node
+		if stack_cards {
+			pipe_hdr = ui.col(
+				ui.row(
+					ui.text("Your Active Pipeline", st = ui.Style{font_size = 14.5, font_id = fnt_bold, color = p.fg}),
+					ui.flex_spacer(),
+					cav.pill(cav.Pill_Props{label = fmt.tprintf("%d active", counts.total), tone = .Green, compact = true}),
+					st = ui.Style{gap = f32(8), align_items = .Center},
+				),
+				ui.text(breakdown_txt, wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.row(open_picks_btn, ui.flex_spacer(), st = ui.Style{align_items = .Center}),
+				st = ui.Style{gap = f32(8), align_items = .Stretch},
+			)
+		} else {
+			pipe_hdr = ui.row(
+				ui.col(
+					ui.row(
+						ui.text("Your Active Pipeline", st = ui.Style{font_size = 14.5, font_id = fnt_bold, color = p.fg}),
+						cav.pill(cav.Pill_Props{label = fmt.tprintf("%d active", counts.total), tone = .Green, compact = true}),
+						st = ui.Style{gap = f32(8), align_items = .Center},
+					),
+					ui.text(breakdown_txt, wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+					st = ui.Style{flex = f32(1), gap = f32(4), align_items = .Stretch},
+				),
+				open_picks_btn,
+				st = ui.Style{gap = f32(12), align_items = .Center},
+			)
+		}
+		pipeline_card := cav.card(
+			cav.Card_Props{key = "home-pipeline-card", tier = .Elevated, padding = 16, gap = 8},
+			pipe_hdr,
+		)
+		append(&inner_items, pipeline_card)
+	}
+	append(&inner_items, step1_node, step2_node, step3_node)
+
 	inner := ui.col(
-		hero,
-		step1_node,
-		step2_node,
-		step3_node,
+		..inner_items[:],
 		st = ui.Style{
 			width       = content_w + pad_x * 2,
 			gap         = f32(14),
