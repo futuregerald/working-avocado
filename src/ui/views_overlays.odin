@@ -621,12 +621,20 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 
 	priv_rows := make([dynamic]ui.Node, 0, 14, context.temp_allocator)
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
-		title    = "Local Vault Encryption",
-		subtitle = "Resumes, cover letters, notes, and offer vault items encrypted at rest.",
-		trailing = cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
+		title          = "Local Vault Encryption",
+		subtitle       = "Resumes, cover letters, notes, and offer vault items encrypted at rest.",
+		wrap_on_narrow = true,
 	}))
-	if !is_db_enc {
+	if is_db_enc {
 		append(&priv_rows, ui.row(
+			cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
+			ui.flex_spacer(),
+			st = ui.Style{gap = f32(8), padding_bottom = f32(6), align_items = .Center},
+		))
+	} else {
+		append(&priv_rows, ui.row(
+			cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
+			ui.flex_spacer(),
 			cav.button(cav.Button_Props{
 				key      = "settings-enable-encryption-btn",
 				label    = "Enable Local Encryption",
@@ -634,7 +642,6 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				size     = .Compact,
 				on_click = ui.call(on_settings_enable_encryption, st),
 			}),
-			ui.flex_spacer(),
 			st = ui.Style{gap = f32(8), padding_bottom = f32(6), align_items = .Center},
 		))
 	}

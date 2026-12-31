@@ -651,6 +651,15 @@ app_state_ensure_db_encryption :: proc(st: ^App_State) -> (bool, string) {
 	store.attach_cipher(st.db_store, c)
 	_, merr := store.migrate_encrypt_plaintext(st.db_store)
 	if !db.error_ok(merr) {
+		has_enc, herr := store.has_encrypted_rows(st.db_store)
+		if db.error_ok(herr) && has_enc {
+			if st.jit_cipher != nil {
+				sec.cipher_destroy(st.jit_cipher)
+				free(st.jit_cipher, st.allocator)
+			}
+			st.jit_cipher = c
+			return false, "Local records encrypted, but database cleanup did not finish"
+		}
 		store.attach_cipher(st.db_store, nil)
 		sec.cipher_destroy(c)
 		free(c, st.allocator)
@@ -673,7 +682,8 @@ app_state_add_offer_vault_item :: proc(
 	if st == nil || st.db_store == nil {
 		return 0, false, "Database unavailable"
 	}
-	if !store.is_encrypted(st.db_store) && st.secrets.get != nil && st.secrets.set != nil {
+	needs_enc := !store.is_encrypted(st.db_store) && (st.db_store.db_path != ":memory:" || (st.secrets.get != nil && st.secrets.set != nil))
+	if needs_enc {
 		eok, emsg := app_state_ensure_db_encryption(st)
 		if !eok {
 			return 0, false, emsg
@@ -1563,6 +1573,12 @@ app_state_save_api_key :: proc(st: ^App_State) -> (bool, string) {
 		return false, "Failed to save key in System Keychain"
 	}
 	st.settings_has_saved_key = true
+	if st.db_store != nil && !store.is_encrypted(st.db_store) {
+		eok, _ := app_state_ensure_db_encryption(st)
+		if !eok {
+			return true, "API key saved, but local encryption could not be enabled"
+		}
+	}
 	return true, "Saved in System Keychain"
 }
 
@@ -3103,6 +3119,20 @@ app_state_import_json_from_path :: proc(st: ^App_State, source_path: string) -> 
 		show_toast(st, "JSON import rejected", derr, .Warning)
 		return false
 	}
+	has_vault := false
+	for r in snap.roles {
+		if len(r.vault_items) > 0 {
+			has_vault = true
+			break
+		}
+	}
+	if has_vault && !store.is_encrypted(st.db_store) && (st.db_store.db_path != ":memory:" || (st.secrets.get != nil && st.secrets.set != nil)) {
+		eok, emsg := app_state_ensure_db_encryption(st)
+		if !eok {
+			show_toast(st, "Encryption key required for Offer Vault import", emsg, .Warning)
+			return false
+		}
+	}
 	imported, skipped, ierr := store.import_profile_snapshot(st.db_store, prof.id, snap, preserve_ai_learn = false)
 	if !db.error_ok(ierr) {
 		show_toast(st, "Could not save imported workspace JSON", "", .Warning)
@@ -3229,6 +3259,14 @@ app_state_restore_backup_from_path :: proc(st: ^App_State, source_path: string) 
 		return false
 	}
 	set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
+
+	if !store.is_encrypted(st.db_store) && (st.db_store.db_path != ":memory:" || (st.secrets.get != nil && st.secrets.set != nil)) {
+		eok, emsg := app_state_ensure_db_encryption(st)
+		if !eok {
+			show_toast(st, "Encryption key required to restore backup", emsg, .Warning)
+			return false
+		}
+	}
 
 	imported, skipped, ierr := store.import_profile_snapshot(st.db_store, prof.id, snap, preserve_ai_learn = true)
 	if !db.error_ok(ierr) {

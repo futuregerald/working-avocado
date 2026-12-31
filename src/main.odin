@@ -588,9 +588,10 @@ main :: proc() {
 			os.exit(1)
 		}
 		if has_enc {
-			cerr := sec.cipher_init_or_create(&g_cipher, secrets)
+			cerr := sec.cipher_init_existing(&g_cipher, secrets)
 			if cerr != .None {
 				fmt.eprintln("error: System Keychain is locked or unavailable and this database contains encrypted records; unlock System Keychain before opening")
+				sec.cipher_destroy(&g_cipher)
 				store.close_store(g_store)
 				g_store = nil
 				cleanup_cli_globals()
@@ -625,7 +626,7 @@ main :: proc() {
 
 	if g_mcp_server_mode {
 		_, _ = db.exec(g_store.conn, "PRAGMA busy_timeout = 5000;")
-		wa_ui.run_headless_mcp_server(g_store, os.stdin, os.stdout, jnet.default_transport())
+		wa_ui.run_headless_mcp_server(g_store, os.stdin, os.stdout, jnet.default_transport(), nil, nil, secrets)
 		store.close_store(g_store)
 		g_store = nil
 		sec.cipher_destroy(&g_cipher)

@@ -13,10 +13,20 @@ test_cipher_init_or_create_and_roundtrip :: proc(t: ^testing.T) {
 	defer mock_secret_store_destroy(&mock)
 	st := mock_secret_store_as_store(&mock)
 
+	c_empty: Cipher
+	defer cipher_destroy(&c_empty)
+	testing.expect_value(t, cipher_init_existing(&c_empty, st), Sec_Error.Not_Found)
+	testing.expect(t, !c_empty.initialized)
+
 	c1: Cipher
 	testing.expect_value(t, cipher_init_or_create(&c1, st), Sec_Error.None)
 	defer cipher_destroy(&c1)
 	testing.expect(t, c1.initialized)
+
+	c_ex: Cipher
+	testing.expect_value(t, cipher_init_existing(&c_ex, st), Sec_Error.None)
+	defer cipher_destroy(&c_ex)
+	testing.expect(t, c_ex.initialized && c_ex.key == c1.key)
 
 	c2: Cipher
 	testing.expect_value(t, cipher_init_or_create(&c2, st), Sec_Error.None)

@@ -10,6 +10,7 @@ import jnet "jatelo:net"
 import "../ai"
 import "../hunt"
 import "../model"
+import "../sec"
 import store "../store"
 import "../sys"
 
@@ -367,6 +368,7 @@ run_headless_mcp_server :: proc(
 	transport: jnet.Transport = {},
 	dns_resolver: ai.DNS_Resolver_Proc = nil,
 	dns_user: rawptr = nil,
+	secrets: sec.Secret_Store = {},
 ) {
 	if s == nil || in_file == nil || out_file == nil {
 		return
@@ -379,6 +381,7 @@ run_headless_mcp_server :: proc(
 	st: App_State
 	app_state_init(&st, s, sys.Platform_Ops{}, nil, context.allocator, {}, eff_tr)
 	defer app_state_destroy(&st)
+	st.secrets = secrets
 	st.ai_session.dns_resolver = dns_resolver
 	st.ai_session.dns_resolver_user = dns_user
 

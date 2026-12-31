@@ -32,12 +32,17 @@ ACP_Permission_Option :: struct {
 }
 
 ACP_Permission_Request :: struct {
-	tool_call_name:    string,
-	tool_call_kind:    string,
-	mcp_server_name:   string,
-	mcp_tool_name:     string,
-	mcp_args_conflict: bool,
-	options:           []ACP_Permission_Option,
+	tool_call_name:      string,
+	tool_call_kind:      string,
+	mcp_server_name:     string,
+	mcp_tool_name:       string,
+	has_tool_call:       bool,
+	has_tool_call_name:  bool,
+	has_tool_call_kind:  bool,
+	has_mcp_server_name: bool,
+	has_mcp_tool_name:   bool,
+	mcp_args_conflict:   bool,
+	options:             []ACP_Permission_Option,
 }
 
 ACP_Parsed_Message :: struct {
@@ -197,7 +202,7 @@ acp_encode_method_not_supported :: proc(id_raw: string, id_fallback: i64, alloca
 
 @(private="file")
 is_allowed_mcp_permission_kind :: proc(kind: string) -> bool {
-	k := strings.to_lower(strings.trim_space(kind), context.temp_allocator)
+	k := strings.to_lower(kind, context.temp_allocator)
 	switch k {
 	case "", "other", "execute", "read", "fetch", "edit", "delete", "move":
 		return true
@@ -220,9 +225,9 @@ acp_deny_permission_option :: proc(perm: ACP_Permission_Request) -> string {
 }
 
 acp_should_approve_permission :: proc(perm: ACP_Permission_Request) -> (approved: bool, option_id: string) {
-	tc_name := strings.trim_space(perm.tool_call_name)
-	srv := strings.trim_space(perm.mcp_server_name)
-	tool := strings.trim_space(perm.mcp_tool_name)
+	tc_name := perm.tool_call_name
+	srv := perm.mcp_server_name
+	tool := perm.mcp_tool_name
 
 	want_allow := false
 	if !perm.mcp_args_conflict && is_allowed_mcp_permission_kind(perm.tool_call_kind) {
@@ -317,25 +322,31 @@ parse_mcp_args_object :: proc(sc: ^jnet.JSON_Scanner, perm: ^ACP_Permission_Requ
 		switch k {
 		case "ServerName", "serverName", "server_name":
 			if v, vok := json_read_nullable_string(sc, allocator); vok {
-				if len(perm.mcp_server_name) > 0 {
+				if perm.has_mcp_server_name {
 					if perm.mcp_server_name != v {
 						perm.mcp_args_conflict = true
 					}
 					delete(v, allocator)
 				} else {
 					perm.mcp_server_name = v
+					perm.has_mcp_server_name = true
 				}
+			} else {
+				perm.mcp_args_conflict = true
 			}
 		case "ToolName", "toolName", "tool_name":
 			if v, vok := json_read_nullable_string(sc, allocator); vok {
-				if len(perm.mcp_tool_name) > 0 {
+				if perm.has_mcp_tool_name {
 					if perm.mcp_tool_name != v {
 						perm.mcp_args_conflict = true
 					}
 					delete(v, allocator)
 				} else {
 					perm.mcp_tool_name = v
+					perm.has_mcp_tool_name = true
 				}
+			} else {
+				perm.mcp_args_conflict = true
 			}
 		case:
 			_ = jnet.json_skip_value(sc)
@@ -360,11 +371,31 @@ parse_permission_tool_call :: proc(sc: ^jnet.JSON_Scanner, perm: ^ACP_Permission
 		switch k {
 		case "name":
 			if v, vok := json_read_nullable_string(sc, allocator); vok {
-				perm.tool_call_name = v
+				if perm.has_tool_call_name {
+					if perm.tool_call_name != v {
+						perm.mcp_args_conflict = true
+					}
+					delete(v, allocator)
+				} else {
+					perm.tool_call_name = v
+					perm.has_tool_call_name = true
+				}
+			} else {
+				perm.mcp_args_conflict = true
 			}
 		case "kind":
 			if v, vok := json_read_nullable_string(sc, allocator); vok {
-				perm.tool_call_kind = v
+				if perm.has_tool_call_kind {
+					if perm.tool_call_kind != v {
+						perm.mcp_args_conflict = true
+					}
+					delete(v, allocator)
+				} else {
+					perm.tool_call_kind = v
+					perm.has_tool_call_kind = true
+				}
+			} else {
+				perm.mcp_args_conflict = true
 			}
 		case "args", "rawInput", "input", "arguments":
 			parse_mcp_args_object(sc, perm, allocator)
@@ -778,7 +809,13 @@ acp_parse_line :: proc(line: string, allocator := context.temp_allocator) -> ACP
 					case "update":
 						parse_acp_update_obj(&sc, &out, allocator)
 					case "toolCall":
-						parse_permission_tool_call(&sc, &out.permission, allocator)
+						if out.permission.has_tool_call {
+							out.permission.mcp_args_conflict = true
+							_ = jnet.json_skip_value(&sc)
+						} else {
+							out.permission.has_tool_call = true
+							parse_permission_tool_call(&sc, &out.permission, allocator)
+						}
 					case "options":
 						out.permission.options = parse_permission_options(&sc, allocator)
 					case:

@@ -376,7 +376,7 @@ test_jit_encryption_settings_button_and_disk_reopen :: proc(t: ^testing.T) {
 	cs.mock.fail_get = .None
 	c_ok: sec.Cipher
 	defer sec.cipher_destroy(&c_ok)
-	testing.expect_value(t, sec.cipher_init_or_create(&c_ok, counting_secret_store_as_store(&cs)), sec.Sec_Error.None)
+	testing.expect_value(t, sec.cipher_init_existing(&c_ok, counting_secret_store_as_store(&cs)), sec.Sec_Error.None)
 	store.attach_cipher(s2, &c_ok)
 
 	notes, nerr := store.list_notes(s2, pid1, rid1, context.allocator)
@@ -400,4 +400,194 @@ test_jit_encryption_settings_button_and_disk_reopen :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(vaults), 1)
 	testing.expect_value(t, vaults[0].content, "DISK_VAULT_SECRET_88")
+}
+
+@(test)
+test_jit_encryption_disk_fail_closed_headless_mcp_passphrase_json_and_api_key :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	tmp_dir := fmt.aprintf("/tmp/wa-jit-hard-%d", time.now()._nsec)
+	defer delete(tmp_dir)
+	defer _ = os.remove_all(tmp_dir)
+	testing.expect(t, sys.ensure_private_dir(tmp_dir))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	disk_db := fmt.tprintf("%s/no-secrets.db", tmp_dir)
+	s_disk, err_d := store.open_store(disk_db, nil, context.allocator, nil)
+	testing.expect(t, db.error_ok(err_d))
+	defer store.close_store(s_disk)
+	pid_d, _ := store.create_profile(s_disk, "Jordan Lee", "Staff Engineer")
+	rid_d, _ := store.create_role(s_disk, pid_d, model.Role{company = "Granite", title = "Staff Engineer", stage = .Offer})
+
+	st_disk: App_State
+	app_state_init(&st_disk, s_disk, sys.mock_platform_ops(&mock_plat), false, context.allocator, {})
+	defer app_state_destroy(&st_disk)
+
+	_, vok_d, vmsg_d := app_state_add_offer_vault_item(&st_disk, pid_d, rid_d, model.Offer_Vault_Item{
+		kind     = .Text,
+		title    = "Secret Comp",
+		category = "Offer",
+		content  = "MUST_NOT_WRITE_PLAINTEXT",
+		ai_learn = false,
+	})
+	testing.expect(t, !vok_d)
+	testing.expect(t, len(vmsg_d) > 0)
+	testing.expect(t, !store.is_encrypted(s_disk))
+	items_d, lerr_d := store.list_vault_items(s_disk, pid_d, rid_d, context.temp_allocator)
+	testing.expect(t, db.error_ok(lerr_d))
+	testing.expect_value(t, len(items_d), 0)
+
+	mcp_db := fmt.tprintf("%s/headless-mcp.db", tmp_dir)
+	s_mcp, err_m := store.open_store(mcp_db, nil, context.allocator, nil)
+	testing.expect(t, db.error_ok(err_m))
+	defer store.close_store(s_mcp)
+	pid_m, _ := store.create_profile(s_mcp, "Jordan Lee", "Director")
+	rid_m, _ := store.create_role(s_mcp, pid_m, model.Role{company = "Northstar", title = "Director", stage = .Offer})
+	direct_settings := model.default_settings(context.temp_allocator)
+	direct_settings.provider_mode = "direct"
+	direct_settings.ai_engine = "Anthropic"
+	testing.expect(t, db.error_ok(store.save_settings(s_mcp, direct_settings)))
+
+	cs_mcp: Counting_Secret_Store
+	counting_secret_store_init(&cs_mcp)
+	defer counting_secret_store_destroy(&cs_mcp)
+
+	in_init_path := fmt.tprintf("%s/mcp-init.jsonl", tmp_dir)
+	out_init_path := fmt.tprintf("%s/mcp-init-out.jsonl", tmp_dir)
+	init_req := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}` + "\n"
+	testing.expect(t, os.write_entire_file(in_init_path, transmute([]u8)init_req) == nil)
+	in_f1, oerr1 := os.open(in_init_path, os.O_RDONLY)
+	testing.expect(t, oerr1 == nil)
+	out_f1, oerr2 := os.open(out_init_path, os.O_WRONLY | os.O_CREATE | os.O_TRUNC, os.Permissions_Read_Write_All)
+	testing.expect(t, oerr2 == nil)
+	run_headless_mcp_server(s_mcp, in_f1, out_f1, {}, nil, nil, counting_secret_store_as_store(&cs_mcp))
+	os.close(in_f1)
+	os.close(out_f1)
+	testing.expect_value(t, cs_mcp.get_calls, 0)
+	testing.expect_value(t, cs_mcp.set_calls, 0)
+	testing.expect(t, !store.is_encrypted(s_mcp))
+
+	in_vault_path := fmt.tprintf("%s/mcp-vault.jsonl", tmp_dir)
+	out_vault_path := fmt.aprintf("%s/mcp-vault-out.jsonl", tmp_dir)
+	defer delete(out_vault_path)
+	vault_req := strings.concatenate({
+		init_req,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n",
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add_offer_vault_text","arguments":{"role_id":`,
+		fmt.tprintf("%d", rid_m),
+		`,"title":"Equity Breakdown","content":"HEADLESS_MCP_VAULT_SECRET_55"}}}` + "\n",
+	}, context.temp_allocator)
+	testing.expect(t, os.write_entire_file(in_vault_path, transmute([]u8)vault_req) == nil)
+	in_f2, oerr3 := os.open(in_vault_path, os.O_RDONLY)
+	testing.expect(t, oerr3 == nil)
+	out_f2, oerr4 := os.open(out_vault_path, os.O_WRONLY | os.O_CREATE | os.O_TRUNC, os.Permissions_Read_Write_All)
+	testing.expect(t, oerr4 == nil)
+	run_headless_mcp_server(s_mcp, in_f2, out_f2, {}, nil, nil, counting_secret_store_as_store(&cs_mcp))
+	os.close(in_f2)
+	os.close(out_f2)
+	testing.expect(t, cs_mcp.set_calls >= 1)
+	has_enc_m, herr_m := store.has_encrypted_rows(s_mcp)
+	testing.expect(t, db.error_ok(herr_m) && has_enc_m)
+	raw_out_m, rerr_m := os.read_entire_file_from_path(out_vault_path, context.temp_allocator)
+	testing.expect(t, rerr_m == nil)
+	testing.expectf(t, strings.contains(string(raw_out_m), `"isError":false`), "raw_out=%s", string(raw_out_m))
+
+	s_src, err_src := store.open_store(":memory:", nil, context.allocator, nil)
+	testing.expect(t, db.error_ok(err_src))
+	defer store.close_store(s_src)
+	pid_s, _ := store.create_profile(s_src, "Source User", "Director")
+	rid_s, _ := store.create_role(s_src, pid_s, model.Role{company = "Aurora", title = "Director", stage = .Offer})
+	_, _ = store.create_vault_item(s_src, pid_s, rid_s, model.Offer_Vault_Item{
+		kind     = .Text,
+		title    = "Comp Package",
+		category = "Offer",
+		content  = "PASSPHRASE_AND_JSON_VAULT_SECRET",
+		ai_learn = false,
+	})
+
+	st_src: App_State
+	app_state_init(&st_src, s_src, sys.mock_platform_ops(&mock_plat), false, context.allocator, {})
+	defer app_state_destroy(&st_src)
+	bak_dir := fmt.tprintf("%s/pass-bak", tmp_dir)
+	testing.expect(t, sys.ensure_private_dir(bak_dir))
+	set_owned_str(&st_src.settings.backup_dir, bak_dir, st_src.allocator)
+	set_owned_str(&st_src.settings_backup_dir_draft, bak_dir, st_src.allocator)
+	set_owned_str(&st_src.settings_backup_passphrase_draft, "strong-passphrase-2026!", st_src.allocator)
+	testing.expect(t, app_state_backup_now(&st_src))
+
+	bak_entries, berr := os.read_all_directory_by_path(bak_dir, context.temp_allocator)
+	testing.expect(t, berr == nil)
+	pass_bak_path := ""
+	for ent in bak_entries {
+		if strings.has_suffix(ent.name, ".wabak") {
+			pass_bak_path = fmt.tprintf("%s/%s", bak_dir, ent.name)
+			break
+		}
+	}
+	testing.expect(t, len(pass_bak_path) > 0)
+
+	json_path := fmt.tprintf("%s/export-vault.json", tmp_dir)
+	testing.expect(t, app_state_export_json_to_path(&st_src, json_path))
+
+	s_pr, err_pr := store.open_store(":memory:", nil, context.allocator, nil)
+	testing.expect(t, db.error_ok(err_pr))
+	defer store.close_store(s_pr)
+	_, _ = store.create_profile(s_pr, "Passphrase Restore", "Director")
+	cs_pr: Counting_Secret_Store
+	counting_secret_store_init(&cs_pr)
+	defer counting_secret_store_destroy(&cs_pr)
+	st_pr: App_State
+	app_state_init(&st_pr, s_pr, sys.mock_platform_ops(&mock_plat), false, context.allocator, counting_secret_store_as_store(&cs_pr))
+	defer app_state_destroy(&st_pr)
+	testing.expect(t, !store.is_encrypted(s_pr))
+	set_owned_str(&st_pr.settings_backup_passphrase_draft, "strong-passphrase-2026!", st_pr.allocator)
+	testing.expect(t, app_state_restore_backup_from_path(&st_pr, pass_bak_path))
+	testing.expect(t, store.is_encrypted(s_pr))
+	has_enc_pr, herr_pr := store.has_encrypted_rows(s_pr)
+	testing.expect(t, db.error_ok(herr_pr) && has_enc_pr)
+	testing.expect(t, cs_pr.set_calls >= 1)
+
+	s_ji, err_ji := store.open_store(":memory:", nil, context.allocator, nil)
+	testing.expect(t, db.error_ok(err_ji))
+	defer store.close_store(s_ji)
+	_, _ = store.create_profile(s_ji, "JSON Import", "Director")
+	cs_ji: Counting_Secret_Store
+	counting_secret_store_init(&cs_ji)
+	defer counting_secret_store_destroy(&cs_ji)
+	st_ji: App_State
+	app_state_init(&st_ji, s_ji, sys.mock_platform_ops(&mock_plat), false, context.allocator, counting_secret_store_as_store(&cs_ji))
+	defer app_state_destroy(&st_ji)
+	testing.expect(t, !store.is_encrypted(s_ji))
+	testing.expect(t, app_state_import_json_from_path(&st_ji, json_path))
+	testing.expect(t, store.is_encrypted(s_ji))
+	has_enc_ji, herr_ji := store.has_encrypted_rows(s_ji)
+	testing.expect(t, db.error_ok(herr_ji) && has_enc_ji)
+	testing.expect(t, cs_ji.set_calls >= 1)
+
+	s_ak, err_ak := store.open_store(":memory:", nil, context.allocator, nil)
+	testing.expect(t, db.error_ok(err_ak))
+	defer store.close_store(s_ak)
+	pid_ak, _ := store.create_profile(s_ak, "API Key User", "Director")
+	rid_ak, _ := store.create_role(s_ak, pid_ak, model.Role{company = "Helios", title = "Director", stage = .Up_Next})
+	_, _ = store.create_note(s_ak, pid_ak, rid_ak, "NOTE_ENCRYPTED_ON_API_KEY_SAVE", false)
+	cs_ak: Counting_Secret_Store
+	counting_secret_store_init(&cs_ak)
+	defer counting_secret_store_destroy(&cs_ak)
+	st_ak: App_State
+	app_state_init(&st_ak, s_ak, sys.mock_platform_ops(&mock_plat), false, context.allocator, counting_secret_store_as_store(&cs_ak))
+	defer app_state_destroy(&st_ak)
+	set_owned_str(&st_ak.settings.provider_mode, "direct", st_ak.allocator)
+	set_owned_str(&st_ak.settings.ai_engine, "Anthropic", st_ak.allocator)
+	fake_key := strings.concatenate({"sk-", "ant-", "jit-save-key-9876543210"}, context.temp_allocator)
+	set_owned_str(&st_ak.settings_api_key_draft, fake_key, st_ak.allocator)
+	testing.expect(t, !store.is_encrypted(s_ak))
+	ok_ak, msg_ak := app_state_save_api_key(&st_ak)
+	testing.expect(t, ok_ak)
+	testing.expect_value(t, msg_ak, "Saved in System Keychain")
+	testing.expect(t, store.is_encrypted(s_ak))
+	has_enc_ak, herr_ak := store.has_encrypted_rows(s_ak)
+	testing.expect(t, db.error_ok(herr_ak) && has_enc_ak)
 }

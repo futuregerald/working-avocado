@@ -584,4 +584,32 @@ test_acp_permission_agy_166_and_hardening :: proc(t: ^testing.T) {
 	ok_ct, id_ct := acp_should_approve_permission(mct.permission)
 	testing.expect(t, !ok_ct)
 	testing.expect_value(t, id_ct, "deny")
+
+	empty_first_cases := [?]string{
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"","ToolName":"list_roles"},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"4"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"working-avocado","ToolName":""},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"5"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":null,"ToolName":"list_roles"},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"6"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":["evil"],"ToolName":"list_roles"},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"7"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"run_command","name":"call_mcp_tool","kind":"execute","args":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"8"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"shell","kind":"execute","args":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"9"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"working-avocado","ToolName":"list_roles"}},"toolCall":{"name":"run_command","kind":"shell"},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"10"}`,
+	}
+	for line in empty_first_cases {
+		mp := acp_parse_line(line, context.temp_allocator)
+		testing.expect(t, mp.permission.mcp_args_conflict)
+		ok_p, id_p := acp_should_approve_permission(mp.permission)
+		testing.expectf(t, !ok_p && id_p == "deny", "expected malformed/conflicting permission to be denied: %s", line)
+	}
+
+	ws_cases := [?]ACP_Permission_Request{
+		{tool_call_name = "call_mcp_tool ", tool_call_kind = "execute", mcp_server_name = "working-avocado", mcp_tool_name = "list_roles", options = opts[:]},
+		{tool_call_name = "call_mcp_tool", tool_call_kind = " execute", mcp_server_name = "working-avocado", mcp_tool_name = "list_roles", options = opts[:]},
+		{tool_call_name = "call_mcp_tool", tool_call_kind = "execute", mcp_server_name = "working-avocado\n", mcp_tool_name = "list_roles", options = opts[:]},
+		{tool_call_name = "call_mcp_tool", tool_call_kind = "execute", mcp_server_name = "working-avocado", mcp_tool_name = "list_roles ", options = opts[:]},
+	}
+	for wc in ws_cases {
+		ok_w, id_w := acp_should_approve_permission(wc)
+		testing.expect(t, !ok_w)
+		testing.expect_value(t, id_w, "deny-1")
+	}
 }

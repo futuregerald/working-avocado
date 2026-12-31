@@ -343,7 +343,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	content_w := max(f32(280), min(f32(820), avail_w - pad_x * 2 - 14))
 	card_inner_w := max(f32(240), content_w - 32)
 	stack_cards := avail_w < 600
-	very_narrow_buttons := content_w < 440
+	very_narrow_buttons := content_w < 480
 	narrow_buttons := content_w < 740
 
 	has_roles := len(st.roles) > 0

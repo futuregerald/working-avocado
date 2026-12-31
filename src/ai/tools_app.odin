@@ -1,7 +1,5 @@
 package ai
 
-import "core:strings"
-
 is_untrusted_web_tool :: proc(name: string) -> bool {
 	switch name {
 	case "search_ats_board",
@@ -242,13 +240,12 @@ all_app_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
 }
 
 is_known_app_tool :: proc(name: string) -> bool {
-	trimmed := strings.trim_space(name)
-	if len(trimmed) == 0 {
+	if len(name) == 0 {
 		return false
 	}
 	defs := all_app_tool_defs(context.temp_allocator)
 	for d in defs {
-		if d.name == trimmed {
+		if d.name == name {
 			return true
 		}
 	}
