@@ -32,6 +32,7 @@ loop_sink :: proc(user: rawptr, ev: Stream_Event) {
 			name           = strings.clone(ev.tool_call.name),
 			arguments_json = strings.clone(ev.tool_call.arguments_json),
 		})
+	case .Progress, .Session_Options:
 	case .Done:
 		c.got_done = true
 	case .Error:

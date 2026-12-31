@@ -2,7 +2,7 @@ package wa_store
 
 import "jatelo:db"
 
-CURRENT_SCHEMA_VERSION :: 5
+CURRENT_SCHEMA_VERSION :: 6
 
 @(private="file")
 DDL_MIGRATIONS_TABLE :: `
@@ -335,6 +335,13 @@ CREATE INDEX IF NOT EXISTS idx_blocklist_rules_profile
 CREATE UNIQUE INDEX IF NOT EXISTS idx_blocklist_rules_unique_ci
 	ON blocklist_rules(profile_id, scope, LOWER(pattern));`
 
+@(private="file")
+DDL_V6 :: `
+ALTER TABLE profiles ADD COLUMN target_role TEXT NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN target_location TEXT NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN target_min_comp TEXT NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN base_cover_letter_path TEXT NOT NULL DEFAULT '';`
+
 schema_version :: proc(conn: ^db.DB) -> (int, db.Error) {
 	if conn == nil {
 		return 0, db.make_error(.Closed, "database connection is nil")
@@ -390,6 +397,11 @@ migrate_schema :: proc(conn: ^db.DB) -> db.Error {
 		}
 		if inside_ver < 5 {
 			if err := db.exec_ddl(c, DDL_V5); !db.error_ok(err) {
+				return err
+			}
+		}
+		if inside_ver < 6 {
+			if err := db.exec_ddl(c, DDL_V6); !db.error_ok(err) {
 				return err
 			}
 		}

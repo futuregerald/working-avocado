@@ -119,11 +119,24 @@ test_ssrf_guard_matrix :: proc(t: ^testing.T) {
 	testing.expect(t, validate_model_id("gemini-2.5-flash"))
 	testing.expect(t, validate_model_id("claude-sonnet-4-20250514"))
 	testing.expect(t, validate_model_id("llama3.2:latest"))
+	testing.expect(t, validate_model_id("anthropic/claude-sonnet-4-5"))
 	testing.expect(t, !validate_model_id(""))
 	testing.expect(t, !validate_model_id("../evil"))
 	testing.expect(t, !validate_model_id("model?key=abc"))
-	testing.expect(t, !validate_model_id("model/path"))
+	testing.expect(t, !validate_model_id("/leading/slash"))
+	testing.expect(t, !validate_model_id("trailing/"))
+	testing.expect(t, !validate_model_id("a//b"))
 	testing.expect(t, !validate_model_id("model with spaces"))
+
+	testing.expect(t, validate_thinking_level(""))
+	testing.expect(t, validate_thinking_level("default"))
+	testing.expect(t, validate_thinking_level("off"))
+	testing.expect(t, validate_thinking_level("low"))
+	testing.expect(t, validate_thinking_level("medium"))
+	testing.expect(t, validate_thinking_level("high"))
+	testing.expect(t, validate_thinking_level("xhigh"))
+	testing.expect(t, !validate_thinking_level("ultra"))
+	testing.expect(t, !validate_thinking_level("high;rm"))
 }
 
 @(test)
@@ -244,4 +257,17 @@ test_job_search_prompt_includes_playbook_instructions_and_blocklist :: proc(t: ^
 	testing.expect(t, strings.contains(built.system_prompt, "inspect_import_file"))
 	testing.expect(t, strings.contains(built.system_prompt, "Devon_Resume.pdf"))
 	testing.expect(t, strings.contains(built.system_prompt, "Devon_Cover.pdf"))
+	testing.expect(t, !strings.contains(built.system_prompt, "working_avocado_action"))
+
+	t1 := build_acp_turn_prompt("SYS_CTX_V6", "Find director roles", true, "", context.allocator)
+	defer delete(t1)
+	testing.expect(t, strings.contains(t1, "<workspace_context>"))
+	testing.expect(t, strings.contains(t1, "SYS_CTX_V6"))
+	testing.expect(t, strings.contains(t1, "Find director roles"))
+
+	t2 := build_acp_turn_prompt("SYS_CTX_V6", "Filter to remote", false, "Selected: Northstar", context.allocator)
+	defer delete(t2)
+	testing.expect(t, !strings.contains(t2, "SYS_CTX_V6"))
+	testing.expect(t, strings.contains(t2, "Selected: Northstar"))
+	testing.expect(t, strings.contains(t2, "Filter to remote"))
 }

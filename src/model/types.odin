@@ -80,17 +80,21 @@ Role_Filter :: struct {
 }
 
 Profile :: struct {
-	id:                 i64,
-	slug:               string,
-	display_name:       string,
-	first_name:         string,
-	email:              string,
-	monogram:           string,
-	subtitle:           string,
-	agent_instructions: string,
-	quote_idx:          int,
-	created_at:         string,
-	updated_at:         string,
+	id:                     i64,
+	slug:                   string,
+	display_name:           string,
+	first_name:             string,
+	email:                  string,
+	monogram:               string,
+	subtitle:               string,
+	agent_instructions:     string,
+	target_role:            string,
+	target_location:        string,
+	target_min_comp:        string,
+	base_cover_letter_path: string,
+	quote_idx:              int,
+	created_at:             string,
+	updated_at:             string,
 }
 
 Role :: struct {
@@ -288,27 +292,32 @@ Feedback_Signal :: struct {
 }
 
 App_Settings :: struct {
-	dark_theme:           bool,
-	reduced_motion:       bool,
-	cap_60hz:             bool,
-	active_profile_id:    i64,
-	open_resume_folder:   bool,
-	quote_collapsed:      bool,
-	vault_mode:           string,
-	ai_engine:            string,
-	provider_mode:        string,
-	ai_model:             string,
-	custom_acp_cmd:       string,
-	custom_base_url:      string,
-	allow_local_endpoint: bool,
-	op_secret_ref:        string,
-	backup_dir:           string,
-	last_backup_at:       string,
-	voice_stt_mode:       Voice_STT_Mode,
-	voice_model_preset:   Voice_Model_Preset,
-	voice_cloud_opt_in:   bool,
-	voice_cloud_provider: string,
-	voice_whisper_bin:    string,
+	dark_theme:             bool,
+	reduced_motion:         bool,
+	cap_60hz:               bool,
+	active_profile_id:      i64,
+	open_resume_folder:     bool,
+	quote_collapsed:        bool,
+	vault_mode:             string,
+	ai_engine:              string,
+	provider_mode:          string,
+	ai_model:               string,
+	ai_thinking_level:      string,
+	search_model:           string,
+	search_thinking_level:  string,
+	writing_model:          string,
+	writing_thinking_level: string,
+	custom_acp_cmd:         string,
+	custom_base_url:        string,
+	allow_local_endpoint:   bool,
+	op_secret_ref:          string,
+	backup_dir:             string,
+	last_backup_at:         string,
+	voice_stt_mode:         Voice_STT_Mode,
+	voice_model_preset:     Voice_Model_Preset,
+	voice_cloud_opt_in:     bool,
+	voice_cloud_provider:   string,
+	voice_whisper_bin:      string,
 }
 
 Schedule_Cadence :: enum u8 {
@@ -459,27 +468,32 @@ Offer_Summary :: struct {
 
 default_settings :: proc(allocator := context.allocator) -> App_Settings {
 	return App_Settings{
-		dark_theme           = false,
-		reduced_motion       = false,
-		cap_60hz             = false,
-		active_profile_id    = 0,
-		open_resume_folder   = true,
-		quote_collapsed      = false,
-		vault_mode           = strings.clone("keychain", allocator),
-		ai_engine            = strings.clone("acp-claude", allocator),
-		provider_mode        = strings.clone("acp", allocator),
-		ai_model             = "",
-		custom_acp_cmd       = "",
-		custom_base_url      = "",
-		allow_local_endpoint = false,
-		op_secret_ref        = "",
-		backup_dir           = "",
-		last_backup_at       = "",
-		voice_stt_mode       = .Local,
-		voice_model_preset   = .Tiny_En,
-		voice_cloud_opt_in   = false,
-		voice_cloud_provider = strings.clone("openai", allocator),
-		voice_whisper_bin    = "",
+		dark_theme             = false,
+		reduced_motion         = false,
+		cap_60hz               = false,
+		active_profile_id      = 0,
+		open_resume_folder     = true,
+		quote_collapsed        = false,
+		vault_mode             = strings.clone("keychain", allocator),
+		ai_engine              = strings.clone("acp-claude", allocator),
+		provider_mode          = strings.clone("acp", allocator),
+		ai_model               = "",
+		ai_thinking_level      = "",
+		search_model           = "",
+		search_thinking_level  = "",
+		writing_model          = "",
+		writing_thinking_level = "",
+		custom_acp_cmd         = "",
+		custom_base_url        = "",
+		allow_local_endpoint   = false,
+		op_secret_ref          = "",
+		backup_dir             = "",
+		last_backup_at         = "",
+		voice_stt_mode         = .Local,
+		voice_model_preset     = .Tiny_En,
+		voice_cloud_opt_in     = false,
+		voice_cloud_provider   = strings.clone("openai", allocator),
+		voice_whisper_bin      = "",
 	}
 }
 
@@ -691,6 +705,10 @@ destroy_profile :: proc(p: ^Profile, alloc := context.allocator) {
 	free_str(&p.monogram, alloc)
 	free_str(&p.subtitle, alloc)
 	free_str(&p.agent_instructions, alloc)
+	free_str(&p.target_role, alloc)
+	free_str(&p.target_location, alloc)
+	free_str(&p.target_min_comp, alloc)
+	free_str(&p.base_cover_letter_path, alloc)
 	free_str(&p.created_at, alloc)
 	free_str(&p.updated_at, alloc)
 }
@@ -776,6 +794,11 @@ destroy_settings :: proc(s: ^App_Settings, alloc := context.allocator) {
 	free_str(&s.ai_engine, alloc)
 	free_str(&s.provider_mode, alloc)
 	free_str(&s.ai_model, alloc)
+	free_str(&s.ai_thinking_level, alloc)
+	free_str(&s.search_model, alloc)
+	free_str(&s.search_thinking_level, alloc)
+	free_str(&s.writing_model, alloc)
+	free_str(&s.writing_thinking_level, alloc)
 	free_str(&s.custom_acp_cmd, alloc)
 	free_str(&s.custom_base_url, alloc)
 	free_str(&s.op_secret_ref, alloc)

@@ -10,6 +10,7 @@ import "jatelo:platform"
 File_Pick_Target_Kind :: enum u8 {
 	None,
 	Resume,
+	Base_Cover_Letter,
 	Cover_Letter,
 	Offer_Vault,
 	Import_CSV,

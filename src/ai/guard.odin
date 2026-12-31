@@ -220,7 +220,10 @@ validate_model_id :: proc(model: string) -> bool {
 	if len(model) == 0 || len(model) > 128 {
 		return false
 	}
-	if strings.contains(model, "..") {
+	if strings.contains(model, "..") || strings.contains(model, "//") {
+		return false
+	}
+	if model[0] == '/' || model[len(model) - 1] == '/' {
 		return false
 	}
 	for i in 0 ..< len(model) {
@@ -228,12 +231,21 @@ validate_model_id :: proc(model: string) -> bool {
 		ok := (ch >= 'a' && ch <= 'z') ||
 			(ch >= 'A' && ch <= 'Z') ||
 			(ch >= '0' && ch <= '9') ||
-			ch == '.' || ch == '_' || ch == ':' || ch == '-'
+			ch == '.' || ch == '_' || ch == ':' || ch == '-' || ch == '/'
 		if !ok {
 			return false
 		}
 	}
 	return true
+}
+
+validate_thinking_level :: proc(level: string) -> bool {
+	t := strings.to_lower(strings.trim_space(level), context.temp_allocator)
+	switch t {
+	case "", "default", "off", "low", "medium", "high", "xhigh":
+		return true
+	}
+	return false
 }
 
 validate_endpoint_url :: proc(

@@ -34,11 +34,20 @@ fi
 
 mkdir -p "$ROOT_DIR/build"
 cd "$ROOT_DIR"
+
+APP_VERSION="1.1.0"
+if [[ -f "$ROOT_DIR/VERSION" ]]; then
+  APP_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
+fi
+APP_BUILD_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
+
 odin build src \
   -collection:jatelo="$JATELO_DIR" \
   -define:JATELO_DB=true \
+  -define:APP_VERSION="$APP_VERSION" \
+  -define:APP_BUILD_SHA="$APP_BUILD_SHA" \
   -extra-linker-flags:"$EXTRA_LINK" \
   $OPT_FLAGS \
   -out:build/working-avocado
 
-echo "Built build/working-avocado ($OPT_FLAGS)"
+echo "Built build/working-avocado ($OPT_FLAGS, v${APP_VERSION} ${APP_BUILD_SHA})"

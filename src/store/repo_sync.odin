@@ -9,18 +9,22 @@ import "../sec"
 
 @(private="file")
 Export_Profile_Row :: struct {
-	id:                 i64,
-	slug:               string,
-	display_name:       string,
-	first_name:         string,
-	email:              string,
-	monogram:           string,
-	subtitle:           string,
-	agent_instructions: string,
-	enc_version:        int,
-	quote_idx:          int,
-	created_at:         string,
-	updated_at:         string,
+	id:                     i64,
+	slug:                   string,
+	display_name:           string,
+	first_name:             string,
+	email:                  string,
+	monogram:               string,
+	subtitle:               string,
+	agent_instructions:     string,
+	target_role:            string,
+	target_location:        string,
+	target_min_comp:        string,
+	base_cover_letter_path: string,
+	enc_version:            int,
+	quote_idx:              int,
+	created_at:             string,
+	updated_at:             string,
 }
 
 @(private="file")
@@ -167,7 +171,7 @@ export_profile_snapshot :: proc(
 		prow, found, perr := db.query_one(
 			Export_Profile_Row,
 			c,
-			"SELECT id, slug, display_name, first_name, email, monogram, subtitle, agent_instructions, enc_version, quote_idx, created_at, updated_at FROM profiles WHERE id = ?",
+			"SELECT id, slug, display_name, first_name, email, monogram, subtitle, agent_instructions, target_role, target_location, target_min_comp, base_cover_letter_path, enc_version, quote_idx, created_at, updated_at FROM profiles WHERE id = ?",
 			db.arg(p.profile_id),
 			allocator = alloc,
 		)
@@ -185,9 +189,18 @@ export_profile_snapshot :: proc(
 			return ierr
 		}
 
+		dec_base_cl, berr := decrypt_col(p.cipher, prow.base_cover_letter_path, prow.enc_version, prow.id, "profiles", "base_cover_letter_path", alloc)
+		if len(prow.base_cover_letter_path) > 0 { delete(prow.base_cover_letter_path, alloc); prow.base_cover_letter_path = "" }
+		if !db.error_ok(berr) {
+			if len(dec_instr) > 0 { delete(dec_instr, alloc) }
+			db.free_row(Export_Profile_Row, &prow, alloc)
+			return berr
+		}
+
 		ts, _, terr := db.query_one(string, c, "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", allocator = alloc)
 		if !db.error_ok(terr) {
 			if len(dec_instr) > 0 { delete(dec_instr, alloc) }
+			if len(dec_base_cl) > 0 { delete(dec_base_cl, alloc) }
 			db.free_row(Export_Profile_Row, &prow, alloc)
 			return terr
 		}
@@ -196,17 +209,21 @@ export_profile_snapshot :: proc(
 			schema_version = CURRENT_SCHEMA_VERSION,
 			exported_at    = ts,
 			profile = model.Profile{
-				id                 = prow.id,
-				slug               = prow.slug,
-				display_name       = prow.display_name,
-				first_name         = prow.first_name,
-				email              = prow.email,
-				monogram           = prow.monogram,
-				subtitle           = prow.subtitle,
-				agent_instructions = dec_instr,
-				quote_idx          = prow.quote_idx,
-				created_at         = prow.created_at,
-				updated_at         = prow.updated_at,
+				id                     = prow.id,
+				slug                   = prow.slug,
+				display_name           = prow.display_name,
+				first_name             = prow.first_name,
+				email                  = prow.email,
+				monogram               = prow.monogram,
+				subtitle               = prow.subtitle,
+				agent_instructions     = dec_instr,
+				target_role            = prow.target_role,
+				target_location        = prow.target_location,
+				target_min_comp        = prow.target_min_comp,
+				base_cover_letter_path = dec_base_cl,
+				quote_idx              = prow.quote_idx,
+				created_at             = prow.created_at,
+				updated_at             = prow.updated_at,
 			},
 		}
 
@@ -623,26 +640,71 @@ import_profile_snapshot :: proc(
 	}
 	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Import_Snapshot_Ctx)u
-		_, pfound, pcheck := db.query_one(i64, c, "SELECT id FROM profiles WHERE id = ?", db.arg(p.profile_id))
+		existing_prof, pfound, pcheck := db.query_one(
+			Export_Profile_Row,
+			c,
+			"SELECT id, slug, display_name, first_name, email, monogram, subtitle, agent_instructions, target_role, target_location, target_min_comp, base_cover_letter_path, enc_version, quote_idx, created_at, updated_at FROM profiles WHERE id = ?",
+			db.arg(p.profile_id),
+			allocator = context.temp_allocator,
+		)
 		if !db.error_ok(pcheck) {
 			return pcheck
 		}
 		if !pfound {
 			return db.make_error(.Not_Found, "profile not found")
 		}
+		defer db.free_row(Export_Profile_Row, &existing_prof, context.temp_allocator)
 
 		trimmed_instr := strings.trim_space(p.snap.profile.agent_instructions)
-		if len(trimmed_instr) > 0 && len(trimmed_instr) <= MAX_AGENT_INSTRUCTIONS_BYTES {
-			enc_in, in_ver, ein := encrypt_col(p.cipher, trimmed_instr, p.profile_id, "profiles", "agent_instructions", context.temp_allocator)
+		trimmed_base_cl := strings.trim_space(p.snap.profile.base_cover_letter_path)
+		trimmed_tr := strings.trim_space(p.snap.profile.target_role)
+		trimmed_tl := strings.trim_space(p.snap.profile.target_location)
+		trimmed_tc := strings.trim_space(p.snap.profile.target_min_comp)
+
+		has_new_instr := len(trimmed_instr) > 0 && len(trimmed_instr) <= MAX_AGENT_INSTRUCTIONS_BYTES
+		has_new_base_cl := len(trimmed_base_cl) > 0 && len(trimmed_base_cl) <= 4096
+		if has_new_instr || has_new_base_cl {
+			final_instr := trimmed_instr
+			if !has_new_instr {
+				dec_i, dierr := decrypt_col(p.cipher, existing_prof.agent_instructions, existing_prof.enc_version, p.profile_id, "profiles", "agent_instructions", context.temp_allocator)
+				if !db.error_ok(dierr) { return dierr }
+				final_instr = dec_i
+			}
+			final_base_cl := trimmed_base_cl
+			if !has_new_base_cl {
+				dec_b, dberr := decrypt_col(p.cipher, existing_prof.base_cover_letter_path, existing_prof.enc_version, p.profile_id, "profiles", "base_cover_letter_path", context.temp_allocator)
+				if !db.error_ok(dberr) { return dberr }
+				final_base_cl = dec_b
+			}
+			enc_in, in_ver, ein := encrypt_col(p.cipher, final_instr, p.profile_id, "profiles", "agent_instructions", context.temp_allocator)
 			if !db.error_ok(ein) { return ein }
+			enc_cl, _, ecl := encrypt_col(p.cipher, final_base_cl, p.profile_id, "profiles", "base_cover_letter_path", context.temp_allocator)
+			if !db.error_ok(ecl) { return ecl }
 			if _, pierr := db.exec(
 				c,
-				"UPDATE profiles SET agent_instructions = ?, enc_version = ?, updated_at = datetime('now') WHERE id = ?",
+				"UPDATE profiles SET agent_instructions = ?, base_cover_letter_path = ?, enc_version = ?, updated_at = datetime('now') WHERE id = ?",
 				db.arg(enc_in),
+				db.arg(enc_cl),
 				db.arg(in_ver),
 				db.arg(p.profile_id),
 			); !db.error_ok(pierr) {
 				return pierr
+			}
+		}
+
+		final_tr := trimmed_tr if (len(trimmed_tr) > 0 && len(trimmed_tr) <= MAX_PROFILE_SEARCH_PREF_BYTES) else existing_prof.target_role
+		final_tl := trimmed_tl if (len(trimmed_tl) > 0 && len(trimmed_tl) <= MAX_PROFILE_SEARCH_PREF_BYTES) else existing_prof.target_location
+		final_tc := trimmed_tc if (len(trimmed_tc) > 0 && len(trimmed_tc) <= MAX_PROFILE_SEARCH_PREF_BYTES) else existing_prof.target_min_comp
+		if final_tr != existing_prof.target_role || final_tl != existing_prof.target_location || final_tc != existing_prof.target_min_comp {
+			if _, sperr := db.exec(
+				c,
+				"UPDATE profiles SET target_role = ?, target_location = ?, target_min_comp = ?, updated_at = datetime('now') WHERE id = ?",
+				db.arg(final_tr),
+				db.arg(final_tl),
+				db.arg(final_tc),
+				db.arg(p.profile_id),
+			); !db.error_ok(sperr) {
+				return sperr
 			}
 		}
 

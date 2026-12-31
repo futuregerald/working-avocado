@@ -10,6 +10,11 @@ if [[ ! -f "$ICON_ICNS" ]]; then
   "$ROOT_DIR/scripts/build_icon.sh"
 fi
 
+APP_VERSION="1.1.0"
+if [[ -f "$ROOT_DIR/VERSION" ]]; then
+  APP_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
+fi
+
 JATELO_DIR="$JATELO_DIR" "$ROOT_DIR/scripts/build.sh" --release
 
 APP_DIR="$ROOT_DIR/build/Working Avocado.app"
@@ -20,7 +25,7 @@ cp "$ROOT_DIR/build/working-avocado" "$APP_DIR/Contents/MacOS/working-avocado"
 chmod +x "$APP_DIR/Contents/MacOS/working-avocado"
 cp "$ICON_ICNS" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
-cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
+cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -42,9 +47,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>${APP_VERSION}</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>${APP_VERSION}</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>

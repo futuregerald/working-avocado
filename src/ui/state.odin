@@ -1100,6 +1100,7 @@ process_pending_file_pick :: proc(st: ^App_State) {
 				show_toast(st, "Resume file linked", os.base(res.path), .Success)
 			}
 		}
+	case .Base_Cover_Letter:
 	case .Cover_Letter:
 		role, rok := selected_role(st)
 		if !rok || role.id != res.target_role_id {
@@ -2229,6 +2230,7 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				} else if len(ev.tool_call.name) > 0 {
 					set_owned_str(&st.ask_tool_status, fmt.tprintf("Researching via %s...", ev.tool_call.name), st.allocator)
 				}
+			case .Progress, .Session_Options:
 			case .Done:
 				if len(strings.trim_space(st.ask_streaming_reply)) > 0 {
 					append(&st.ask_messages, ai.Chat_Message{
@@ -2269,6 +2271,7 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 					st.letter_received_delta = true
 				}
 			case .Tool_Use:
+			case .Progress, .Session_Options:
 			case .Done:
 				st.letter_generating = false
 				st.ai_active_purpose = .None
@@ -2303,6 +2306,7 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 			case .Delta:
 				set_owned_str(&st.settings_conn_status, ev.text, st.allocator)
 			case .Tool_Use:
+			case .Progress, .Session_Options:
 			case .Done:
 				st.settings_conn_testing = false
 				st.settings_conn_ok = true

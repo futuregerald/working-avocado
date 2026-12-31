@@ -114,7 +114,7 @@ test_schema_v5_fresh_and_v4_upgrade :: proc(t: ^testing.T) {
 	defer close_store(s_fresh)
 	ver, verr := schema_version(s_fresh.conn)
 	testing.expect(t, db.error_ok(verr))
-	testing.expect_value(t, ver, 5)
+	testing.expect_value(t, ver, CURRENT_SCHEMA_VERSION)
 
 	db_path := fmt.tprintf("/tmp/wa-v4-to-v5-%d.db", os.get_pid())
 	_ = os.remove(db_path)
@@ -172,7 +172,7 @@ test_schema_v5_fresh_and_v4_upgrade :: proc(t: ^testing.T) {
 
 	ver2, verr2 := schema_version(s_up.conn)
 	testing.expect(t, db.error_ok(verr2))
-	testing.expect_value(t, ver2, 5)
+	testing.expect_value(t, ver2, CURRENT_SCHEMA_VERSION)
 
 	cl, found, gerr := get_cover_letter(s_up, 1, 1)
 	testing.expect(t, db.error_ok(gerr) && found)
@@ -183,6 +183,82 @@ test_schema_v5_fresh_and_v4_upgrade :: proc(t: ^testing.T) {
 	testing.expect(t, db.error_ok(update_profile_agent_instructions(s_up, 1, "Remote US only")))
 	rid_bl, ins_bl, bl_err := upsert_blocklist_rule(s_up, 1, model.Blocklist_Rule{scope = .Domain, pattern = "*.agency.example.com", enabled = true})
 	testing.expect(t, db.error_ok(bl_err) && ins_bl && rid_bl > 0)
+}
+
+@(test)
+test_schema_v5_to_v6_upgrade :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	db_path := fmt.tprintf("/tmp/wa-v5-to-v6-%d.db", os.get_pid())
+	_ = os.remove(db_path)
+	_ = os.remove(strings.concatenate({db_path, "-wal"}, context.temp_allocator))
+	_ = os.remove(strings.concatenate({db_path, "-shm"}, context.temp_allocator))
+	defer {
+		_ = os.remove(db_path)
+		_ = os.remove(strings.concatenate({db_path, "-wal"}, context.temp_allocator))
+		_ = os.remove(strings.concatenate({db_path, "-shm"}, context.temp_allocator))
+	}
+
+	raw_conn, oerr := db.open(db_path, db.Open_Options{}, context.allocator)
+	testing.expect(t, db.error_ok(oerr))
+	testing.expect(t, db.error_ok(db.exec_ddl(raw_conn, `
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+		CREATE TABLE profiles (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			slug TEXT UNIQUE NOT NULL,
+			display_name TEXT NOT NULL,
+			first_name TEXT NOT NULL,
+			email TEXT NOT NULL DEFAULT '',
+			monogram TEXT NOT NULL DEFAULT 'WA',
+			subtitle TEXT NOT NULL DEFAULT '',
+			agent_instructions TEXT NOT NULL DEFAULT '',
+			enc_version INTEGER NOT NULL DEFAULT 0,
+			quote_idx INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE profile_taste (
+			profile_id INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+			target_titles TEXT NOT NULL DEFAULT '',
+			target_keywords TEXT NOT NULL DEFAULT '',
+			avoid_keywords TEXT NOT NULL DEFAULT '',
+			preferred_industries TEXT NOT NULL DEFAULT '',
+			avoided_industries TEXT NOT NULL DEFAULT '',
+			preferred_work_mode TEXT NOT NULL DEFAULT 'Remote',
+			min_comp_k INTEGER NOT NULL DEFAULT 0,
+			learned_boosts TEXT NOT NULL DEFAULT '',
+			learned_penalties TEXT NOT NULL DEFAULT '',
+			resume_hash TEXT NOT NULL DEFAULT '',
+			enc_version INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO schema_migrations(version, applied_at) VALUES(5, datetime('now'));
+		INSERT INTO profiles(slug, display_name, first_name, agent_instructions) VALUES('v5-user', 'V5 User', 'V5', 'Prefer Rust');
+	`)))
+	db.close(raw_conn)
+
+	s_up, uerr := open_store(db_path)
+	testing.expect(t, db.error_ok(uerr))
+	defer close_store(s_up)
+
+	ver, verr := schema_version(s_up.conn)
+	testing.expect(t, db.error_ok(verr))
+	testing.expect_value(t, ver, 6)
+
+	testing.expect(t, db.error_ok(update_profile_search_prefs(s_up, 1, "Staff Engineer", "Hybrid NYC", "$250k")))
+	testing.expect(t, db.error_ok(set_profile_base_cover_letter_path(s_up, 1, "~/Documents/Base.pdf")))
+
+	profs, perr := list_profiles(s_up)
+	testing.expect(t, db.error_ok(perr) && len(profs) == 1)
+	defer {
+		model.destroy_profile(&profs[0])
+		delete(profs)
+	}
+	testing.expect_value(t, profs[0].agent_instructions, "Prefer Rust")
+	testing.expect_value(t, profs[0].target_role, "Staff Engineer")
+	testing.expect_value(t, profs[0].target_location, "Hybrid NYC")
+	testing.expect_value(t, profs[0].target_min_comp, "$250k")
+	testing.expect_value(t, profs[0].base_cover_letter_path, "~/Documents/Base.pdf")
 }
 
 @(test)

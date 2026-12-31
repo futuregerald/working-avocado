@@ -13,6 +13,8 @@ import jnet "jatelo:net"
 Direct_Collector :: struct {
 	mu:       sync.Mutex,
 	deltas:   [dynamic]string,
+	thoughts: [dynamic]string,
+	phases:   [dynamic]string,
 	tools:    [dynamic]Tool_Call,
 	got_done: bool,
 	got_err:  bool,
@@ -33,6 +35,14 @@ direct_test_sink :: proc(user: rawptr, ev: Stream_Event) {
 			name           = strings.clone(ev.tool_call.name),
 			arguments_json = strings.clone(ev.tool_call.arguments_json),
 		})
+	case .Progress:
+		if len(ev.phase_text) > 0 {
+			append(&c.phases, strings.clone(ev.phase_text))
+		}
+		if len(ev.thought_delta) > 0 {
+			append(&c.thoughts, strings.clone(ev.thought_delta))
+		}
+	case .Session_Options:
 	case .Done:
 		c.got_done = true
 	case .Error:
@@ -46,6 +56,10 @@ direct_test_sink :: proc(user: rawptr, ev: Stream_Event) {
 destroy_direct_collector :: proc(c: ^Direct_Collector) {
 	for d in c.deltas { delete(d) }
 	delete(c.deltas)
+	for th in c.thoughts { delete(th) }
+	delete(c.thoughts)
+	for ph in c.phases { delete(ph) }
+	delete(c.phases)
 	for &tc in c.tools { destroy_tool_call(&tc) }
 	delete(c.tools)
 	if len(c.err_msg) > 0 { delete(c.err_msg) }
@@ -380,4 +394,60 @@ test_async_session_streaming_cancel_and_health_check :: proc(t: ^testing.T) {
 			time.sleep(5 * time.Millisecond)
 		}
 	}
+}
+
+@(test)
+test_direct_thinking_levels_and_gemini_thought_part_routing :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	req := Prompt_Request{
+		system_prompt = "Sys",
+		messages      = []Chat_Message{{role = .User, content = "Analyze"}},
+		max_tokens    = 512,
+	}
+
+	anth_hi := build_anthropic_body("claude-sonnet-4-5", req, false, context.temp_allocator, "high")
+	testing.expect(t, strings.contains(anth_hi, `"thinking":{"type":"enabled","budget_tokens":8192}`))
+	testing.expect(t, strings.contains(anth_hi, `"max_tokens":9216`))
+	sc_a := jnet.json_scanner_init(anth_hi)
+	testing.expect(t, jnet.json_skip_value(&sc_a) && !sc_a.err && jnet.json_at_end(&sc_a))
+
+	req_tool_round := Prompt_Request{
+		system_prompt = "Sys",
+		messages = []Chat_Message{
+			{role = .User, content = "Check"},
+			{role = .Assistant, tool_calls = []Tool_Call{{id = "t1", name = "list_roles", arguments_json = "{}"}}},
+			{role = .Tool, tool_call_id = "t1", content = "ok"},
+		},
+		max_tokens = 512,
+	}
+	anth_follow := build_anthropic_body("claude-sonnet-4-5", req_tool_round, false, context.temp_allocator, "high")
+	testing.expect(t, !strings.contains(anth_follow, `"thinking":`))
+
+	oai_xh := build_openai_body("o3-mini", req, false, context.temp_allocator, "xhigh")
+	testing.expect(t, strings.contains(oai_xh, `"reasoning_effort":"high"`))
+	testing.expect(t, strings.contains(oai_xh, `"max_completion_tokens":512`))
+	testing.expect(t, !strings.contains(oai_xh, `"max_tokens":`))
+	sc_o := jnet.json_scanner_init(oai_xh)
+	testing.expect(t, jnet.json_skip_value(&sc_o) && !sc_o.err && jnet.json_at_end(&sc_o))
+
+	oai_off := build_openai_body("gpt-4o-mini", req, false, context.temp_allocator, "off")
+	testing.expect(t, !strings.contains(oai_off, `"reasoning_effort"`))
+	testing.expect(t, strings.contains(oai_off, `"max_tokens":512`))
+
+	req_zero_max := Prompt_Request{
+		messages   = []Chat_Message{{role = .User, content = "Think"}},
+		max_tokens = 0,
+	}
+	gem_med := build_gemini_body(req_zero_max, false, context.temp_allocator, "medium")
+	testing.expect(t, strings.contains(gem_med, `"generationConfig":{"thinkingConfig":{"thinkingBudget":4096}}`))
+	sc_g := jnet.json_scanner_init(gem_med)
+	testing.expect(t, jnet.json_skip_value(&sc_g) && !sc_g.err && jnet.json_at_end(&sc_g))
+
+	gem_payload := `{"candidates":[{"content":{"parts":[{"text":"Internal reasoning step","thought":true},{"text":"Visible answer."}]}}]}`
+	col_g: Direct_Collector
+	defer destroy_direct_collector(&col_g)
+	testing.expect(t, parse_sse_stream(.Direct_Gemini, gem_payload, direct_test_sink, &col_g))
+	testing.expect_value(t, strings.concatenate(col_g.deltas[:], context.temp_allocator), "Visible answer.")
+	testing.expect_value(t, strings.concatenate(col_g.thoughts[:], context.temp_allocator), "Internal reasoning step")
 }

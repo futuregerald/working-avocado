@@ -174,3 +174,17 @@ test_wildcard_blocklist_matching :: proc(t: ^testing.T) {
 	b5, _ := role_matches_blocklist("AllowedCo", "Director of Engineering", "https://allowed.example.com/1", rules[:])
 	testing.expect(t, !b5)
 }
+
+@(test)
+test_app_version_display :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	testing.expect(t, len(APP_VERSION) > 0)
+	testing.expect(t, len(APP_BUILD_SHA) > 0)
+	disp := app_version_display(context.temp_allocator)
+	testing.expect(t, strings.has_prefix(disp, "v"))
+	testing.expect(t, strings.contains(disp, APP_VERSION))
+	cli := app_version_cli_line(context.temp_allocator)
+	testing.expect(t, strings.has_prefix(cli, "Working Avocado v"))
+	testing.expect(t, strings.contains(cli, APP_VERSION))
+}

@@ -1,12 +1,6 @@
 package ai
 
-import "core:fmt"
-import "core:mem"
 import "core:strings"
-import jnet "jatelo:net"
-
-ACP_ACTION_OPEN_TAG  :: "<working_avocado_action>"
-ACP_ACTION_CLOSE_TAG :: "</working_avocado_action>"
 
 is_untrusted_web_tool :: proc(name: string) -> bool {
 	switch name {
@@ -43,7 +37,8 @@ is_mutation_tool :: proc(name: string) -> bool {
 	     "import_spreadsheet_file",
 	     "import_role_from_url",
 	     "update_agent_instructions",
-	     "run_stale_link_audit":
+	     "run_stale_link_audit",
+	     "update_profile_search_prefs":
 		return true
 	}
 	return false
@@ -115,7 +110,7 @@ app_read_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
 }
 
 app_mutation_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
-	defs := make([]Tool_Def, 20, allocator)
+	defs := make([]Tool_Def, 21, allocator)
 	defs[0] = Tool_Def{
 		name              = "set_role_stage",
 		description       = "Move a role to Up Next, Applied, Interviewing, or Offer (lookup by role_id or company).",
@@ -216,6 +211,11 @@ app_mutation_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_De
 		description       = "Audit unchecked or open role apply URLs for liveness (default max_checks=10, max 25) and optionally archive confirmed closed/404 roles when apply_closed=true.",
 		input_schema_json = `{"type":"object","properties":{"max_checks":{"type":"integer"},"apply_closed":{"type":"boolean"}}}`,
 	}
+	defs[20] = Tool_Def{
+		name              = "update_profile_search_prefs",
+		description       = "Save or update the active profile's target role, preferred location or work mode, and minimum compensation floor (also syncing scoring taste).",
+		input_schema_json = `{"type":"object","properties":{"target_role":{"type":"string"},"target_location":{"type":"string"},"target_min_comp":{"type":"string"}}}`,
+	}
 	return defs
 }
 
@@ -241,243 +241,16 @@ all_app_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
 	return out
 }
 
-@(private="file")
-ascii_lower_ta :: proc(c: u8) -> u8 {
-	if c >= 'A' && c <= 'Z' {
-		return c + 32
-	}
-	return c
-}
-
-@(private="file")
-ci_starts_with_ta :: proc(s: string, pos: int, needle_lower: string) -> bool {
-	if pos + len(needle_lower) > len(s) {
-		return false
-	}
-	for i in 0 ..< len(needle_lower) {
-		if ascii_lower_ta(s[pos + i]) != needle_lower[i] {
-			return false
-		}
-	}
-	return true
-}
-
-@(private="file")
-ci_find_ta :: proc(s: string, start: int, needle_lower: string) -> int {
-	if len(needle_lower) == 0 || start >= len(s) {
-		return -1
-	}
-	limit := len(s) - len(needle_lower)
-	for i := start; i <= limit; i += 1 {
-		if ci_starts_with_ta(s, i, needle_lower) {
-			return i
-		}
-	}
-	return -1
-}
-
-@(private="file")
-parse_acp_action_json :: proc(raw_json: string, idx: int, allocator: mem.Allocator) -> (Tool_Call, bool) {
-	trimmed := strings.trim_space(raw_json)
+is_known_app_tool :: proc(name: string) -> bool {
+	trimmed := strings.trim_space(name)
 	if len(trimmed) == 0 {
-		return {}, false
-	}
-	sc := jnet.json_scanner_init(trimmed)
-	if !jnet.json_expect_byte(&sc, '{') {
-		return {}, false
-	}
-	tool_name := ""
-	args_raw := ""
-	first := true
-	for key, ok := jnet.json_object_next(&sc, &first, context.temp_allocator); ok; key, ok = jnet.json_object_next(&sc, &first, context.temp_allocator) {
-		switch key {
-		case "name", "tool":
-			if v, vok := jnet.json_read_string(&sc, context.temp_allocator); vok {
-				tool_name = strings.trim_space(v)
-			} else {
-				return {}, false
-			}
-		case "arguments", "args":
-			jnet.json_skip_ws(&sc)
-			start := sc.pos
-			if !jnet.json_skip_value(&sc) {
-				return {}, false
-			}
-			args_raw = strings.trim_space(sc.src[start:sc.pos])
-		case:
-			if !jnet.json_skip_value(&sc) {
-				return {}, false
-			}
-		}
-	}
-	if sc.err || len(tool_name) == 0 {
-		return {}, false
-	}
-	if len(args_raw) == 0 {
-		args_raw = "{}"
-	}
-	return Tool_Call{
-		id             = fmt.aprintf("acp-act-%d", idx + 1, allocator = allocator),
-		name           = strings.clone(tool_name, allocator),
-		arguments_json = strings.clone(args_raw, allocator),
-		origin         = .ACP,
-	}, true
-}
-
-extract_acp_action_blocks :: proc(
-	text: string,
-	allocator := context.allocator,
-) -> (calls: []Tool_Call, clean_text: string) {
-	if len(text) == 0 {
-		return nil, ""
-	}
-	found := make([dynamic]Tool_Call, 0, 4, allocator)
-	sb: strings.Builder
-	strings.builder_init_len_cap(&sb, 0, len(text), allocator)
-
-	pos := 0
-	for pos < len(text) {
-		open_idx := ci_find_ta(text, pos, ACP_ACTION_OPEN_TAG)
-		if open_idx < 0 {
-			strings.write_string(&sb, text[pos:])
-			break
-		}
-		if open_idx > pos {
-			strings.write_string(&sb, text[pos:open_idx])
-		}
-		body_start := open_idx + len(ACP_ACTION_OPEN_TAG)
-		close_idx := ci_find_ta(text, body_start, ACP_ACTION_CLOSE_TAG)
-		if close_idx < 0 {
-			break
-		}
-		payload := text[body_start:close_idx]
-		if tc, ok := parse_acp_action_json(payload, len(found), allocator); ok {
-			append(&found, tc)
-		}
-		pos = close_idx + len(ACP_ACTION_CLOSE_TAG)
-	}
-
-	out_text := strings.to_string(sb)
-	if len(found) == 0 {
-		delete(found)
-		return nil, out_text
-	}
-	return found[:], out_text
-}
-
-ACP_Action_Stream_Filter :: struct {
-	pending:   [dynamic]u8,
-	in_action: bool,
-	allocator: mem.Allocator,
-}
-
-acp_stream_filter_init :: proc(f: ^ACP_Action_Stream_Filter, allocator := context.allocator) {
-	if f == nil {
-		return
-	}
-	f^ = ACP_Action_Stream_Filter{
-		pending   = make([dynamic]u8, 0, 64, allocator),
-		in_action = false,
-		allocator = allocator,
-	}
-}
-
-acp_stream_filter_destroy :: proc(f: ^ACP_Action_Stream_Filter) {
-	if f == nil {
-		return
-	}
-	delete(f.pending)
-	f.pending = nil
-	f.in_action = false
-}
-
-@(private="file")
-is_ci_prefix_of_tag :: proc(buf: []u8, tag_lower: string) -> bool {
-	if len(buf) > len(tag_lower) {
 		return false
 	}
-	for i in 0 ..< len(buf) {
-		if ascii_lower_ta(buf[i]) != tag_lower[i] {
-			return false
+	defs := all_app_tool_defs(context.temp_allocator)
+	for d in defs {
+		if d.name == trimmed {
+			return true
 		}
 	}
-	return true
-}
-
-acp_stream_filter_push :: proc(
-	f: ^ACP_Action_Stream_Filter,
-	chunk: string,
-	sink: Event_Sink_Proc,
-	sink_user: rawptr,
-) {
-	if f == nil || len(chunk) == 0 {
-		return
-	}
-	emit_sb: strings.Builder
-	strings.builder_init_len_cap(&emit_sb, 0, len(chunk) + len(f.pending), context.temp_allocator)
-
-	for i in 0 ..< len(chunk) {
-		ch := chunk[i]
-		if f.in_action {
-			append(&f.pending, ch)
-			clen := len(ACP_ACTION_CLOSE_TAG)
-			if len(f.pending) >= clen {
-				tail := string(f.pending[len(f.pending) - clen:])
-				if ci_starts_with_ta(tail, 0, ACP_ACTION_CLOSE_TAG) {
-					clear(&f.pending)
-					f.in_action = false
-				} else if len(f.pending) > clen * 2 {
-					keep := clen - 1
-					copy(f.pending[:keep], f.pending[len(f.pending) - keep:])
-					resize(&f.pending, keep)
-				}
-			}
-			continue
-		}
-
-		if len(f.pending) == 0 {
-			if ch == '<' {
-				append(&f.pending, ch)
-			} else {
-				strings.write_byte(&emit_sb, ch)
-			}
-			continue
-		}
-
-		append(&f.pending, ch)
-		if is_ci_prefix_of_tag(f.pending[:], ACP_ACTION_OPEN_TAG) {
-			if len(f.pending) == len(ACP_ACTION_OPEN_TAG) {
-				clear(&f.pending)
-				f.in_action = true
-			}
-		} else {
-			if ch == '<' {
-				strings.write_bytes(&emit_sb, f.pending[:len(f.pending) - 1])
-				clear(&f.pending)
-				append(&f.pending, ch)
-			} else {
-				strings.write_bytes(&emit_sb, f.pending[:])
-				clear(&f.pending)
-			}
-		}
-	}
-
-	if strings.builder_len(emit_sb) > 0 && sink != nil {
-		sink(sink_user, Stream_Event{kind = .Delta, text = strings.to_string(emit_sb)})
-	}
-}
-
-acp_stream_filter_flush :: proc(
-	f: ^ACP_Action_Stream_Filter,
-	sink: Event_Sink_Proc,
-	sink_user: rawptr,
-) {
-	if f == nil {
-		return
-	}
-	if !f.in_action && len(f.pending) > 0 && sink != nil {
-		sink(sink_user, Stream_Event{kind = .Delta, text = string(f.pending[:])})
-	}
-	clear(&f.pending)
-	f.in_action = false
+	return false
 }

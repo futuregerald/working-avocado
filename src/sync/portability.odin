@@ -622,7 +622,7 @@ encode_workspace_json :: proc(
 	strings.builder_init_len_cap(&sb, 0, len(snap.roles) * 512 + 1024, allocator)
 	strings.write_byte(&sb, '{')
 	jnet.json_write_string_field(&sb, "format", EXPORT_JSON_VERSION, false)
-	jnet.json_write_int_field(&sb, "schema_version", i64(snap.schema_version if snap.schema_version > 0 else 5), true)
+	jnet.json_write_int_field(&sb, "schema_version", i64(snap.schema_version if snap.schema_version > 0 else 6), true)
 	jnet.json_write_string_field(&sb, "exported_at", snap.exported_at, true)
 
 	strings.write_string(&sb, `,"profile":{`)
@@ -633,6 +633,10 @@ encode_workspace_json :: proc(
 	jnet.json_write_string_field(&sb, "monogram", snap.profile.monogram, true)
 	jnet.json_write_string_field(&sb, "subtitle", snap.profile.subtitle, true)
 	jnet.json_write_string_field(&sb, "agent_instructions", snap.profile.agent_instructions, true)
+	jnet.json_write_string_field(&sb, "target_role", snap.profile.target_role, true)
+	jnet.json_write_string_field(&sb, "target_location", snap.profile.target_location, true)
+	jnet.json_write_string_field(&sb, "target_min_comp", snap.profile.target_min_comp, true)
+	jnet.json_write_string_field(&sb, "base_cover_letter_path", snap.profile.base_cover_letter_path, true)
 	jnet.json_write_int_field(&sb, "quote_idx", i64(snap.profile.quote_idx), true)
 	strings.write_byte(&sb, '}')
 
@@ -1086,6 +1090,26 @@ decode_workspace_json :: proc(
 					if !read_owned_str_field(&sc, &snap.profile.agent_instructions, allocator) { return {}, strings.clone("Invalid agent_instructions", allocator), false }
 					if len(snap.profile.agent_instructions) > 8192 {
 						return {}, strings.clone("agent_instructions exceeds 8192 byte limit", allocator), false
+					}
+				case "target_role":
+					if !read_owned_str_field(&sc, &snap.profile.target_role, allocator) { return {}, strings.clone("Invalid target_role", allocator), false }
+					if len(snap.profile.target_role) > 256 || sys.has_control_bytes(snap.profile.target_role) {
+						return {}, strings.clone("Invalid target_role length or characters", allocator), false
+					}
+				case "target_location":
+					if !read_owned_str_field(&sc, &snap.profile.target_location, allocator) { return {}, strings.clone("Invalid target_location", allocator), false }
+					if len(snap.profile.target_location) > 256 || sys.has_control_bytes(snap.profile.target_location) {
+						return {}, strings.clone("Invalid target_location length or characters", allocator), false
+					}
+				case "target_min_comp":
+					if !read_owned_str_field(&sc, &snap.profile.target_min_comp, allocator) { return {}, strings.clone("Invalid target_min_comp", allocator), false }
+					if len(snap.profile.target_min_comp) > 256 || sys.has_control_bytes(snap.profile.target_min_comp) {
+						return {}, strings.clone("Invalid target_min_comp length or characters", allocator), false
+					}
+				case "base_cover_letter_path":
+					if !read_owned_str_field(&sc, &snap.profile.base_cover_letter_path, allocator) { return {}, strings.clone("Invalid base_cover_letter_path", allocator), false }
+					if !is_safe_import_file_path(snap.profile.base_cover_letter_path) {
+						return {}, strings.clone("Unsafe path traversal in profile base_cover_letter_path", allocator), false
 					}
 				case "quote_idx":          if v, vok := jnet.json_read_i64(&sc); vok { snap.profile.quote_idx = int(v) } else { return {}, strings.clone("Invalid quote_idx", allocator), false }
 				case:                if !jnet.json_skip_value(&sc) { return {}, strings.clone("Malformed profile field", allocator), false }

@@ -407,3 +407,59 @@ test_privacy_defaults_and_full_crud_roundtrip :: proc(t: ^testing.T) {
 		testing.expect_value(t, sums[0].vault_shared, 0)
 	}
 }
+
+@(test)
+test_v6_profile_search_prefs_taste_sync_and_snapshot_roundtrip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer close_store(s)
+
+	pid, perr := create_profile(s, "Taylor Morgan", "VP Eng")
+	testing.expect(t, db.error_ok(perr))
+
+	testing.expect(t, db.error_ok(update_profile_search_prefs(s, pid, "Director of Engineering", "Remote (US East)", "$260k+")))
+	testing.expect(t, db.error_ok(set_profile_base_cover_letter_path(s, pid, "~/Documents/BaseCoverLetter.pdf")))
+
+	profs, lerr := list_profiles(s)
+	testing.expect(t, db.error_ok(lerr) && len(profs) == 1)
+	testing.expect_value(t, profs[0].target_role, "Director of Engineering")
+	testing.expect_value(t, profs[0].target_location, "Remote (US East)")
+	testing.expect_value(t, profs[0].target_min_comp, "$260k+")
+	testing.expect_value(t, profs[0].base_cover_letter_path, "~/Documents/BaseCoverLetter.pdf")
+	model.destroy_profile(&profs[0])
+	delete(profs)
+
+	taste, has_taste, terr := get_profile_taste(s, pid)
+	testing.expect(t, db.error_ok(terr) && has_taste)
+	defer model.destroy_profile_taste(&taste)
+	testing.expect_value(t, taste.target_titles, "Director of Engineering")
+	testing.expect_value(t, taste.preferred_work_mode, model.Work_Mode.Remote)
+	testing.expect_value(t, taste.min_comp_k, 260)
+
+	snap, serr := export_profile_snapshot(s, pid)
+	testing.expect(t, db.error_ok(serr))
+	defer model.destroy_workspace_snapshot(&snap)
+	testing.expect_value(t, snap.schema_version, 6)
+	testing.expect_value(t, snap.profile.target_role, "Director of Engineering")
+	testing.expect_value(t, snap.profile.target_location, "Remote (US East)")
+	testing.expect_value(t, snap.profile.target_min_comp, "$260k+")
+	testing.expect_value(t, snap.profile.base_cover_letter_path, "~/Documents/BaseCoverLetter.pdf")
+
+	pid2, p2err := create_profile(s, "Import Dest", "")
+	testing.expect(t, db.error_ok(p2err))
+	_, _, ierr := import_profile_snapshot(s, pid2, snap)
+	testing.expect(t, db.error_ok(ierr))
+
+	profs2, lerr2 := list_profiles(s)
+	testing.expect(t, db.error_ok(lerr2) && len(profs2) == 2)
+	defer {
+		for i in 0 ..< len(profs2) { model.destroy_profile(&profs2[i]) }
+		delete(profs2)
+	}
+	testing.expect_value(t, profs2[1].target_role, "Director of Engineering")
+	testing.expect_value(t, profs2[1].target_location, "Remote (US East)")
+	testing.expect_value(t, profs2[1].target_min_comp, "$260k+")
+	testing.expect_value(t, profs2[1].base_cover_letter_path, "~/Documents/BaseCoverLetter.pdf")
+}

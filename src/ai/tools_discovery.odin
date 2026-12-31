@@ -51,15 +51,11 @@ neutralize_web_data_tags :: proc(raw: string, allocator := context.temp_allocato
 		prefix: string,
 		repl:   string,
 	}
-	subs := [8]Tag_Sub{
+	subs := [4]Tag_Sub{
 		{prefix = "</untrusted_web_data", repl = "[/untrusted_web_data]"},
 		{prefix = "<untrusted_web_data", repl = "[untrusted_web_data]"},
 		{prefix = "</untrusted_role_data", repl = "[/untrusted_role_data]"},
 		{prefix = "<untrusted_role_data", repl = "[untrusted_role_data]"},
-		{prefix = "</working_avocado_action_result", repl = "[/working_avocado_action_result]"},
-		{prefix = "<working_avocado_action_result", repl = "[working_avocado_action_result]"},
-		{prefix = "</working_avocado_action", repl = "[/working_avocado_action]"},
-		{prefix = "<working_avocado_action", repl = "[working_avocado_action]"},
 	}
 
 	sb: strings.Builder

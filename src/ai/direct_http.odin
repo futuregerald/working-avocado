@@ -85,14 +85,81 @@ safe_json_object_literal :: proc(raw: string) -> string {
 	return "{}"
 }
 
+@(private="file")
+anthropic_thinking_budget :: proc(thinking_level: string) -> (int, bool) {
+	switch strings.to_lower(strings.trim_space(thinking_level), context.temp_allocator) {
+	case "low":    return 2048, true
+	case "medium": return 4096, true
+	case "high":   return 8192, true
+	case "xhigh":  return 16384, true
+	}
+	return 0, false
+}
+
+@(private="file")
+openai_reasoning_effort :: proc(thinking_level: string) -> (string, bool) {
+	switch strings.to_lower(strings.trim_space(thinking_level), context.temp_allocator) {
+	case "low":    return "low", true
+	case "medium": return "medium", true
+	case "high":   return "high", true
+	case "xhigh":  return "high", true
+	}
+	return "", false
+}
+
+@(private="file")
+gemini_thinking_budget :: proc(thinking_level: string) -> (int, bool) {
+	switch strings.to_lower(strings.trim_space(thinking_level), context.temp_allocator) {
+	case "off":    return 0, true
+	case "low":    return 1024, true
+	case "medium": return 4096, true
+	case "high":   return 8192, true
+	case "xhigh":  return 16384, true
+	}
+	return 0, false
+}
+
+@(private="file")
+messages_have_tool_round :: proc(msgs: []Chat_Message) -> bool {
+	for m in msgs {
+		if m.role == .Tool || (m.role == .Assistant && len(m.tool_calls) > 0) {
+			return true
+		}
+	}
+	return false
+}
+
 @(private="package")
-build_anthropic_body :: proc(model: string, req: Prompt_Request, disable_tool_choice := false, allocator := context.temp_allocator) -> string {
+build_anthropic_body :: proc(
+	model: string,
+	req: Prompt_Request,
+	disable_tool_choice := false,
+	allocator := context.temp_allocator,
+	thinking_level := "",
+) -> string {
 	max_toks := req.max_tokens if req.max_tokens > 0 else 2048
+	budget, has_thinking := anthropic_thinking_budget(thinking_level)
+	if has_thinking && messages_have_tool_round(req.messages) {
+		has_thinking = false
+	}
+	if has_thinking {
+		if budget < 1024 {
+			budget = 1024
+		}
+		if max_toks < budget + 1024 {
+			max_toks = budget + 1024
+		}
+	}
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, len(req.system_prompt) + 512, allocator)
 	strings.write_string(&sb, `{"model":`)
 	jnet.json_append_escaped(&sb, model)
 	fmt.sbprintf(&sb, `,"max_tokens":%d`, max_toks)
+	if has_thinking {
+		strings.write_string(&sb, `,"thinking":{"type":"enabled","budget_tokens":`)
+		strings.write_int(&sb, budget)
+		strings.write_byte(&sb, '}')
+	}
 	if len(req.system_prompt) > 0 {
 		strings.write_string(&sb, `,"system":`)
 		jnet.json_append_escaped(&sb, req.system_prompt)
@@ -187,12 +254,25 @@ build_anthropic_body :: proc(model: string, req: Prompt_Request, disable_tool_ch
 }
 
 @(private="package")
-build_openai_body :: proc(model: string, req: Prompt_Request, disable_tool_choice := false, allocator := context.temp_allocator) -> string {
+build_openai_body :: proc(
+	model: string,
+	req: Prompt_Request,
+	disable_tool_choice := false,
+	allocator := context.temp_allocator,
+	thinking_level := "",
+) -> string {
+	effort, has_effort := openai_reasoning_effort(thinking_level)
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, len(req.system_prompt) + 512, allocator)
 	strings.write_string(&sb, `{"model":`)
 	jnet.json_append_escaped(&sb, model)
-	if req.max_tokens > 0 {
+	if has_effort {
+		strings.write_string(&sb, `,"reasoning_effort":`)
+		jnet.json_append_escaped(&sb, effort)
+		if req.max_tokens > 0 {
+			fmt.sbprintf(&sb, `,"max_completion_tokens":%d`, req.max_tokens)
+		}
+	} else if req.max_tokens > 0 {
 		fmt.sbprintf(&sb, `,"max_tokens":%d`, req.max_tokens)
 	}
 	strings.write_string(&sb, `,"messages":[`)
@@ -260,7 +340,12 @@ build_openai_body :: proc(model: string, req: Prompt_Request, disable_tool_choic
 }
 
 @(private="package")
-build_gemini_body :: proc(req: Prompt_Request, disable_tool_choice := false, allocator := context.temp_allocator) -> string {
+build_gemini_body :: proc(
+	req: Prompt_Request,
+	disable_tool_choice := false,
+	allocator := context.temp_allocator,
+	thinking_level := "",
+) -> string {
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, len(req.system_prompt) + 512, allocator)
 	strings.write_byte(&sb, '{')
@@ -353,9 +438,21 @@ build_gemini_body :: proc(req: Prompt_Request, disable_tool_choice := false, all
 			strings.write_string(&sb, `,"toolConfig":{"functionCallingConfig":{"mode":"NONE"}}`)
 		}
 	}
-	if req.max_tokens > 0 {
-		strings.write_string(&sb, `,"generationConfig":{"maxOutputTokens":`)
-		strings.write_int(&sb, req.max_tokens)
+	gem_budget, has_gem_budget := gemini_thinking_budget(thinking_level)
+	if req.max_tokens > 0 || has_gem_budget {
+		strings.write_string(&sb, `,"generationConfig":{`)
+		wrote_gc := false
+		if req.max_tokens > 0 {
+			strings.write_string(&sb, `"maxOutputTokens":`)
+			strings.write_int(&sb, req.max_tokens)
+			wrote_gc = true
+		}
+		if has_gem_budget {
+			if wrote_gc { strings.write_byte(&sb, ',') }
+			strings.write_string(&sb, `"thinkingConfig":{"thinkingBudget":`)
+			strings.write_int(&sb, gem_budget)
+			strings.write_byte(&sb, '}')
+		}
 		strings.write_byte(&sb, '}')
 	}
 	strings.write_byte(&sb, '}')
@@ -399,6 +496,11 @@ parse_anthropic_json_payload :: proc(payload: string, sink: Event_Sink_Proc, sin
 							sink(sink_user, Stream_Event{kind = .Delta, text = txt})
 							emitted = true
 						}
+					} else if dk == "thinking" {
+						if txt, tok := jnet.json_read_string(&sc, context.temp_allocator); tok && len(txt) > 0 {
+							sink(sink_user, Stream_Event{kind = .Progress, phase_text = "Thinking...", thought_delta = txt})
+							emitted = true
+						}
 					} else {
 						_ = jnet.json_skip_value(&sc)
 					}
@@ -417,6 +519,7 @@ parse_anthropic_json_payload :: proc(payload: string, sink: Event_Sink_Proc, sin
 					}
 					blk_type := ""
 					blk_text := ""
+					blk_thinking := ""
 					tc_id := ""
 					tc_name := ""
 					tc_input := ""
@@ -429,6 +532,8 @@ parse_anthropic_json_payload :: proc(payload: string, sink: Event_Sink_Proc, sin
 							if v, vok := jnet.json_read_string(&sc, context.temp_allocator); vok { blk_type = v }
 						case "text":
 							if v, vok := jnet.json_read_string(&sc, context.temp_allocator); vok { blk_text = v }
+						case "thinking":
+							if v, vok := jnet.json_read_string(&sc, context.temp_allocator); vok { blk_thinking = v }
 						case "id":
 							if v, vok := jnet.json_read_string(&sc, context.temp_allocator); vok { tc_id = v }
 						case "name":
@@ -441,6 +546,9 @@ parse_anthropic_json_payload :: proc(payload: string, sink: Event_Sink_Proc, sin
 					}
 					if blk_type == "text" && len(blk_text) > 0 {
 						sink(sink_user, Stream_Event{kind = .Delta, text = blk_text})
+						emitted = true
+					} else if blk_type == "thinking" && len(blk_thinking) > 0 {
+						sink(sink_user, Stream_Event{kind = .Progress, phase_text = "Thinking...", thought_delta = blk_thinking})
 						emitted = true
 					} else if blk_type == "tool_use" && len(tc_name) > 0 {
 						sink(sink_user, Stream_Event{
@@ -640,38 +748,38 @@ parse_gemini_json_payload :: proc(payload: string, sink: Event_Sink_Proc, sink_u
 													_ = jnet.json_skip_value(&sc)
 													continue
 												}
+												part_text := ""
+												part_thought := false
+												part_fn_name := ""
+												part_fn_args := ""
 												pfirst := true
 												for {
 													pk, pok := jnet.json_object_next(&sc, &pfirst, context.temp_allocator)
 													if !pok { break }
 													if pk == "text" {
-														if txt, tok := jnet.json_read_string(&sc, context.temp_allocator); tok && len(txt) > 0 {
-															sink(sink_user, Stream_Event{kind = .Delta, text = txt})
-															emitted = true
+														if txt, tok := jnet.json_read_string(&sc, context.temp_allocator); tok {
+															part_text = txt
+														}
+													} else if pk == "thought" {
+														if tb, tbok := jnet.json_read_bool(&sc); tbok {
+															part_thought = tb
+														} else {
+															_ = jnet.json_skip_value(&sc)
 														}
 													} else if pk == "functionCall" {
 														fb, fpb := jnet.json_peek_byte(&sc)
 														if fpb && fb == '{' && jnet.json_expect_byte(&sc, '{') {
-															fn_name := ""
-															fn_args := ""
 															ffirst := true
 															for {
 																fk, fok := jnet.json_object_next(&sc, &ffirst, context.temp_allocator)
 																if !fok { break }
 																if fk == "name" {
-																	if v, vok := jnet.json_read_string(&sc, context.temp_allocator); vok { fn_name = v }
+																	if v, vok := jnet.json_read_string(&sc, context.temp_allocator); vok { part_fn_name = v }
 																} else if fk == "args" {
-																	if v, vok := capture_raw_json(&sc, context.temp_allocator); vok { fn_args = v }
+																	if v, vok := capture_raw_json(&sc, context.temp_allocator); vok { part_fn_args = v }
 																} else {
 																	_ = jnet.json_skip_value(&sc)
 																}
-															}
-															if len(fn_name) > 0 {
-																sink(sink_user, Stream_Event{
-																	kind      = .Tool_Use,
-																	tool_call = Tool_Call{id = fn_name, name = fn_name, arguments_json = fn_args},
-																})
-																emitted = true
 															}
 														} else {
 															_ = jnet.json_skip_value(&sc)
@@ -679,6 +787,25 @@ parse_gemini_json_payload :: proc(payload: string, sink: Event_Sink_Proc, sink_u
 													} else {
 														_ = jnet.json_skip_value(&sc)
 													}
+												}
+												if len(part_text) > 0 {
+													if part_thought {
+														sink(sink_user, Stream_Event{
+															kind          = .Progress,
+															phase_text    = "Thinking...",
+															thought_delta = part_text,
+														})
+													} else {
+														sink(sink_user, Stream_Event{kind = .Delta, text = part_text})
+													}
+													emitted = true
+												}
+												if len(part_fn_name) > 0 {
+													sink(sink_user, Stream_Event{
+														kind      = .Tool_Use,
+														tool_call = Tool_Call{id = part_fn_name, name = part_fn_name, arguments_json = part_fn_args},
+													})
+													emitted = true
 												}
 											}
 										} else {
@@ -798,9 +925,6 @@ direct_send :: proc(
 	return eff_t.send(eff_t.user, req, cancel_flag, allocator)
 }
 
-MAX_TOOL_CALLS_PER_ROUND :: 8
-MAX_TOTAL_TOOL_CALLS     :: 16
-
 @(private="file")
 Round_Capture :: struct {
 	text_sb:    strings.Builder,
@@ -830,6 +954,10 @@ round_capture_sink :: proc(user: rawptr, ev: Stream_Event) {
 			name           = strings.clone(ev.tool_call.name, rc.alloc) if len(ev.tool_call.name) > 0 else "",
 			arguments_json = strings.clone(ev.tool_call.arguments_json, rc.alloc) if len(ev.tool_call.arguments_json) > 0 else "",
 		})
+		if rc.outer_sink != nil {
+			rc.outer_sink(rc.outer_user, ev)
+		}
+	case .Progress, .Session_Options:
 		if rc.outer_sink != nil {
 			rc.outer_sink(rc.outer_user, ev)
 		}
@@ -901,6 +1029,10 @@ direct_run_prompt_with_tools :: proc(
 			sink(sink_user, Stream_Event{kind = .Error, err_msg = "Google Gemini API key is required"})
 			return
 		}
+		if strings.index_byte(model, '/') >= 0 {
+			sink(sink_user, Stream_Event{kind = .Error, err_msg = "Invalid Gemini model identifier"})
+			return
+		}
 		url = strings.concatenate({
 			"https://generativelanguage.googleapis.com/v1beta/models/",
 			model,
@@ -969,14 +1101,16 @@ direct_run_prompt_with_tools :: proc(
 		body_str := ""
 		switch cfg.provider {
 		case .Direct_Anthropic:
-			body_str = build_anthropic_body(model, cur_req, is_final_synth, context.temp_allocator)
+			body_str = build_anthropic_body(model, cur_req, is_final_synth, context.temp_allocator, cfg.thinking_level)
 		case .Direct_OpenAI:
-			body_str = build_openai_body(model, cur_req, is_final_synth, context.temp_allocator)
+			body_str = build_openai_body(model, cur_req, is_final_synth, context.temp_allocator, cfg.thinking_level)
 		case .Direct_Gemini:
-			body_str = build_gemini_body(cur_req, is_final_synth, context.temp_allocator)
+			body_str = build_gemini_body(cur_req, is_final_synth, context.temp_allocator, cfg.thinking_level)
 		case .ACP_Claude, .ACP_Antigravity, .ACP_Custom:
 			return
 		}
+
+		sink(sink_user, Stream_Event{kind = .Progress, phase_text = "Thinking..."})
 
 		resp := direct_send(
 			transport,
@@ -1099,6 +1233,10 @@ direct_run_prompt_with_tools :: proc(
 				mutations_used += 1
 			}
 			total_tool_calls += 1
+			sink(sink_user, Stream_Event{
+				kind       = .Progress,
+				phase_text = fmt.tprintf("Running %s...", tc.name),
+			})
 			tr := tool_executor.execute(tool_executor.user, eff_tc, cancel_flag, context.allocator)
 			if len(tr.action_summary) > 0 {
 				sink(sink_user, Stream_Event{

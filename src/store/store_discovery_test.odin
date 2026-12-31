@@ -46,7 +46,7 @@ test_schema_v2_fresh_and_v1_upgrade :: proc(t: ^testing.T) {
 	ver, verr := schema_version(s_fresh.conn)
 	testing.expect(t, db.error_ok(verr))
 	testing.expect_value(t, ver, CURRENT_SCHEMA_VERSION)
-	testing.expect_value(t, CURRENT_SCHEMA_VERSION, 5)
+	testing.expect_value(t, CURRENT_SCHEMA_VERSION, 6)
 
 	db_path := fmt.tprintf("/tmp/wa-v1-upgrade-%d.db", os.get_pid())
 	_ = os.remove(db_path)

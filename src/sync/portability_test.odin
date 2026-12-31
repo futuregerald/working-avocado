@@ -310,3 +310,47 @@ test_json_cover_letter_file_path_roundtrip_and_traversal_reject :: proc(t: ^test
 	defer if len(bcl_err) > 0 { delete(bcl_err) }
 	testing.expect(t, !bcl_ok)
 }
+
+@(test)
+test_json_v6_profile_fields_roundtrip_and_path_traversal_reject :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	snap := model.Workspace_Snapshot{
+		schema_version = 0,
+		exported_at    = "2026-12-31T10:00:00Z",
+		profile = model.Profile{
+			slug                   = "devon",
+			display_name           = "Devon Park",
+			target_role            = "Director of Engineering",
+			target_location        = "Remote (US)",
+			target_min_comp        = "$260k+",
+			base_cover_letter_path = "~/Documents/BaseLetter.pdf",
+		},
+	}
+
+	encoded, eok := encode_workspace_json(snap, context.allocator)
+	testing.expect(t, eok && len(encoded) > 0)
+	defer delete(encoded)
+
+	decoded, derr, dok := decode_workspace_json(encoded, context.allocator)
+	defer model.destroy_workspace_snapshot(&decoded)
+	defer if len(derr) > 0 { delete(derr) }
+	testing.expectf(t, dok, "decode failed: %s", derr)
+	testing.expect_value(t, decoded.schema_version, 6)
+	testing.expect_value(t, decoded.profile.target_role, "Director of Engineering")
+	testing.expect_value(t, decoded.profile.target_location, "Remote (US)")
+	testing.expect_value(t, decoded.profile.target_min_comp, "$260k+")
+	testing.expect_value(t, decoded.profile.base_cover_letter_path, "~/Documents/BaseLetter.pdf")
+
+	bad_base, bb_err, bb_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":6,"profile":{"slug":"a","base_cover_letter_path":"../../etc/shadow"}}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_base)
+	defer if len(bb_err) > 0 { delete(bb_err) }
+	testing.expect(t, !bb_ok)
+
+	long_role := strings.repeat("x", 300, context.temp_allocator)
+	bad_len_json := strings.concatenate([]string{`{"format":"wa_export_v1","schema_version":6,"profile":{"slug":"a","target_role":"`, long_role, `"}}`}, context.temp_allocator)
+	bad_len, bl_err, bl_ok := decode_workspace_json(bad_len_json, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_len)
+	defer if len(bl_err) > 0 { delete(bl_err) }
+	testing.expect(t, !bl_ok)
+}
