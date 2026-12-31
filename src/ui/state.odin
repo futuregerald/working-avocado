@@ -53,6 +53,7 @@ Overview_Sub_View :: enum u8 {
 
 App_State :: struct {
 	db_store:             ^store.Store,
+	jit_cipher:           ^sec.Cipher,
 	plat:                 sys.Platform_Ops,
 	secrets:              sec.Secret_Store,
 	ai_transport:         jnet.Transport,
@@ -618,7 +619,70 @@ app_state_destroy :: proc(st: ^App_State) {
 
 	delete(st.prev_text_area_ids)
 	delete(st.curr_text_area_ids)
+	if st.jit_cipher != nil {
+		if st.db_store != nil && st.db_store.cipher == st.jit_cipher {
+			store.attach_cipher(st.db_store, nil)
+		}
+		sec.cipher_destroy(st.jit_cipher)
+		free(st.jit_cipher, a)
+		st.jit_cipher = nil
+	}
 	st^ = {}
+}
+
+app_state_ensure_db_encryption :: proc(st: ^App_State) -> (bool, string) {
+	if st == nil || st.db_store == nil {
+		return false, "Database unavailable"
+	}
+	if store.is_encrypted(st.db_store) {
+		return true, ""
+	}
+	if st.secrets.get == nil || st.secrets.set == nil {
+		return false, "System Keychain backend unavailable"
+	}
+	c := new(sec.Cipher, st.allocator)
+	cerr := sec.cipher_init_or_create(c, st.secrets)
+	if cerr != .None {
+		sec.cipher_destroy(c)
+		free(c, st.allocator)
+		return false, "Unlock System Keychain to enable local encryption"
+	}
+	store.attach_cipher(st.db_store, c)
+	_, merr := store.migrate_encrypt_plaintext(st.db_store)
+	if !db.error_ok(merr) {
+		store.attach_cipher(st.db_store, nil)
+		sec.cipher_destroy(c)
+		free(c, st.allocator)
+		return false, "Failed to encrypt local database records"
+	}
+	if st.jit_cipher != nil {
+		sec.cipher_destroy(st.jit_cipher)
+		free(st.jit_cipher, st.allocator)
+	}
+	st.jit_cipher = c
+	return true, ""
+}
+
+app_state_add_offer_vault_item :: proc(
+	st: ^App_State,
+	profile_id: i64,
+	role_id: i64,
+	item: model.Offer_Vault_Item,
+) -> (i64, bool, string) {
+	if st == nil || st.db_store == nil {
+		return 0, false, "Database unavailable"
+	}
+	if !store.is_encrypted(st.db_store) && st.secrets.get != nil && st.secrets.set != nil {
+		eok, emsg := app_state_ensure_db_encryption(st)
+		if !eok {
+			return 0, false, emsg
+		}
+	}
+	vid, verr := store.create_vault_item(st.db_store, profile_id, role_id, item)
+	if !db.error_ok(verr) {
+		return 0, false, "Failed to add offer vault entry"
+	}
+	return vid, true, ""
 }
 
 active_profile :: proc(st: ^App_State) -> (^model.Profile, bool) {
@@ -1168,7 +1232,7 @@ process_pending_file_pick :: proc(st: ^App_State) {
 			return
 		}
 		base := os.base(res.path)
-		_, verr := store.create_vault_item(st.db_store, prof.id, role.id, model.Offer_Vault_Item{
+		_, vok, vmsg := app_state_add_offer_vault_item(st, prof.id, role.id, model.Offer_Vault_Item{
 			kind      = .File,
 			title     = base,
 			category  = "Attached file",
@@ -1177,10 +1241,12 @@ process_pending_file_pick :: proc(st: ^App_State) {
 			content   = "",
 			ai_learn  = false,
 		})
-		if db.error_ok(verr) {
+		if vok {
 			app_state_reload_selected_role_details(st)
 			app_state_reload_summaries(st)
 			show_toast(st, "Added file to Offer Vault (AI learning OFF)", base, .Success)
+		} else {
+			show_toast(st, "Could not add file to Offer Vault", vmsg, .Warning)
 		}
 	case .Import_CSV:
 		_ = app_state_import_csv_from_path(st, res.path)
@@ -1455,7 +1521,7 @@ app_state_refresh_saved_key_status :: proc(st: ^App_State) {
 		return
 	}
 	prov := app_state_active_provider(st)
-	if ai.provider_is_acp(prov) || st.secrets.get == nil {
+	if ai.provider_is_acp(prov) || st.settings.vault_mode == "1password" || st.secrets.get == nil {
 		st.settings_has_saved_key = false
 		return
 	}
@@ -3064,8 +3130,11 @@ app_state_backup_now :: proc(st: ^App_State) -> bool {
 		return false
 	}
 	dir_raw := strings.clone(dir_src, context.temp_allocator)
-	cipher := st.db_store.cipher
 	pass := st.settings_backup_passphrase_draft
+	if len(pass) == 0 && !store.is_encrypted(st.db_store) {
+		_, _ = app_state_ensure_db_encryption(st)
+	}
+	cipher := st.db_store.cipher
 	if (cipher == nil || !cipher.initialized) && len(pass) == 0 {
 		show_toast(st, "Encryption key required for backup", "Unlock System Keychain or enter a backup passphrase.", .Warning)
 		return false
@@ -3140,6 +3209,13 @@ app_state_restore_backup_from_path :: proc(st: ^App_State, source_path: string) 
 		app_state_refresh_saved_key_status(st)
 		show_toast(st, "Passphrase required to restore backup", "Enter the backup passphrase and click Complete passphrase restore.", .Info)
 		return false
+	}
+	if mode == .Keychain_Master && !store.is_encrypted(st.db_store) {
+		eok, emsg := app_state_ensure_db_encryption(st)
+		if !eok {
+			show_toast(st, "Encryption key required to restore backup", emsg, .Warning)
+			return false
+		}
 	}
 
 	snap, oerr, omsg := wa_sync.open_backup_bundle(raw, st.db_store.cipher, st.settings_backup_passphrase_draft, context.allocator)

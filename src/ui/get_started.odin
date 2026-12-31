@@ -197,6 +197,24 @@ on_base_cl_remove_click :: proc(user: rawptr) {
 @(private="file")
 on_gs_search_roles_click :: proc(user: rawptr) {
 	st := cast(^App_State)user
+	prof, pok := active_profile(st)
+	if pok && len(strings.trim_space(prof.target_role)) > 0 {
+		saved_target := strings.trim_space(prof.target_role)
+		if !app_state_start_agent_search(st, saved_target) {
+			notice := strings.clone(st.find_roles_ai_notice, context.temp_allocator)
+			app_state_open_find_roles_modal(st, 0)
+			if len(notice) > 0 {
+				set_owned_str(&st.find_roles_ai_notice, notice, st.allocator)
+			}
+		}
+		return
+	}
+	app_state_open_find_roles_modal(st, 0)
+}
+
+@(private="file")
+on_gs_search_options_click :: proc(user: rawptr) {
+	st := cast(^App_State)user
 	app_state_open_find_roles_modal(st, 0)
 }
 
@@ -316,7 +334,8 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	content_w := max(f32(280), min(f32(820), avail_w - pad_x * 2 - 14))
 	card_inner_w := max(f32(240), content_w - 32)
 	stack_cards := avail_w < 600
-	narrow_buttons := content_w < 460
+	very_narrow_buttons := content_w < 440
+	narrow_buttons := content_w < 740
 
 	hero := ui.row(
 		avocado_ripe_hero(40),
@@ -476,6 +495,13 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 		size     = .Compact,
 		on_click = ui.call(on_gs_search_roles_click, st),
 	})
+	btn_search_options := cav.button(cav.Button_Props{
+		key      = "empty-search-options-btn",
+		label    = "Search Options",
+		variant  = .Secondary,
+		size     = .Compact,
+		on_click = ui.call(on_gs_search_options_click, st),
+	})
 	btn_add_url := cav.button(cav.Button_Props{
 		key      = "empty-add-url-btn",
 		label    = "Add / Import URL",
@@ -502,15 +528,23 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	})
 
 	step3_actions: ui.Node
-	if narrow_buttons {
+	if very_narrow_buttons {
 		step3_actions = ui.col(
-			ui.row(btn_search, btn_add_url, st = ui.Style{gap = f32(8), align_items = .Center}),
+			ui.row(btn_search, btn_search_options, st = ui.Style{gap = f32(8), align_items = .Center}),
+			ui.row(btn_add_url, btn_import_json, st = ui.Style{gap = f32(8), align_items = .Center}),
+			ui.row(btn_import_sheet, st = ui.Style{gap = f32(8), align_items = .Center}),
+			st = ui.Style{gap = f32(8), align_items = .Start},
+		)
+	} else if narrow_buttons {
+		step3_actions = ui.col(
+			ui.row(btn_search, btn_search_options, btn_add_url, st = ui.Style{gap = f32(8), align_items = .Center}),
 			ui.row(btn_import_sheet, btn_import_json, st = ui.Style{gap = f32(8), align_items = .Center}),
 			st = ui.Style{gap = f32(8), align_items = .Start},
 		)
 	} else {
 		step3_actions = ui.row(
 			btn_search,
+			btn_search_options,
 			btn_add_url,
 			btn_import_sheet,
 			btn_import_json,

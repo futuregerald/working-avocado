@@ -61,4 +61,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 PLIST
 
 plutil -lint "$APP_DIR/Contents/Info.plist"
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  codesign --force --deep --sign "$CODESIGN_IDENTITY" --identifier io.workingavocado.desktop "$APP_DIR"
+  codesign --verify --strict "$APP_DIR"
+  echo "Signed $APP_DIR with identity: $CODESIGN_IDENTITY"
+fi
 echo "Bundled $APP_DIR"

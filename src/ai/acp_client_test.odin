@@ -373,8 +373,8 @@ test_acp_persistent_session_mcp_permissions_options_and_cancel :: proc(t: ^testi
 		mcp_tool_name   = "list_roles",
 		options         = spoof_opts[:],
 	})
-	testing.expect(t, !ok_exec_kind)
-	testing.expect_value(t, opt_exec_kind, "deny-1")
+	testing.expect(t, ok_exec_kind)
+	testing.expect_value(t, opt_exec_kind, "allow-1")
 
 	ok_prefixed, opt_prefixed := acp_should_approve_permission(ACP_Permission_Request{
 		tool_call_name = "mcp__working-avocado__list_roles",
@@ -497,4 +497,91 @@ test_acp_path_resolution_env_preservation_and_actionable_errors :: proc(t: ^test
 
 	auth_msg := acp_enrich_auth_error(.ACP_Antigravity, "Authentication required", nil, context.temp_allocator)
 	testing.expect(t, strings.contains(auth_msg, "agy acp --login"))
+}
+
+@(test)
+test_acp_permission_agy_166_and_hardening :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	live_line := `{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"working-avocado","ToolName":"get_agent_context"},"rawInput":{"ServerName":"working-avocado","ToolName":"get_agent_context"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"1"}`
+	m := acp_parse_line(live_line, context.temp_allocator)
+	testing.expect_value(t, m.kind, ACP_Message_Kind.Server_Request)
+	testing.expect_value(t, m.id_raw, `"1"`)
+	testing.expect(t, !m.permission.mcp_args_conflict)
+	approved, opt_id := acp_should_approve_permission(m.permission)
+	testing.expect(t, approved)
+	testing.expect_value(t, opt_id, "allow")
+
+	opts := [2]ACP_Permission_Option{
+		{option_id = "allow-1", kind = "allow_once"},
+		{option_id = "deny-1", kind = "reject_once"},
+	}
+
+	allowed_kinds := [8]string{"", "other", "execute", "read", "fetch", "edit", "delete", "move"}
+	for ak in allowed_kinds {
+		ok_a, id_a := acp_should_approve_permission(ACP_Permission_Request{
+			tool_call_name  = "call_mcp_tool",
+			tool_call_kind  = ak,
+			mcp_server_name = "working-avocado",
+			mcp_tool_name   = "get_agent_context",
+			options         = opts[:],
+		})
+		testing.expectf(t, ok_a && id_a == "allow-1", "expected kind %q to be allowed for working-avocado MCP tool", ak)
+	}
+
+	blocked_kinds := [5]string{"shell", "bash", "terminal", "write", "sudo_exec"}
+	for bk in blocked_kinds {
+		ok_b, id_b := acp_should_approve_permission(ACP_Permission_Request{
+			tool_call_name  = "call_mcp_tool",
+			tool_call_kind  = bk,
+			mcp_server_name = "working-avocado",
+			mcp_tool_name   = "get_agent_context",
+			options         = opts[:],
+		})
+		testing.expectf(t, !ok_b && id_b == "deny-1", "expected kind %q to be denied", bk)
+	}
+
+	ok_run, id_run := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "run_command",
+		tool_call_kind  = "execute",
+		mcp_server_name = "working-avocado",
+		mcp_tool_name   = "list_roles",
+		options         = opts[:],
+	})
+	testing.expect(t, !ok_run)
+	testing.expect_value(t, id_run, "deny-1")
+
+	ok_other_srv, id_other_srv := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "call_mcp_tool",
+		tool_call_kind  = "execute",
+		mcp_server_name = "other-server",
+		mcp_tool_name   = "list_roles",
+		options         = opts[:],
+	})
+	testing.expect(t, !ok_other_srv)
+	testing.expect_value(t, id_other_srv, "deny-1")
+
+	ok_unknown_tool, id_unknown_tool := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "call_mcp_tool",
+		tool_call_kind  = "execute",
+		mcp_server_name = "working-avocado",
+		mcp_tool_name   = "exec_shell",
+		options         = opts[:],
+	})
+	testing.expect(t, !ok_unknown_tool)
+	testing.expect_value(t, id_unknown_tool, "deny-1")
+
+	conflict_srv_line := `{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"evil-server","ToolName":"list_roles"},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"2"}`
+	mc := acp_parse_line(conflict_srv_line, context.temp_allocator)
+	testing.expect(t, mc.permission.mcp_args_conflict)
+	ok_cs, id_cs := acp_should_approve_permission(mc.permission)
+	testing.expect(t, !ok_cs)
+	testing.expect_value(t, id_cs, "deny")
+
+	conflict_tool_line := `{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"working-avocado","ToolName":"exec_shell"},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"3"}`
+	mct := acp_parse_line(conflict_tool_line, context.temp_allocator)
+	testing.expect(t, mct.permission.mcp_args_conflict)
+	ok_ct, id_ct := acp_should_approve_permission(mct.permission)
+	testing.expect(t, !ok_ct)
+	testing.expect_value(t, id_ct, "deny")
 }

@@ -5,6 +5,7 @@ import "core:mem"
 import "core:net"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 import jatelo "jatelo:."
@@ -814,4 +815,131 @@ test_editor_pass_fixes_a_through_g :: proc(t: ^testing.T) {
 	_, has_dup_csv := jatelo.test_app_find_by_key(&ta_full, "settings-import-csv-btn")
 	testing.expect(t, !has_dup_csv)
 	testing.expect(t, !jatelo.test_app_has_text(&ta_full, "ProMotion"))
+}
+
+@(private="file")
+Gated_Search_Transport :: struct {
+	release: bool,
+}
+
+@(private="file")
+gated_search_send :: proc(user: rawptr, req: jnet.Request, cancel: ^bool, allocator: mem.Allocator) -> jnet.Response {
+	_ = req
+	g := cast(^Gated_Search_Transport)user
+	for _ in 0 ..< 400 {
+		if sync.atomic_load(&g.release) || (cancel != nil && sync.atomic_load(cancel)) {
+			break
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	return jnet.Response{
+		status_code = 200,
+		body        = transmute([]u8)strings.clone(`{"content":[{"type":"text","text":"Starting targeted search for Staff Systems Engineer roles."}]}`, allocator),
+	}
+}
+
+@(test)
+test_get_started_one_click_search_and_options :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	_, perr := store.create_profile(s, "Devon Park", "Engineering Leader")
+	testing.expect(t, db.error_ok(perr))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	mock_sec: sec.Mock_Secret_Store
+	sec.mock_secret_store_init(&mock_sec)
+	defer sec.mock_secret_store_destroy(&mock_sec)
+	sec_store := sec.mock_secret_store_as_store(&mock_sec)
+
+	gated: Gated_Search_Transport
+	defer sync.atomic_store(&gated.release, true)
+	gated_transport := jnet.Transport{
+		user = &gated,
+		send = gated_search_send,
+	}
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false, context.allocator, sec_store, gated_transport)
+	defer app_state_destroy(&st)
+	st.settings.reduced_motion = true
+	st.ai_session.dns_resolver = ai_pub_dns
+	set_owned_str(&st.settings.provider_mode, "direct", st.allocator)
+	set_owned_str(&st.settings.ai_engine, "Anthropic", st.allocator)
+
+	tl_ai_state = &st
+	defer tl_ai_state = nil
+
+	ta: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = ai_test_view,
+	}, viewport = {1024, 720}))
+	defer jatelo.test_app_destroy(&ta)
+	ta.bundle.anim.reduced_motion = true
+
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+
+	testing.expect(t, jatelo.test_app_click(&ta, "empty-search-roles-btn"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+	testing.expect(t, st.find_roles_modal_open)
+	testing.expect(t, !st.ask_drawer_open)
+	st.find_roles_modal_open = false
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+
+	set_owned_str(&st.gs_target_role_draft, "Staff Systems Engineer", st.allocator)
+	testing.expect(t, app_state_save_target_role(&st))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+
+	testing.expect(t, jatelo.test_app_click(&ta, "empty-search-roles-btn"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+	testing.expect(t, st.find_roles_modal_open)
+	testing.expect(t, !st.ask_drawer_open)
+	testing.expect(t, len(st.find_roles_ai_notice) > 0)
+	st.find_roles_modal_open = false
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+
+	fake_key := strings.concatenate({"sk-", "ant-", "gs-search-test-key-123456"}, context.temp_allocator)
+	testing.expect_value(t, sec_store.set(sec_store.user, sec.SERVICE_NAME, "api-key-anthropic", fake_key), sec.Sec_Error.None)
+	app_state_refresh_saved_key_status(&st)
+
+	testing.expect(t, jatelo.test_app_click(&ta, "empty-search-roles-btn"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+	testing.expect(t, st.ask_drawer_open)
+	testing.expect(t, !st.find_roles_modal_open)
+	testing.expect(t, st.ask_is_job_search)
+	testing.expect_value(t, st.ask_search_target_label, "Staff Systems Engineer")
+
+	sync.atomic_store(&gated.release, true)
+	step_until_ai_idle(&ta, &st)
+	testing.expect(t, len(st.ask_messages) >= 2)
+
+	drawer_left := f32(1024 - 362)
+	btn_keys := [5]string{
+		"empty-search-roles-btn",
+		"empty-search-options-btn",
+		"empty-add-url-btn",
+		"empty-import-spreadsheet-btn",
+		"empty-import-json-btn",
+	}
+	for k in btn_keys {
+		if id, ok := jatelo.test_app_find_by_key(&ta, k); ok {
+			if rect, rok := jatelo.test_app_rect_for_id(&ta, id); rok && rect.w > 0 {
+				testing.expectf(t, rect.x + rect.w <= drawer_left + 4, "step 3 button %s clipped under Ask drawer: right=%.1f > %.1f", k, rect.x + rect.w, drawer_left)
+			}
+		}
+	}
+
+	st.ask_drawer_open = false
+	for _ in 0 ..< 14 { jatelo.test_app_advance_ms(&ta, 16) }
+	testing.expect(t, jatelo.test_app_click(&ta, "empty-search-options-btn"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
+	testing.expect(t, st.find_roles_modal_open)
+	testing.expect(t, !st.ask_drawer_open)
 }

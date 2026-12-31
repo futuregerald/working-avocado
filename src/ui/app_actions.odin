@@ -1149,7 +1149,7 @@ execute_app_tool_sync :: proc(
 		cat_s, _ := arg_str(&args, "category")
 		rid := role.id
 		comp := strings.clone(role.company, context.temp_allocator)
-		vid, verr := store.create_vault_item(st.db_store, profile_id, rid, model.Offer_Vault_Item{
+		vid, vok, vmsg := app_state_add_offer_vault_item(st, profile_id, rid, model.Offer_Vault_Item{
 			kind     = .Text,
 			title    = strings.trim_space(title_s),
 			category = strings.trim_space(cat_s) if len(strings.trim_space(cat_s)) > 0 else "Notes",
@@ -1157,8 +1157,8 @@ execute_app_tool_sync :: proc(
 			content  = content_s,
 			ai_learn = eff_learn,
 		})
-		if !db.error_ok(verr) {
-			return tool_err(call, "Failed to add offer vault entry", allocator)
+		if !vok {
+			return tool_err(call, vmsg, allocator)
 		}
 		if eff_learn {
 			_ = store.set_vault_item_ai_learn(st.db_store, profile_id, vid, true)

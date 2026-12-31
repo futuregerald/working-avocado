@@ -588,7 +588,7 @@ on_save_vault_paste :: proc(user: rawptr) {
 	if len(cat) == 0 {
 		cat = "Offer note"
 	}
-	_, err := store.create_vault_item(st.db_store, prof.id, role.id, model.Offer_Vault_Item{
+	_, vok, vmsg := app_state_add_offer_vault_item(st, prof.id, role.id, model.Offer_Vault_Item{
 		kind     = .Text,
 		title    = title,
 		category = cat,
@@ -596,7 +596,7 @@ on_save_vault_paste :: proc(user: rawptr) {
 		content  = body,
 		ai_learn = false,
 	})
-	if db.error_ok(err) {
+	if vok {
 		set_owned_str(&st.vault_title_draft, "", st.allocator)
 		set_owned_str(&st.vault_category_draft, "", st.allocator)
 		set_owned_str(&st.vault_body_draft, "", st.allocator)
@@ -604,6 +604,8 @@ on_save_vault_paste :: proc(user: rawptr) {
 		app_state_reload_selected_role_details(st)
 		app_state_reload_summaries(st)
 		show_toast(st, "Saved to Offer Vault (AI learning OFF)", "", .Success)
+	} else {
+		show_toast(st, "Could not save to Offer Vault", vmsg, .Warning)
 	}
 }
 

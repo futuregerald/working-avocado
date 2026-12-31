@@ -146,7 +146,7 @@ Use push-to-talk dictation in Ask Avocado with `Ctrl+Shift+V` (or the microphone
 ## 14. Multi-Profile Workspaces, Local Encryption, Backups, and Version Info
 
 - **Multiple Profiles:** Add profiles in **Private & Local -> Workspaces**. With 1 profile, the switcher stays hidden; with 2+ profiles, a quiet monogram switcher appears in the left rail. Every table is isolated by `profile_id`.
-- **At-Rest Encryption:** Sensitive columns (resumes, base and per-role cover letter file paths, cover letters, private notes, offer notes, vault items, learned taste signals, and custom agent instructions) are AEAD-encrypted (`waenc1:`) using a local master key stored in System Keychain.
+- **At-Rest Encryption:** Sensitive columns (resumes, base and per-role cover letter file paths, cover letters, private notes, offer notes, vault items, learned taste signals, and custom agent instructions) are AEAD-encrypted (`waenc1:`) using a local master key stored in System Keychain. Local encryption activates on demand (just-in-time) when you save a secret (such as an Offer Vault item, a Keychain-encrypted `.wabak` backup, or a saved API key) or click **Enable Local Encryption** in **Private & Local** Settings, so first launch does not trigger a System Keychain prompt before any secret is stored.
 - **Encrypted Folder Backups (`.wabak`):** Pick a backup folder in Settings to create and restore authenticated `.wabak` snapshots.
 - **App Version:** The current build version (`v1.1.0 · <sha>`) is displayed in the left sidebar footer, inside **Private & Local**, and via the CLI flag `working-avocado --version` (or `-v`).
 

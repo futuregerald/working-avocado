@@ -566,29 +566,37 @@ main :: proc() {
 		crypto.zero_explicit(&ephem_key, len(ephem_key))
 	} else {
 		secrets = sec.production_secret_store()
-		cerr := sec.cipher_init_or_create(&g_cipher, secrets)
-		if cerr == .None {
-			cipher_ptr = &g_cipher
-		} else {
-			fmt.eprintln("warning: System Keychain unavailable; local database encryption paused for this session")
-		}
 	}
 
 	s, err := store.open_store(g_db_path, nil, context.allocator, cipher_ptr)
 	if !db.error_ok(err) {
 		e := err
 		fmt.eprintf("failed to open database %s: %s\n", g_db_path, db.error_msg(&e))
+		cleanup_cli_globals()
 		os.exit(1)
 	}
 	g_store = s
 
-	if !bypass_keychain && cipher_ptr == nil {
+	if !bypass_keychain {
 		has_enc, he_err := store.has_encrypted_rows(g_store)
-		if !db.error_ok(he_err) || has_enc {
-			fmt.eprintln("error: System Keychain is locked or unavailable and this database contains encrypted records; unlock System Keychain before opening")
+		if !db.error_ok(he_err) {
+			e := he_err
+			fmt.eprintf("error: failed to inspect database encryption state: %s\n", db.error_msg(&e))
 			store.close_store(g_store)
 			g_store = nil
+			cleanup_cli_globals()
 			os.exit(1)
+		}
+		if has_enc {
+			cerr := sec.cipher_init_or_create(&g_cipher, secrets)
+			if cerr != .None {
+				fmt.eprintln("error: System Keychain is locked or unavailable and this database contains encrypted records; unlock System Keychain before opening")
+				store.close_store(g_store)
+				g_store = nil
+				cleanup_cli_globals()
+				os.exit(1)
+			}
+			store.attach_cipher(g_store, &g_cipher)
 		}
 	}
 

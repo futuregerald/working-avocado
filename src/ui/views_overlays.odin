@@ -587,6 +587,17 @@ on_settings_complete_pending_restore :: proc(user: rawptr) {
 	_ = app_state_restore_backup_from_path(st, target)
 }
 
+@(private="file")
+on_settings_enable_encryption :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	ok, msg := app_state_ensure_db_encryption(st)
+	if ok {
+		show_toast(st, "Local encryption enabled", "Sensitive records are now encrypted with System Keychain.", .Success)
+	} else {
+		show_toast(st, "Could not enable local encryption", msg, .Warning)
+	}
+}
+
 build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	fc := ui.current_ctx()
 	th := cav.use_theme()
@@ -605,17 +616,28 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	field_w := f32(500)
 
 	is_db_enc := store.is_encrypted(st.db_store)
-	is_mem_db := st.db_store == nil || st.db_store.db_path == ":memory:"
-	enc_label := "Encrypted at rest" if is_db_enc else ("Unencrypted (in-memory)" if is_mem_db else "Unencrypted (Keychain unavailable)")
-	enc_tone := cav.Pill_Tone.Green if is_db_enc else (cav.Pill_Tone.Neutral if is_mem_db else cav.Pill_Tone.Coral)
+	enc_label := "Encrypted (System Keychain)" if is_db_enc else "On-demand (locks when you save a secret)"
+	enc_tone := cav.Pill_Tone.Green if is_db_enc else cav.Pill_Tone.Neutral
 
-	priv_rows := make([dynamic]ui.Node, 0, 12, context.temp_allocator)
+	priv_rows := make([dynamic]ui.Node, 0, 14, context.temp_allocator)
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
-		title          = "Local Vault Encryption",
-		subtitle       = "Resumes, cover letters, notes, and offer vault items encrypted at rest.",
-		trailing       = cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
-		wrap_on_narrow = true,
+		title    = "Local Vault Encryption",
+		subtitle = "Resumes, cover letters, notes, and offer vault items encrypted at rest.",
+		trailing = cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
 	}))
+	if !is_db_enc {
+		append(&priv_rows, ui.row(
+			cav.button(cav.Button_Props{
+				key      = "settings-enable-encryption-btn",
+				label    = "Enable Local Encryption",
+				variant  = .Secondary,
+				size     = .Compact,
+				on_click = ui.call(on_settings_enable_encryption, st),
+			}),
+			ui.flex_spacer(),
+			st = ui.Style{gap = f32(8), padding_bottom = f32(6), align_items = .Center},
+		))
+	}
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
 		title            = "Credential Vault",
 		show_top_divider = true,
