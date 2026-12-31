@@ -1282,6 +1282,9 @@ handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 			close_settings_modal(st)
 		} else if st.ask_drawer_open {
 			st.ask_drawer_open = false
+			if fc.sctx.widgets != nil && fc.sctx.widgets.focused_id != 0 {
+				scene.widget_focus(&fc.sctx, 0)
+			}
 		} else if st.filter_popover_open {
 			st.filter_popover_open = false
 		} else if st.dock_stage_pop_open {
@@ -1517,7 +1520,11 @@ effective_profile_target_role :: proc(prof: model.Profile) -> string {
 	if len(tr) > 0 {
 		return tr
 	}
-	return strings.trim_space(prof.subtitle)
+	sub := strings.trim_space(prof.subtitle)
+	if sep := strings.index(sub, "·"); sep >= 0 {
+		return strings.trim_space(sub[:sep])
+	}
+	return sub
 }
 
 @(private="package")

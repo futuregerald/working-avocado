@@ -1961,46 +1961,48 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 	ty := th.typography
 	fnt_semi := cav.resolve_font_semibold(fc.sctx.renderer, th.fonts)
 	compact := detail_w < 680
+	wrap_dock := detail_w < 520
 
-	left_items := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+	primary_btn: ui.Node
+	secondary_items := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
 	switch role.stage {
 	case .Up_Next:
-		append(&left_items, cav.button(cav.Button_Props{
+		primary_btn = cav.button(cav.Button_Props{
 			key      = "dock-primary-btn",
 			label    = fmt.tprintf("Apply at %s", role.company),
 			icon     = .External_Link,
 			variant  = .Primary,
 			size     = .Compact if compact else .Default,
 			on_click = ui.call(on_dock_primary, st),
-		}))
-		append(&left_items, ui.checkbox(
+		})
+		append(&secondary_items, ui.checkbox(
 			st.settings.open_resume_folder,
 			"Resume folder" if compact else "Open my resume folder too",
 			on_change = ui.Bool_Binding{on_change = on_dock_resume_chk, user = st},
 			key       = "dock-resume-folder-chk",
 		))
 	case .Applied:
-		append(&left_items, cav.button(cav.Button_Props{
+		primary_btn = cav.button(cav.Button_Props{
 			key      = "dock-primary-btn",
 			label    = fmt.tprintf("Open %s", role.company) if compact else fmt.tprintf("Open %s Posting", role.company),
 			icon     = .External_Link,
 			variant  = .Secondary,
 			size     = .Compact,
 			on_click = ui.call(on_dock_primary, st),
-		}))
+		})
 		if !compact && len(role.stage_note) > 0 {
-			append(&left_items, ui.text(role.stage_note, st = ui.Style{font_size = 12.0, color = p.fg_mute}))
+			append(&secondary_items, ui.text(role.stage_note, st = ui.Style{font_size = 12.0, color = p.fg_mute}))
 		}
 	case .Interviewing:
-		append(&left_items, cav.button(cav.Button_Props{
+		primary_btn = cav.button(cav.Button_Props{
 			key      = "dock-primary-btn",
 			label    = fmt.tprintf("Open %s", role.company) if compact else fmt.tprintf("Open %s Posting", role.company),
 			icon     = .External_Link,
 			variant  = .Secondary,
 			size     = .Compact,
 			on_click = ui.call(on_dock_primary, st),
-		}))
-		append(&left_items, cav.button(cav.Button_Props{
+		})
+		append(&secondary_items, cav.button(cav.Button_Props{
 			key      = "dock-jump-prep-btn",
 			label    = "Prep" if compact else "Jump to Prep",
 			icon     = .Book_Open,
@@ -2009,21 +2011,21 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 			on_click = ui.call(on_dock_jump_prep, st),
 		}))
 	case .Offer:
-		append(&left_items, cav.button(cav.Button_Props{
+		primary_btn = cav.button(cav.Button_Props{
 			key      = "dock-primary-btn",
 			label    = "Review Offer & Vault",
 			icon     = .Star,
 			variant  = .Primary,
 			size     = .Compact if compact else .Default,
 			on_click = ui.call(on_dock_primary, st),
-		}))
+		})
 		if !compact && len(st.offer_deadline_draft) > 0 {
-			append(&left_items, ui.text(fmt.tprintf("Due %s", st.offer_deadline_draft), st = ui.Style{font_size = 12.0, color = p.fg_mute}))
+			append(&secondary_items, ui.text(fmt.tprintf("Due %s", st.offer_deadline_draft), st = ui.Style{font_size = 12.0, color = p.fg_mute}))
 		}
 	}
 
 	if role.stage != .Offer && len(st.cover_letter_draft) > 0 {
-		append(&left_items, cav.button(cav.Button_Props{
+		append(&secondary_items, cav.button(cav.Button_Props{
 			key      = "dock-copy-letter-btn",
 			label    = "Copy" if compact else "Copy letter",
 			icon     = .Copy,
@@ -2061,6 +2063,40 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 
 	pad_x: f32 = 12 if compact else 18
 	gap_v: f32 = 6 if compact else 10
+	if wrap_dock {
+		dock_rows := make([dynamic]ui.Node, 0, 2, context.temp_allocator)
+		append(&dock_rows, scene.row(
+			primary_btn,
+			scene.flex(1, scene.spacer(0)),
+			stage_btn,
+			spacing     = 8,
+			cross_align = .Center,
+		))
+		if len(secondary_items) > 0 {
+			append(&dock_rows, scene.row(
+				..secondary_items[:],
+				spacing     = 10,
+				cross_align = .Center,
+			))
+		}
+		return scene.col(
+			scene.rect({0, 1}, p.line),
+			scene.col(
+				..dock_rows[:],
+				spacing     = 8,
+				padding     = [4]f32{10, pad_x, 10, pad_x},
+				bg          = p.surface,
+				cross_align = .Stretch,
+			),
+			cross_align = .Stretch,
+		)
+	}
+
+	left_items := make([dynamic]ui.Node, 0, 1 + len(secondary_items), context.temp_allocator)
+	append(&left_items, primary_btn)
+	for n in secondary_items {
+		append(&left_items, n)
+	}
 	return scene.col(
 		scene.rect({0, 1}, p.line),
 		scene.row(
@@ -2152,7 +2188,9 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 		)
 	}
 
-	inner_w := max(f32(280), min(f32(820), detail_w - 36))
+	tab_narrow := detail_w < 500
+	sheet_pad: f32 = 16 if tab_narrow else 20
+	inner_w := max(f32(280), min(f32(820), detail_w - sheet_pad * 2))
 
 	eyebrow := fmt.tprintf("%s · %s · %s", role.company, role.source if len(role.source) > 0 else "Saved role", role.age_label)
 	if len(role.org_note) > 0 {
@@ -2180,7 +2218,7 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 
 	tab_items := [5]cav.Underline_Tab_Item{
 		{label = "Overview"},
-		{label = "Resume & Letter"},
+		{label = "Resume" if tab_narrow else "Resume & Letter"},
 		{label = "Prep", count = len(st.prep_items)},
 		{label = "Notes", count = len(st.notes)},
 		{label = "Offer", count = 1 if st.has_offer else 0},
@@ -2190,7 +2228,7 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 		items     = tab_items[:],
 		active    = int(st.detail_tab),
 		on_change = ui.Int_Binding{on_change = on_detail_tab_change, user = st},
-		min_tab_w = 64,
+		min_tab_w = 48 if tab_narrow else 64,
 	})
 
 	tab_body: ui.Node
@@ -2211,7 +2249,7 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 		sheet_hdr,
 		tabs_bar,
 		tab_body,
-		st = ui.Style{gap = f32(14), padding = f32(20), max_width = inner_w + 40, align_items = .Stretch},
+		st = ui.Style{gap = f32(14), padding = sheet_pad, max_width = inner_w + sheet_pad * 2, align_items = .Stretch},
 	)
 
 	sheet_scroll := ui.scroll(

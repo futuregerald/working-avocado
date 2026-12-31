@@ -503,14 +503,6 @@ on_settings_import_spreadsheet :: proc(user: rawptr) {
 }
 
 @(private="file")
-on_settings_import_csv :: proc(user: rawptr) {
-	st := cast(^App_State)user
-	prof, pok := active_profile(st)
-	if !pok { return }
-	_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_CSV, prof.id, 0, "Import CSV Tracker", "~")
-}
-
-@(private="file")
 on_settings_export_csv :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	prof, pok := active_profile(st)
@@ -970,12 +962,25 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	write_m_opts := model_options_for_state(st, st.settings.writing_model, context.temp_allocator)
 	write_t_opts := thinking_options_for_state(st, st.settings.writing_thinking_level, context.temp_allocator)
 
+	fnt_bold := cav.resolve_font_bold(fc.sctx.renderer, th.fonts)
 	routing_group := cav.settings_group(
 		cav.Settings_Group_Props{
 			eyebrow  = "Model & Thinking Routing",
 			title    = "Per-Activity AI Defaults",
 			subtitle = "Choose separate models and thinking budgets for chat, job search, and writing. Blank slots inherit Ask Avocado Chat.",
 		},
+		ui.row(
+			ui.flex_spacer(),
+			ui.box(
+				ui.text("Model", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				st = ui.Style{width = f32(176)},
+			),
+			ui.box(
+				ui.text("Thinking", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				st = ui.Style{width = f32(104)},
+			),
+			st = ui.Style{gap = f32(6), padding_top = f32(4), align_items = .Center},
+		),
 		cav.settings_row(cav.Settings_Row_Props{
 			title          = "Ask Avocado Chat",
 			wrap_on_narrow = true,
@@ -1051,7 +1056,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			}),
 			cav.settings_row(cav.Settings_Row_Props{
 				title            = "Cap animation rate at 60 Hz",
-				subtitle         = "Save battery on 120 Hz ProMotion displays. Off uses your monitor's native refresh rate.",
+				subtitle         = "Save battery on high-refresh-rate displays. Off uses your monitor's native refresh rate.",
 				show_top_divider = true,
 				wrap_on_narrow   = true,
 				trailing         = cav.toggle_switch(cav.Switch_Props{
@@ -1100,13 +1105,6 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 						variant  = .Secondary,
 						size     = .Compact,
 						on_click = ui.call(on_settings_import_spreadsheet, st),
-					}),
-					cav.button(cav.Button_Props{
-						key      = "settings-import-csv-btn",
-						label    = "Import CSV",
-						variant  = .Secondary,
-						size     = .Compact,
-						on_click = ui.call(on_settings_import_csv, st),
 					}),
 					cav.button(cav.Button_Props{
 						key      = "settings-import-json-btn",
@@ -1379,7 +1377,6 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 	append(&actions, ui.Palette_Action{title = "Jump to Offer & Vault", category = "Role", shortcut = "O", icon = .Star})
 	append(&actions, ui.Palette_Action{title = "View market trends & stale links", category = "Insights", shortcut = "", icon = .Sliders})
 	append(&actions, ui.Palette_Action{title = "Check for closed links", category = "Insights", shortcut = "", icon = .Clock})
-	append(&actions, ui.Palette_Action{title = "Import CSV tracker", category = "Data", shortcut = "", icon = .Folder})
 	append(&actions, ui.Palette_Action{title = "Export CSV tracker", category = "Data", shortcut = "", icon = .Copy})
 	append(&actions, ui.Palette_Action{title = "Backup workspace now", category = "Backup", shortcut = "", icon = .Check})
 	append(&actions, ui.Palette_Action{title = "Restore encrypted backup", category = "Backup", shortcut = "", icon = .Folder})
@@ -1467,14 +1464,10 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 			app_state_start_stale_audit(st)
 		case 15:
 			if prof, pok := active_profile(st); pok {
-				_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Import_CSV, prof.id, 0, "Import CSV Tracker", "~")
-			}
-		case 16:
-			if prof, pok := active_profile(st); pok {
 				def_name := fmt.tprintf("~/working-avocado-%s.csv", prof.slug if len(prof.slug) > 0 else "roles")
 				_ = sys.save_file_for_slot(st.plat, &st.file_pick, .Export_CSV, prof.id, "Export CSV Tracker", def_name)
 			}
-		case 17:
+		case 16:
 			if len(strings.trim_space(st.settings.backup_dir)) == 0 {
 				st.settings_modal_open = true
 				st.ask_drawer_open = false
@@ -1487,12 +1480,12 @@ build_command_palette :: proc(st: ^App_State) -> ui.Node {
 			} else {
 				_ = app_state_backup_now(st)
 			}
-		case 18:
+		case 17:
 			if prof, pok := active_profile(st); pok {
 				def_dir := st.settings.backup_dir if len(st.settings.backup_dir) > 0 else "~"
 				_ = sys.pick_file_for_slot(st.plat, &st.file_pick, .Restore_Backup, prof.id, 0, "Restore Encrypted Backup", def_dir)
 			}
-		case 19:
+		case 18:
 			st.view = .Trends
 		case:
 			if idx >= prof_start && idx < role_start {

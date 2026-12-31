@@ -625,7 +625,7 @@ test_get_started_unified_target_role_base_docs_and_no_clipping_with_ask_open :: 
 
 	st.ask_drawer_open = true
 	for _ in 0 ..< 14 { jatelo.test_app_advance_ms(&ta, 16) }
-	drawer_left_x := f32(1024 - 420)
+	drawer_left_x := f32(1024 - 362)
 	check_keys := [4]string{"gs-step-1", "gs-step-2", "gs-step-3", "gs-save-target-btn"}
 	for k in check_keys {
 		if id, ok := jatelo.test_app_find_by_key(&ta, k); ok {
@@ -710,4 +710,108 @@ test_ask_live_activity_timer_and_stop_button :: proc(t: ^testing.T) {
 	testing.expect_value(t, st.ai_active_purpose, AI_Run_Purpose.None)
 	jatelo.test_app_step_frame(&ta)
 	testing.expect_value(t, ta.ws_store.next_frame_deadline_ns, i64(0))
+}
+
+@(test)
+test_editor_pass_fixes_a_through_g :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s_empty, err_e := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err_e))
+	defer store.close_store(s_empty)
+	_, perr_e := store.create_profile(s_empty, "Devon Park", "Product Designer · Remote · $160k+")
+	testing.expect(t, db.error_ok(perr_e))
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	st_empty: App_State
+	app_state_init(&st_empty, s_empty, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st_empty)
+	testing.expect_value(t, st_empty.gs_target_role_draft, "Product Designer")
+
+	tl_ai_state = &st_empty
+	defer tl_ai_state = nil
+
+	ta_empty: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta_empty, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = ai_test_view,
+	}, viewport = {1024, 720}))
+	defer jatelo.test_app_destroy(&ta_empty)
+
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_empty, 16) }
+	jatelo.test_app_expect_text(t, &ta_empty, "Not set")
+	testing.expect(t, !jatelo.test_app_has_text(&ta_empty, "e.g. Remote (US East)"))
+	testing.expect(t, !jatelo.test_app_has_text(&ta_empty, "e.g. $260k+"))
+
+	st_empty.ask_drawer_open = true
+	for _ in 0 ..< 10 { jatelo.test_app_advance_ms(&ta_empty, 16) }
+	jatelo.test_app_expect_text(t, &ta_empty, "Model")
+	jatelo.test_app_expect_text(t, &ta_empty, "Thinking")
+	_, has_onboard_chip := jatelo.test_app_find_by_key(&ta_empty, "ask-chip-onboard-prefs")
+	testing.expect(t, has_onboard_chip)
+	jatelo.test_app_expect_text(t, &ta_empty, "Set my target role & search prefs")
+	jatelo.test_app_expect_text(t, &ta_empty, "Search for matching roles now")
+	jatelo.test_app_expect_text(t, &ta_empty, "Import a job tracker spreadsheet")
+	jatelo.test_app_expect_text(t, &ta_empty, "Schedule a daily hunt")
+
+	jatelo.test_app_click_pos(&ta_empty, {320, 320})
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_empty, 16) }
+	testing.expect(t, st_empty.ask_drawer_open)
+
+	s_full, err_f := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err_f))
+	defer store.close_store(s_full)
+	testing.expect(t, db.error_ok(store.seed_demo_profiles(s_full)))
+
+	st_full: App_State
+	app_state_init(&st_full, s_full, sys.mock_platform_ops(&mock_plat), false)
+	defer app_state_destroy(&st_full)
+	tl_ai_state = &st_full
+
+	ta_full: jatelo.Test_App
+	testing.expect(t, jatelo.test_app_init(&ta_full, jatelo.App{
+		title  = "Working Avocado",
+		tokens = cav.tokens_light(),
+		view   = ai_test_view,
+	}, viewport = {1024, 720}))
+	defer jatelo.test_app_destroy(&ta_full)
+
+	st_full.ask_drawer_open = true
+	for _ in 0 ..< 14 { jatelo.test_app_advance_ms(&ta_full, 16) }
+
+	drawer_left := f32(1024 - 362)
+	tabs_id, tok := jatelo.test_app_find_by_key(&ta_full, "detail-tabs")
+	testing.expect(t, tok)
+	if tok {
+		if tr, rok := jatelo.test_app_rect_for_id(&ta_full, tabs_id); rok {
+			testing.expectf(t, tr.x + tr.w <= drawer_left + 1, "detail-tabs clipped: right=%.1f > %.1f", tr.x + tr.w, drawer_left)
+		}
+	}
+	stage_id, sok := jatelo.test_app_find_by_key(&ta_full, "dock-stage-btn")
+	testing.expect(t, sok)
+	if sok {
+		if sr, rok := jatelo.test_app_rect_for_id(&ta_full, stage_id); rok {
+			testing.expectf(t, sr.x + sr.w <= drawer_left + 1, "dock-stage-btn clipped: right=%.1f > %.1f", sr.x + sr.w, drawer_left)
+		}
+	}
+
+	jatelo.test_app_click_pos(&ta_full, {300, 300})
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_full, 16) }
+	testing.expect(t, st_full.ask_drawer_open)
+	testing.expect(t, jatelo.test_app_click(&ta_full, "ask-close-btn"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta_full, 16) }
+	testing.expect(t, !st_full.ask_drawer_open)
+
+	st_full.settings_modal_open = true
+	for _ in 0 ..< 6 { jatelo.test_app_advance_ms(&ta_full, 16) }
+	scroll_key_into_view(&ta_full, "settings-chat-model-select")
+	jatelo.test_app_expect_text(t, &ta_full, "Model")
+	jatelo.test_app_expect_text(t, &ta_full, "Thinking")
+	_, has_dup_csv := jatelo.test_app_find_by_key(&ta_full, "settings-import-csv-btn")
+	testing.expect(t, !has_dup_csv)
+	testing.expect(t, !jatelo.test_app_has_text(&ta_full, "ProMotion"))
 }

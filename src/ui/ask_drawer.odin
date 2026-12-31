@@ -122,6 +122,9 @@ on_ask_thought_toggle :: proc(user: rawptr) {
 on_ask_close :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	st.ask_drawer_open = false
+	if fc := ui.current_ctx(); fc != nil && fc.sctx.widgets != nil && fc.sctx.widgets.focused_id != 0 {
+		scene.widget_focus(&fc.sctx, 0)
+	}
 }
 
 @(private="file")
@@ -181,21 +184,32 @@ on_ask_quick_research :: proc(user: rawptr) {
 }
 
 @(private="file")
+on_ask_quick_onboard_prefs :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, "Help me set my target role, preferred location or work mode, and minimum compensation using update_profile_search_prefs.")
+}
+
+@(private="file")
+on_ask_quick_onboard_search :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, "Search for matching open roles now using my saved target role and resume, and save strong matches to my desk.")
+}
+
+@(private="file")
+on_ask_quick_onboard_import :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_send_ask_prompt(st, "Walk me through importing my job tracker spreadsheet (.csv, .tsv, or .xlsx) into this workspace.")
+}
+
+@(private="file")
 on_ask_quick_schedule :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	app_state_send_ask_prompt(st, "Schedule a daily morning hunt at 8:00 UTC with stale-link auditing.")
 }
 
-@(private="file")
-on_ask_quick_trends :: proc(user: rawptr) {
-	st := cast(^App_State)user
-	app_state_send_ask_prompt(st, "Analyze my market trends, top skill gaps, and compensation range across active roles.")
-}
-
-@(private="file")
-on_ask_quick_triage :: proc(user: rawptr) {
-	st := cast(^App_State)user
-	app_state_send_ask_prompt(st, "Review my active queue and suggest which roles to prioritize or archive.")
+ask_drawer_panel_width :: proc(win_w: f32) -> f32 {
+	max_w: f32 = 360 if win_w <= 1120 else 420
+	return min(max_w, max(f32(320), win_w - 40))
 }
 
 build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
@@ -209,70 +223,23 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	fnt_bold := cav.resolve_font_bold(r, th.fonts)
 
 	rid := scene.widget_resolve_id(&fc.sctx, ui.scoped_id("ask-avocado-drawer"))
-	panel_zone_id := scene.Widget_ID(u64(rid) ~ 0xd4a1) | scene.WIDGET_ID_EXPLICIT_BIT
 
-	target: f32 = 1.0 if st.ask_drawer_open else 0.0
-	scrim_p := clamp(
-		anim.animate_f32(fc.anim, anim.transition_key_u64(u64(rid), 0xd4a2), target, anim.DUR_UNFURL_FADE, anim.EASE_OUT_QUINT),
-		0, 1,
-	)
+	if !st.ask_drawer_open {
+		st.ask_drawer_anim_p = 0
+		return scene.spacer(0)
+	}
+
 	drawer_p := clamp(
-		anim.animate_f32(fc.anim, anim.transition_key_u64(u64(rid), 0xd4a3), target, anim.DUR_UNFURL, anim.EASE_OUT_QUINT),
+		anim.animate_f32(fc.anim, anim.transition_key_u64(u64(rid), 0xd4a3), 1.0, anim.DUR_UNFURL, anim.EASE_OUT_QUINT),
 		0, 1,
 	)
 	st.ask_drawer_anim_p = drawer_p
 
-	if !st.ask_drawer_open && fc.sctx.widgets != nil {
-		mst := scene.widget_get(&fc.sctx, rid, .Dialog)
-		if mst.open {
-			mst.open = false
-			if fc.sctx.widgets.focused_id != 0 {
-				scene.widget_focus(&fc.sctx, 0)
-			}
-			scene.widget_set(&fc.sctx, rid, mst)
-		}
-	}
-
-	if !st.ask_drawer_open && scrim_p <= 0.01 && drawer_p <= 0.01 {
-		return scene.spacer(0)
-	}
-
 	fb_w := fc.window_size.x if fc.window_size.x > 0 else f32(1440)
-	fb_h := fc.window_size.y if fc.window_size.y > 0 else f32(900)
-	top_y := min(f32(62), max(f32(0), fb_h - 240))
-	drawer_h := max(f32(200), fb_h - top_y)
-	drawer_w := min(f32(420), max(f32(320), fb_w - 40))
+	drawer_w := ask_drawer_panel_width(fb_w)
 	inner_w := drawer_w - 32
 
-	if st.ask_drawer_open && fc.sctx.widgets != nil {
-		mst := scene.widget_get(&fc.sctx, rid, .Dialog)
-		was_open := mst.open
-		if !mst.open {
-			mst.open = true
-		}
-		zst := scene.widget_get(&fc.sctx, panel_zone_id, .Click_Zone)
-		drawer_rect := zst.last_rect
-		if drawer_rect.w <= 0 || drawer_rect.h <= 0 {
-			drawer_rect = render.Rect{fb_w - drawer_w, top_y, drawer_w, drawer_h}
-		}
-		fc.sctx.widgets.modal_rect = drawer_rect
-		scene.widget_stamp_overlay_rect(fc.sctx.widgets, render.Rect{0, top_y, fb_w, drawer_h})
-		if was_open && fc.sctx.input != nil && zst.last_rect.w > 0 {
-			if fc.sctx.input.mouse_pressed[.Left] || fc.sctx.input.mouse_pressed_raw[.Left] {
-				if !render.rect_contains_point(zst.last_rect, fc.sctx.input.mouse_pos) {
-					st.ask_drawer_open = false
-					mst.open = false
-					if fc.sctx.widgets.focused_id != 0 {
-						scene.widget_focus(&fc.sctx, 0)
-					}
-					scene.widget_request_frame_at(&fc.sctx, 1)
-				}
-			}
-		}
-		scene.widget_set(&fc.sctx, rid, mst)
-	}
-
-	if st.ask_drawer_open && fc.sctx.a11y != nil {
+	if fc.sctx.a11y != nil {
 		scene.a11y_emit(fc.sctx.a11y, .Dialog, "Ask Avocado", id = rid)
 	}
 
@@ -364,23 +331,31 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	think_opts := thinking_options_for_state(st, st.settings.ai_thinking_level, context.temp_allocator)
 	model_sel_w := max(f32(130), inner_w - 116)
 	routing_bar := ui.row(
-		ui.select(
-			model_display_value(st.settings.ai_model),
-			model_opts,
-			on_change  = ui.String_Binding{on_change = on_ask_model_change, user = st},
-			width      = model_sel_w,
-			key        = "ask-model-select",
-			a11y_label = "Ask Avocado chat model",
+		ui.col(
+			ui.text("Model", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+			ui.select(
+				model_display_value(st.settings.ai_model),
+				model_opts,
+				on_change  = ui.String_Binding{on_change = on_ask_model_change, user = st},
+				width      = model_sel_w,
+				key        = "ask-model-select",
+				a11y_label = "Ask Avocado chat model",
+			),
+			st = ui.Style{gap = f32(3), align_items = .Stretch},
 		),
-		ui.select(
-			thinking_label_from_value(st.settings.ai_thinking_level),
-			think_opts,
-			on_change  = ui.String_Binding{on_change = on_ask_thinking_change, user = st},
-			width      = 108,
-			key        = "ask-thinking-select",
-			a11y_label = "Ask Avocado thinking level",
+		ui.col(
+			ui.text("Thinking", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+			ui.select(
+				thinking_label_from_value(st.settings.ai_thinking_level),
+				think_opts,
+				on_change  = ui.String_Binding{on_change = on_ask_thinking_change, user = st},
+				width      = 108,
+				key        = "ask-thinking-select",
+				a11y_label = "Ask Avocado thinking level",
+			),
+			st = ui.Style{gap = f32(3), align_items = .Stretch},
 		),
-		st = ui.Style{gap = f32(8), align_items = .Center},
+		st = ui.Style{gap = f32(8), align_items = .End},
 	)
 
 	md_max_w := max(f32(200), inner_w - 30)
@@ -388,7 +363,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	msg_nodes := make([dynamic]ui.Node, 0, len(st.ask_messages) + 4, context.temp_allocator)
 	if len(st.ask_messages) == 0 && len(st.ask_streaming_reply) == 0 && !st.ask_busy {
 		empty_heading := "Quiet counsel on this role" if has_role else "Quiet counsel for your desk"
-		empty_sub := "Ask about role fit, interview angles, or outreach. Only opted-in notes and vault items are included." if has_role else "Ask about pipeline priorities, market trends, or automated hunts. Only opted-in notes and vault items are included."
+		empty_sub := "Ask about role fit, interview angles, or outreach. Only opted-in notes and vault items are included." if has_role else "Tell me your target role, start a search, import an existing tracker, or set a daily hunt. Only opted-in notes and vault items are included."
 		starter_chips: ui.Node
 		if has_role {
 			starter_chips = ui.col(
@@ -425,32 +400,32 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		} else {
 			starter_chips = ui.col(
 				cav.button(cav.Button_Props{
+					key      = "ask-chip-onboard-prefs",
+					label    = "Set my target role & search prefs",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_onboard_prefs, st),
+				}),
+				cav.button(cav.Button_Props{
+					key      = "ask-chip-onboard-search",
+					label    = "Search for matching roles now",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_onboard_search, st),
+				}),
+				cav.button(cav.Button_Props{
+					key      = "ask-chip-onboard-import",
+					label    = "Import a job tracker spreadsheet",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_ask_quick_onboard_import, st),
+				}),
+				cav.button(cav.Button_Props{
 					key      = "ask-chip-schedule",
 					label    = "Schedule a daily hunt",
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_ask_quick_schedule, st),
-				}),
-				cav.button(cav.Button_Props{
-					key      = "ask-chip-trends",
-					label    = "Analyze market trends",
-					variant  = .Secondary,
-					size     = .Compact,
-					on_click = ui.call(on_ask_quick_trends, st),
-				}),
-				cav.button(cav.Button_Props{
-					key      = "ask-chip-triage",
-					label    = "Prioritize my active queue",
-					variant  = .Secondary,
-					size     = .Compact,
-					on_click = ui.call(on_ask_quick_triage, st),
-				}),
-				cav.button(cav.Button_Props{
-					key      = "ask-chip-research",
-					label    = "Research & find new roles",
-					variant  = .Secondary,
-					size     = .Compact,
-					on_click = ui.call(on_ask_quick_research, st),
 				}),
 				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Start},
 			)
@@ -677,7 +652,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		st = ui.Style{gap = f32(8), align_items = .Stretch},
 	)
 
-	panel_content := scene.col(
+	panel_content := ui.col(
 		header,
 		scene.rect({0, 1}, p.line),
 		context_strip,
@@ -685,47 +660,24 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		transcript,
 		scene.rect({0, 1}, p.line),
 		composer,
-		spacing     = 10,
-		padding     = scene.pad(16),
-		width       = drawer_w,
-		height      = drawer_h,
-		bg          = p.surface,
-		cross_align = .Stretch,
+		st = ui.Style{
+			flex        = f32(1),
+			gap         = f32(10),
+			padding     = f32(16),
+			width       = drawer_w,
+			background  = p.surface,
+			align_items = .Stretch,
+		},
 	)
 
-	drawer_with_div := scene.row(
-		scene.rect({2, drawer_h}, p.border),
+	drawer_with_div := ui.row(
+		scene.rect({2, 0}, p.border),
 		panel_content,
-		width       = drawer_w + 2,
-		height      = drawer_h,
-		cross_align = .Stretch,
+		st = ui.Style{
+			width       = drawer_w + 2,
+			align_items = .Stretch,
+		},
 	)
 
-	zoned := drawer_with_div
-	zoned, _ = scene.zone(&fc.sctx, drawer_with_div, panel_zone_id)
-
-	slide_x := (drawer_w + 2) * (1.0 - drawer_p)
-	left_x := max(f32(0), fb_w - (drawer_w + 2)) + slide_x
-
-	scrim_max: f32 = 0.48 if p.is_dark else 0.28
-	scrim_alpha := max(f32(0.001), scrim_max * scrim_p) if st.ask_drawer_open else (scrim_max * scrim_p)
-	scrim_col := render.Color{0, 0, 0, scrim_alpha}
-
-	backdrop := scene.row(
-		scene.spacer(left_x),
-		scene.opacity(max(f32(0.001), drawer_p), zoned),
-		width       = fb_w,
-		height      = drawer_h,
-		bg          = scrim_col,
-		cross_align = .Stretch,
-	)
-
-	return scene.overlay(
-		render.Rect{0, top_y - 4, fb_w, 0},
-		backdrop,
-		placement = .Below,
-		opacity   = 1,
-		no_shadow = true,
-		pin       = true,
-	)
+	return scene.opacity(max(f32(0.001), drawer_p), drawer_with_div)
 }

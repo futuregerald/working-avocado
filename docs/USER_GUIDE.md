@@ -87,7 +87,7 @@ Open **Resumes & Letters** in the left rail or the **Resume & Letter** tab (`2`)
 
 - **Base Resume:** Attach a local resume file (for example, `~/Documents/Resume.pdf`) and/or paste plain resume text for fit scoring and AI grounding.
 - **Base Cover Letter:** Upload, open, replace, or remove a profile-wide **Base Cover Letter** file from Get Started or the top of **Resumes & Letters**. Its path is AEAD-encrypted at rest and only its filename is shared in AI context.
-- **Per-Role Cover Letter File:** Inside each role's **Cover Letter** card, attach an independent cover letter file (`Attach File`), reveal its folder (`Open Folder`), replace it (`Replace`), or remove the file link (`Remove`) without touching your resume file or erasing your drafted cover letter text.
+- **Per-Role Cover Letter File:** Inside each role's **Cover Letter** card, attach an independent cover letter file (`Attach file`), reveal its folder (`Open folder`), replace it (`Replace file`), or remove the file link (`Remove`) without touching your resume file or erasing your drafted cover letter text.
 - **Encryption and Portability:** Resume text, base cover letter path, per-role cover letter text, and per-role cover letter file paths are AEAD-encrypted at rest and round-trip through JSON exports and `.wabak` backups with path-traversal protection.
 
 ## 9. Role Detail Workbench, Notes, and Offer Vault Privacy
@@ -148,7 +148,7 @@ Use push-to-talk dictation in Ask Avocado with `Ctrl+Shift+V` (or the microphone
 - **Multiple Profiles:** Add profiles in **Private & Local -> Workspaces**. With 1 profile, the switcher stays hidden; with 2+ profiles, a quiet monogram switcher appears in the left rail. Every table is isolated by `profile_id`.
 - **At-Rest Encryption:** Sensitive columns (resumes, base and per-role cover letter file paths, cover letters, private notes, offer notes, vault items, learned taste signals, and custom agent instructions) are AEAD-encrypted (`waenc1:`) using a local master key stored in System Keychain.
 - **Encrypted Folder Backups (`.wabak`):** Pick a backup folder in Settings to create and restore authenticated `.wabak` snapshots.
-- **App Version:** The current build version (`v1.1.0`) is displayed in the left sidebar footer, inside **Private & Local**, and via the CLI flag `working-avocado --version` (or `-v`).
+- **App Version:** The current build version (`v1.1.0 · <sha>`) is displayed in the left sidebar footer, inside **Private & Local**, and via the CLI flag `working-avocado --version` (or `-v`).
 
 ## 15. Keyboard Shortcuts and Accessibility
 
@@ -170,7 +170,7 @@ Toggle **Dark Theme** and **Reduced Motion** (disables transitions, radial burst
 ## 16. Troubleshooting
 
 - **`agy` not found when launched from desktop icon:** Working Avocado searches standard user bin directories automatically. If `agy` is installed in a non-standard directory, add it to your shell `PATH` or select **Custom ACP** with the full executable path.
-- **`Authentication required` on Antigravity ACP:** Run `agy acp --login` in a terminal, complete sign-in, and retry **Test Connection** in Settings.
+- **`Authentication required` on Antigravity ACP:** Run `agy acp --login` in a terminal, complete sign-in, and retry **Test connection** in Settings.
 - **Spreadsheet import reports missing Python 3:** `.csv` files import natively with zero external tools. `.xlsx` and `.tsv` conversion requires Python 3.9+ (`python3` or `python`) on your system `PATH`.
 - **URL import blocked or fails:** Only public `https://` URLs are fetched; private/loopback IPs and non-HTTPS schemes are blocked by the SSRF guard. If a careers site blocks automated fetching, enter the role fields manually in the same modal.
-- **Stale links flagged unexpectedly:** Run **Audit Links** again once back online; temporary `429` or `5xx` responses do not mark postings stale.
+- **Stale links flagged unexpectedly:** Run **Check for closed links** again once back online; temporary `429` or `5xx` responses do not mark postings stale.

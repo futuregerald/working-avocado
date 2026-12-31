@@ -348,7 +348,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 		ui.input(
 			st.gs_target_location_draft,
 			on_change   = ui.String_Binding{on_change = on_gs_target_loc_change, user = st},
-			placeholder = "e.g. Remote (US East)",
+			placeholder = "e.g. Remote or Hybrid (Chicago)",
 			width       = card_inner_w if stack_cards else half_w,
 			height      = 34,
 			key         = "gs-target-location-input",
@@ -360,7 +360,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 		ui.input(
 			st.gs_target_min_comp_draft,
 			on_change   = ui.String_Binding{on_change = on_gs_target_comp_change, user = st},
-			placeholder = "e.g. $260k+",
+			placeholder = "e.g. $140k+",
 			width       = card_inner_w if stack_cards else half_w,
 			height      = 34,
 			key         = "gs-target-comp-input",
@@ -377,7 +377,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 			ui.text("Save Your Target Role", st = ui.Style{font_size = 14.5, font_id = fnt_bold, color = p.fg}),
 			ui.flex_spacer(),
 			cav.pill(cav.Pill_Props{
-				label   = "Saved" if has_target else "Next",
+				label   = "Saved" if has_target else "Not set",
 				tone    = .Green if has_target else .Neutral,
 				compact = true,
 			}),
@@ -496,7 +496,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 		key      = "empty-import-json-btn",
 		label    = "Import JSON",
 		icon     = .Folder,
-		variant  = .Ghost,
+		variant  = .Secondary,
 		size     = .Compact,
 		on_click = ui.call(on_gs_import_json_click, st),
 	})

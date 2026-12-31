@@ -89,7 +89,7 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 	is_compact := win_w < 1160
 	rail_w: f32 = 192 if is_compact else 226
 	queue_w: f32 = 304 if is_compact else 374
-	drawer_w := (min(f32(420), max(f32(320), win_w - 40)) + 2) if st.ask_drawer_open else f32(0)
+	drawer_w := (ask_drawer_panel_width(win_w) + 2) if st.ask_drawer_open else f32(0)
 	avail_w := max(f32(320), win_w - rail_w - drawer_w)
 
 	top_hdr := build_top_header(st)
@@ -135,11 +135,14 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 			stage_pane = build_trends_view(st)
 		}
 		if st.ask_drawer_open {
+			ask_drawer_node := build_ask_drawer(st)
 			stage_pane = ui.row(
 				ui.box(stage_pane, st = ui.Style{width = avail_w, align_items = .Stretch}),
-				scene.spacer(drawer_w),
+				ask_drawer_node,
 				st = ui.Style{flex = f32(1), background = p.bg, align_items = .Stretch},
 			)
+		} else {
+			st.ask_drawer_anim_p = 0
 		}
 		main_body = ui.row(
 			left_rail,
@@ -161,7 +164,6 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 		toast_id,
 	)
 
-	ask_drawer_node := build_ask_drawer(st)
 	sync_embedded_webview(st, fc)
 
 	return ui.col(
@@ -169,7 +171,6 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 		main_body,
 		build_filter_popover(st),
 		build_dock_stage_popover(st),
-		ask_drawer_node,
 		build_add_role_modal(st),
 		build_find_roles_modal(st),
 		build_settings_modal(st),
