@@ -33,10 +33,11 @@ AI_Activity_Kind :: enum u8 {
 	Cover_Letter,
 }
 
-DEFAULT_MAX_TOOL_ROUNDS  :: 5
-MAX_MUTATIONS_PER_TURN   :: 8
-MAX_TOOL_CALLS_PER_ROUND :: 8
-MAX_TOTAL_TOOL_CALLS     :: 24
+DEFAULT_MAX_TOOL_ROUNDS              :: 5
+MAX_MUTATIONS_PER_TURN               :: 8
+MAX_DISCOVERY_MEMORY_WRITES_PER_TURN :: 16
+MAX_TOOL_CALLS_PER_ROUND             :: 8
+MAX_TOTAL_TOOL_CALLS                 :: 24
 
 Tool_Origin :: enum u8 {
 	Direct,

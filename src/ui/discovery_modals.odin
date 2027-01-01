@@ -320,12 +320,16 @@ on_find_roles_open_settings :: proc(user: rawptr) {
 on_find_roles_channel_change :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	switch val {
-	case "Ashby":       st.find_roles_channel_idx = 1
-	case "Greenhouse":  st.find_roles_channel_idx = 2
-	case "Lever":       st.find_roles_channel_idx = 3
-	case "Careers URL": st.find_roles_channel_idx = 4
-	case "RSS / Blog":  st.find_roles_channel_idx = 5
-	case:               st.find_roles_channel_idx = 0
+	case "Ashby":           st.find_roles_channel_idx = 1
+	case "Greenhouse":      st.find_roles_channel_idx = 2
+	case "Lever":           st.find_roles_channel_idx = 3
+	case "SmartRecruiters": st.find_roles_channel_idx = 4
+	case "Workable":        st.find_roles_channel_idx = 5
+	case "Recruitee":       st.find_roles_channel_idx = 6
+	case "Pinpoint":        st.find_roles_channel_idx = 7
+	case "Careers URL":     st.find_roles_channel_idx = 8
+	case "RSS / Blog":      st.find_roles_channel_idx = 9
+	case:                   st.find_roles_channel_idx = 0
 	}
 }
 
@@ -460,12 +464,16 @@ on_blocklist_del_click :: proc(user: rawptr) {
 on_find_src_kind_change :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	switch val {
-	case "Greenhouse":              st.find_src_kind_idx = 1
-	case "Lever":                   st.find_src_kind_idx = 2
-	case "Hacker News", "HN Algolia": st.find_src_kind_idx = 3
-	case "Careers URL":             st.find_src_kind_idx = 4
-	case "RSS / Blog":              st.find_src_kind_idx = 5
-	case:                           st.find_src_kind_idx = 0
+	case "Greenhouse":                st.find_src_kind_idx = 1
+	case "Lever":                     st.find_src_kind_idx = 2
+	case "SmartRecruiters":           st.find_src_kind_idx = 3
+	case "Workable":                  st.find_src_kind_idx = 4
+	case "Recruitee":                 st.find_src_kind_idx = 5
+	case "Pinpoint":                  st.find_src_kind_idx = 6
+	case "Hacker News", "HN Algolia": st.find_src_kind_idx = 7
+	case "Careers URL":               st.find_src_kind_idx = 8
+	case "RSS / Blog":                st.find_src_kind_idx = 9
+	case:                             st.find_src_kind_idx = 0
 	}
 }
 
@@ -479,6 +487,47 @@ on_find_src_slug_change :: proc(val: string, user: rawptr) {
 on_find_src_label_change :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	set_owned_str(&st.find_src_label_draft, val, st.allocator)
+}
+
+@(private="package")
+validate_job_source_input :: proc(kind: model.Job_Source_Kind, raw: string) -> (string, bool) {
+	trimmed := strings.trim_space(raw)
+	if len(trimmed) == 0 {
+		return "Enter a board slug, query, or HTTPS URL", false
+	}
+	#partial switch kind {
+	case .Recruitee, .Pinpoint:
+		if !hunt.validate_subdomain_slug(trimmed) {
+			return "Enter a valid subdomain slug (letters, numbers, hyphens)", false
+		}
+	case .Ashby, .Greenhouse, .Lever, .SmartRecruiters, .Workable:
+		if !hunt.validate_board_slug(trimmed) {
+			return "Enter a valid ATS board slug", false
+		}
+	case .Careers_URL, .RSS_Blog:
+		gerr, gmsg, _, _ := ai.validate_web_fetch_url_static(trimmed)
+		if gerr != .None {
+			return gmsg if len(gmsg) > 0 else "Enter a valid public https:// URL", false
+		}
+	}
+	return "", true
+}
+
+@(private="file")
+format_job_source_kind_pill :: proc(kind: model.Job_Source_Kind) -> string {
+	switch kind {
+	case .Ashby:           return "Ashby"
+	case .Greenhouse:      return "Greenhouse"
+	case .Lever:           return "Lever"
+	case .SmartRecruiters: return "SmartRecruiters"
+	case .Workable:        return "Workable"
+	case .Recruitee:       return "Recruitee"
+	case .Pinpoint:        return "Pinpoint"
+	case .HN_Algolia:      return "Hacker News"
+	case .Careers_URL:     return "Careers URL"
+	case .RSS_Blog:        return "RSS / Blog"
+	}
+	return model.job_source_kind_label(kind)
 }
 
 @(private="file")
@@ -496,12 +545,16 @@ on_find_src_add_click :: proc(user: rawptr) {
 	switch st.find_src_kind_idx {
 	case 1: kind = .Greenhouse
 	case 2: kind = .Lever
-	case 3: kind = .HN_Algolia
-	case 4: kind = .Careers_URL
-	case 5: kind = .RSS_Blog
+	case 3: kind = .SmartRecruiters
+	case 4: kind = .Workable
+	case 5: kind = .Recruitee
+	case 6: kind = .Pinpoint
+	case 7: kind = .HN_Algolia
+	case 8: kind = .Careers_URL
+	case 9: kind = .RSS_Blog
 	}
-	if (kind == .Careers_URL || kind == .RSS_Blog) && !sys.validate_external_url(slug) {
-		show_toast(st, "Enter a valid public https:// URL", "", .Warning)
+	if vmsg, vok := validate_job_source_input(kind, slug); !vok {
+		show_toast(st, vmsg, "", .Warning)
 		return
 	}
 	_, _, err := store.upsert_job_source(st.db_store, prof.id, model.Job_Source{
@@ -594,7 +647,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 	tab_body: ui.Node
 	switch st.find_roles_tab_idx {
 	case 0:
-		chan_opts := [6]string{"Hacker News", "Ashby", "Greenhouse", "Lever", "Careers URL", "RSS / Blog"}
+		chan_opts := [10]string{"Hacker News", "Ashby", "Greenhouse", "Lever", "SmartRecruiters", "Workable", "Recruitee", "Pinpoint", "Careers URL", "RSS / Blog"}
 		cur_chan := chan_opts[clamp(st.find_roles_channel_idx, 0, len(chan_opts) - 1)]
 
 		ai_notice_card: ui.Node
@@ -731,7 +784,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 							cur_chan,
 							chan_opts[:],
 							on_change  = ui.String_Binding{on_change = on_find_roles_channel_change, user = st},
-							width      = 132,
+							width      = 148,
 							key        = "find-roles-channel-select",
 							a11y_label = "Direct search channel",
 						),
@@ -743,7 +796,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 							st.find_roles_target_draft,
 							on_change   = ui.String_Binding{on_change = on_find_roles_target_change, user = st},
 							placeholder = "Search term, board name, or https:// careers link",
-							width       = 258,
+							width       = 242,
 							height      = 32,
 							key         = "find-roles-target-input",
 							a11y_label  = "Direct search query or link",
@@ -907,7 +960,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 		)
 
 	case:
-		kind_opts := [6]string{"Ashby", "Greenhouse", "Lever", "Hacker News", "Careers URL", "RSS / Blog"}
+		kind_opts := [10]string{"Ashby", "Greenhouse", "Lever", "SmartRecruiters", "Workable", "Recruitee", "Pinpoint", "Hacker News", "Careers URL", "RSS / Blog"}
 		cur_kind := kind_opts[clamp(st.find_src_kind_idx, 0, len(kind_opts) - 1)]
 
 		src_nodes := make([dynamic]ui.Node, 0, max(1, len(st.job_sources)), context.temp_allocator)
@@ -918,7 +971,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 				sctx := new(Source_Row_Ctx, context.temp_allocator)
 				sctx^ = Source_Row_Ctx{st = st, source_id = js.id, enabled = js.enabled}
 				lbl := js.label if len(js.label) > 0 else js.slug_or_url
-				src_kind_lbl := "Hacker News" if js.kind == .HN_Algolia else model.job_source_kind_label(js.kind)
+				src_kind_lbl := format_job_source_kind_pill(js.kind)
 				append(&src_nodes, ui.row(
 					cav.pill(cav.Pill_Props{label = src_kind_lbl, tone = .Neutral, compact = true}),
 					ui.text(lbl, max_width = 250, overflow = .Ellipsis, st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg if js.enabled else p.fg_mute}),
@@ -953,7 +1006,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 							cur_kind,
 							kind_opts[:],
 							on_change  = ui.String_Binding{on_change = on_find_src_kind_change, user = st},
-							width      = 124,
+							width      = 148,
 							key        = "find-src-kind-select",
 							a11y_label = "Source kind",
 						),
@@ -965,7 +1018,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 							st.find_src_slug_draft,
 							on_change   = ui.String_Binding{on_change = on_find_src_slug_change, user = st},
 							placeholder = "Board name, search term, or https:// link",
-							width       = 190,
+							width       = 170,
 							height      = 32,
 							key         = "find-src-slug-input",
 							a11y_label  = "Source board name, query, or URL",
@@ -978,7 +1031,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 							st.find_src_label_draft,
 							on_change   = ui.String_Binding{on_change = on_find_src_label_change, user = st},
 							placeholder = "Optional",
-							width       = 114,
+							width       = 108,
 							height      = 32,
 							key         = "find-src-label-input",
 							a11y_label  = "Source label",

@@ -135,8 +135,9 @@ App_State :: struct {
 	ask_search_target_label: string,
 	ask_drawer_anim_p:    f32,
 	tool_bridge:          Tool_Dispatch_Bridge,
-	ai_turn_profile_id:   i64,
-	ai_turn_mutations:    int,
+	ai_turn_profile_id:    i64,
+	ai_turn_mutations:     int,
+	ai_turn_memory_writes: int,
 	pending_profile_switch_id: i64,
 
 	webview:              sys.WebView_Ops,
@@ -1984,6 +1985,7 @@ app_state_cancel_ai :: proc(st: ^App_State) {
 	ai.session_cancel(&st.ai_session)
 	st.ai_turn_profile_id = 0
 	st.ai_turn_mutations = 0
+	st.ai_turn_memory_writes = 0
 	st.pending_profile_switch_id = 0
 	st.ask_busy = false
 	st.ask_started_ns = 0
@@ -2059,6 +2061,7 @@ app_state_send_ask_prompt_with_mode :: proc(st: ^App_State, prompt: string, prom
 	role, has_role := selected_role(st)
 	st.ai_turn_profile_id = prof.id if has_prof else 0
 	st.ai_turn_mutations = 0
+	st.ai_turn_memory_writes = 0
 	st.pending_profile_switch_id = 0
 	mcp_turn_mark_inactive(st)
 	tool_bridge_cancel(&st.tool_bridge)
@@ -2488,11 +2491,15 @@ app_state_run_adhoc_native_search :: proc(st: ^App_State) -> bool {
 	case 1: kind = .Ashby
 	case 2: kind = .Greenhouse
 	case 3: kind = .Lever
-	case 4: kind = .Careers_URL
-	case 5: kind = .RSS_Blog
+	case 4: kind = .SmartRecruiters
+	case 5: kind = .Workable
+	case 6: kind = .Recruitee
+	case 7: kind = .Pinpoint
+	case 8: kind = .Careers_URL
+	case 9: kind = .RSS_Blog
 	}
-	if (kind == .Careers_URL || kind == .RSS_Blog) && !sys.validate_external_url(target) {
-		show_toast(st, "Enter a valid public https:// URL", "", .Warning)
+	if vmsg, vok := validate_job_source_input(kind, target); !vok {
+		show_toast(st, vmsg, "", .Warning)
 		return false
 	}
 	src := model.Job_Source{
@@ -2503,7 +2510,9 @@ app_state_run_adhoc_native_search :: proc(st: ^App_State) -> bool {
 		enabled     = true,
 	}
 	if st.find_roles_save_source {
-		_, _, _ = store.upsert_job_source(st.db_store, prof.id, src)
+		if sid, _, serr := store.upsert_job_source(st.db_store, prof.id, src); db.error_ok(serr) {
+			src.id = sid
+		}
 		app_state_reload_roles(st)
 	}
 	srcs := [1]model.Job_Source{src}
@@ -2513,6 +2522,7 @@ app_state_run_adhoc_native_search :: proc(st: ^App_State) -> bool {
 		if len(r.apply_url) > 0 { append(&existing_urls, r.apply_url) }
 		append(&existing_keys, fmt.tprintf("%s|%s", r.company, r.title))
 	}
+	sup_urls, sup_keys, _ := store.list_active_suppressed_memory(st.db_store, prof.id, context.temp_allocator)
 	eff_target := effective_profile_target_role(prof^)
 	taste := st.profile_taste if st.has_profile_taste else model.Profile_Taste{
 		profile_id          = prof.id,
@@ -2537,6 +2547,8 @@ app_state_run_adhoc_native_search :: proc(st: ^App_State) -> bool {
 		nil,
 		0,
 		st.blocklist_rules[:],
+		sup_urls,
+		sup_keys,
 	) {
 		st.hunt_streamed_saved_count = 0
 		set_owned_str(&st.hunt_active_target_label, target, st.allocator)
@@ -2759,6 +2771,7 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				st.ai_active_purpose = .None
 				st.ai_turn_profile_id = 0
 				st.ai_turn_mutations = 0
+				st.ai_turn_memory_writes = 0
 				if st.pending_profile_switch_id > 0 {
 					next_pid := st.pending_profile_switch_id
 					st.pending_profile_switch_id = 0
@@ -2776,6 +2789,7 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				st.ai_active_purpose = .None
 				st.ai_turn_profile_id = 0
 				st.ai_turn_mutations = 0
+				st.ai_turn_memory_writes = 0
 				st.pending_profile_switch_id = 0
 			}
 		case .Cover_Letter:
@@ -2986,6 +3000,7 @@ app_state_start_hunt :: proc(st: ^App_State) {
 		}
 		append(&existing_keys, fmt.tprintf("%s|%s", r.company, r.title))
 	}
+	sup_urls, sup_keys, _ := store.list_active_suppressed_memory(st.db_store, prof.id, context.temp_allocator)
 	resume_txt := effective_resume_scoring_text(st)
 	eff_target := effective_profile_target_role(prof^)
 	taste := st.profile_taste if st.has_profile_taste else model.Profile_Taste{
@@ -3011,6 +3026,8 @@ app_state_start_hunt :: proc(st: ^App_State) {
 		nil,
 		0,
 		st.blocklist_rules[:],
+		sup_urls,
+		sup_keys,
 	) {
 		st.hunt_streamed_saved_count = 0
 		set_owned_str(&st.hunt_active_target_label, eff_target if len(eff_target) > 0 else "saved sources", st.allocator)
@@ -3617,8 +3634,9 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 			src_updates := make([]store.Source_Status_Update, len(batch.source_outcomes), context.temp_allocator)
 			for so, i in batch.source_outcomes {
 				src_updates[i] = store.Source_Status_Update{
-					source_id  = so.source_id,
-					last_error = so.err_msg,
+					source_id     = so.source_id,
+					last_error    = so.err_msg,
+					posting_count = so.posting_count,
 				}
 			}
 			new_roles, new_sources, berr := store.apply_hunt_batch(
@@ -3724,10 +3742,15 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				st.pending_schedule_audit_id = 0
 				finish_scheduled_run(st, prof.id, sid, ck, nr, ns, outcome.stale_count, uerr)
 			} else if db.error_ok(uerr) {
-				if outcome.checked_count == 0 {
+				if outcome.checked_count == 0 && outcome.manual_check_count > 0 {
+					show_toast(st, "Verification gates blocked automatic checks", fmt.tprintf("%d %s require manual review in browser.", outcome.manual_check_count, "link" if outcome.manual_check_count == 1 else "links"), .Warning)
+				} else if outcome.checked_count == 0 {
 					show_toast(st, "Could not verify links (offline or blocked)", "Try again when connected to the network.", .Warning)
 				} else if outcome.stale_count > 0 {
-					show_toast(st, fmt.tprintf("Checked %d links - %d closed/stale", outcome.checked_count, outcome.stale_count), "Review and archive safely in Insights", .Warning)
+					title_s := fmt.tprintf("Checked %d links - %d closed/stale (%d manual check)", outcome.checked_count, outcome.stale_count, outcome.manual_check_count) if outcome.manual_check_count > 0 else fmt.tprintf("Checked %d links - %d closed/stale", outcome.checked_count, outcome.stale_count)
+					show_toast(st, title_s, "Review and archive safely in Insights", .Warning)
+				} else if outcome.manual_check_count > 0 {
+					show_toast(st, fmt.tprintf("Checked %d links - %d need manual check", outcome.checked_count, outcome.manual_check_count), "Open flagged sites in browser to verify.", .Info)
 				} else {
 					show_toast(st, fmt.tprintf("Checked %d links - all active", outcome.checked_count), "", .Success)
 				}
@@ -3741,22 +3764,44 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 	if outcome, ok := hunt.runner_poll_import_url(&st.hunt_runner); ok {
 		defer hunt.destroy_url_import_outcome(&outcome, st.allocator)
 		if pok && outcome.profile_id == prof.id && st.add_role_modal_open && st.add_role_fetch_gen == st.add_role_modal_gen {
-			if outcome.ok {
-				if len(outcome.role.company) > 0 { set_owned_str(&st.add_role_company_draft, outcome.role.company, st.allocator) }
-				if len(outcome.role.title) > 0 { set_owned_str(&st.add_role_title_draft, outcome.role.title, st.allocator) }
-				if len(outcome.role.comp_display) > 0 { set_owned_str(&st.add_role_comp_draft, outcome.role.comp_display, st.allocator) }
-				if len(outcome.role.location) > 0 { set_owned_str(&st.add_role_location_draft, outcome.role.location, st.allocator) }
-				if outcome.role.work_mode == .Hybrid { st.add_role_work_mode_idx = 1 } else if outcome.role.work_mode == .Onsite { st.add_role_work_mode_idx = 2 } else { st.add_role_work_mode_idx = 0 }
-				jd_parts := make([dynamic]string, 0, 4, context.temp_allocator)
-				if len(outcome.role.full_jd_mandate) > 0 { append(&jd_parts, outcome.role.full_jd_mandate) }
-				if len(outcome.role.full_jd_responsibilities) > 0 { append(&jd_parts, outcome.role.full_jd_responsibilities) }
-				if len(outcome.role.full_jd_requirements) > 0 { append(&jd_parts, outcome.role.full_jd_requirements) }
-				if len(outcome.role.full_jd_benefits) > 0 { append(&jd_parts, outcome.role.full_jd_benefits) }
-				if len(jd_parts) > 0 {
-					set_owned_str(&st.add_role_jd_draft, strings.join(jd_parts[:], "\n\n", context.temp_allocator), st.allocator)
+			if outcome.role.captcha_detected {
+				st.add_role_fetch_error = true
+				set_owned_str(&st.add_role_fetch_status, "This site showed a verification gate; enter fields manually below.", st.allocator)
+			} else if outcome.role.is_closed {
+				st.add_role_fetch_error = true
+				set_owned_str(&st.add_role_fetch_status, "This posting appears closed; review before saving.", st.allocator)
+			} else if !outcome.ok && outcome.role.needs_browser {
+				st.add_role_fetch_error = true
+				set_owned_str(&st.add_role_fetch_status, "This page requires a browser to load; enter fields manually below.", st.allocator)
+			} else if outcome.ok {
+				if outcome.role.needs_browser && len(strings.trim_space(outcome.role.title)) == 0 {
+					st.add_role_fetch_error = true
+					set_owned_str(&st.add_role_fetch_status, "This page requires a browser to load; enter fields manually below.", st.allocator)
+				} else {
+					if len(outcome.role.company) > 0 { set_owned_str(&st.add_role_company_draft, outcome.role.company, st.allocator) }
+					if len(outcome.role.title) > 0 { set_owned_str(&st.add_role_title_draft, outcome.role.title, st.allocator) }
+					if len(outcome.role.comp_display) > 0 { set_owned_str(&st.add_role_comp_draft, outcome.role.comp_display, st.allocator) }
+					if len(outcome.role.location) > 0 { set_owned_str(&st.add_role_location_draft, outcome.role.location, st.allocator) }
+					if outcome.role.work_mode == .Hybrid { st.add_role_work_mode_idx = 1 } else if outcome.role.work_mode == .Onsite { st.add_role_work_mode_idx = 2 } else { st.add_role_work_mode_idx = 0 }
+					jd_parts := make([dynamic]string, 0, 4, context.temp_allocator)
+					if len(outcome.role.full_jd_mandate) > 0 { append(&jd_parts, outcome.role.full_jd_mandate) }
+					if len(outcome.role.full_jd_responsibilities) > 0 { append(&jd_parts, outcome.role.full_jd_responsibilities) }
+					if len(outcome.role.full_jd_requirements) > 0 { append(&jd_parts, outcome.role.full_jd_requirements) }
+					if len(outcome.role.full_jd_benefits) > 0 { append(&jd_parts, outcome.role.full_jd_benefits) }
+					if len(jd_parts) > 0 {
+						set_owned_str(&st.add_role_jd_draft, strings.join(jd_parts[:], "\n\n", context.temp_allocator), st.allocator)
+					}
+					if len(strings.trim_space(outcome.role.hybrid_warnings)) > 0 {
+						st.add_role_fetch_error = false
+						set_owned_str(&st.add_role_fetch_status, fmt.tprintf("Prefilled from URL. Note: %s", outcome.role.hybrid_warnings), st.allocator)
+					} else if outcome.role.needs_browser {
+						st.add_role_fetch_error = true
+						set_owned_str(&st.add_role_fetch_status, "This page requires a browser to load full details; review fields below.", st.allocator)
+					} else {
+						st.add_role_fetch_error = false
+						set_owned_str(&st.add_role_fetch_status, "Prefilled from URL. Review fields and click Save Role.", st.allocator)
+					}
 				}
-				st.add_role_fetch_error = false
-				set_owned_str(&st.add_role_fetch_status, "Prefilled from URL. Review fields and click Save Role.", st.allocator)
 			} else {
 				st.add_role_fetch_error = true
 				msg := outcome.err_msg if len(outcome.err_msg) > 0 else "Could not extract details from URL. You can enter them manually below."
@@ -3835,6 +3880,7 @@ app_state_run_schedule_now :: proc(st: ^App_State, schedule_id: i64) -> bool {
 		}
 		append(&existing_keys, fmt.tprintf("%s|%s", r.company, r.title))
 	}
+	sup_urls, sup_keys, _ := store.list_active_suppressed_memory(st.db_store, prof.id, context.temp_allocator)
 	resume_txt := effective_resume_scoring_text(st)
 	eff_target := effective_profile_target_role(prof^)
 	taste := st.profile_taste if st.has_profile_taste else model.Profile_Taste{
@@ -3860,6 +3906,8 @@ app_state_run_schedule_now :: proc(st: ^App_State, schedule_id: i64) -> bool {
 		queries,
 		sched.id,
 		st.blocklist_rules[:],
+		sup_urls,
+		sup_keys,
 	) {
 		st.hunt_streamed_saved_count = 0
 		set_owned_str(&st.hunt_active_target_label, sched.name, st.allocator)

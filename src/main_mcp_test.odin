@@ -67,7 +67,7 @@ read_all_pipe :: proc(f: ^os.File, allocator := context.temp_allocator) -> strin
 }
 
 @(test)
-test_headless_mcp_server_36_tools_blocklist_and_taint :: proc(t: ^testing.T) {
+test_headless_mcp_server_38_tools_blocklist_and_taint :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
 	s, err := store.open_store(":memory:")
@@ -142,6 +142,9 @@ test_headless_mcp_server_36_tools_blocklist_and_taint :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(lines[0], "-32601"))
 		testing.expect(t, strings.contains(lines[1], `"protocolVersion":"2025-11-25"`))
 		testing.expect(t, strings.contains(lines[2], `"update_profile_search_prefs"`))
+		testing.expect(t, strings.contains(lines[2], `"search_discovery_memory"`))
+		testing.expect(t, strings.contains(lines[2], `"record_discovery_memory"`))
+		testing.expect_value(t, strings.count(lines[2], `"inputSchema":`), 38)
 		testing.expect(t, strings.contains(lines[3], `"isError":false`))
 		testing.expect(t, strings.contains(lines[4], `"isError":true`) && strings.contains(lines[4], "blocklist"))
 		testing.expect(t, strings.contains(lines[5], "untrusted_web_data"))

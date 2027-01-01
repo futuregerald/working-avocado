@@ -1083,6 +1083,7 @@ direct_run_prompt_with_tools :: proc(
 
 	total_tool_calls := 0
 	mutations_used := 0
+	memory_writes_used := 0
 	saw_untrusted_web := false
 	for round := 0; round <= eff_rounds; round += 1 {
 		if cancel_flag != nil && sync.atomic_load(cancel_flag) {
@@ -1218,7 +1219,20 @@ direct_run_prompt_with_tools :: proc(
 			if is_untrusted_web_tool(tc.name) {
 				saw_untrusted_web = true
 			}
-			if is_mutation_tool(tc.name) {
+			if tc.name == "record_discovery_memory" {
+				if memory_writes_used >= MAX_DISCOVERY_MEMORY_WRITES_PER_TURN {
+					wrapped := wrap_untrusted_web_data("Discovery memory write skipped: maximum 16 writes per turn reached", tc.name, context.allocator)
+					append(&history, Chat_Message{
+						role          = .Tool,
+						content       = wrapped,
+						tool_call_id  = strings.clone(tc.id, context.allocator),
+						tool_name     = strings.clone(tc.name, context.allocator),
+						tool_is_error = true,
+					})
+					continue
+				}
+				memory_writes_used += 1
+			} else if is_mutation_tool(tc.name) {
 				if mutations_used >= MAX_MUTATIONS_PER_TURN {
 					wrapped := wrap_untrusted_web_data("Mutation skipped: maximum 8 mutations per turn reached", tc.name, context.allocator)
 					append(&history, Chat_Message{

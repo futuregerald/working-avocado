@@ -62,8 +62,10 @@ test_mcp_server_jsonrpc_handshake_tools_and_errors :: proc(t: ^testing.T) {
 	sc := jnet.json_scanner_init(r_list)
 	testing.expect(t, jnet.json_skip_value(&sc) && !sc.err && jnet.json_at_end(&sc))
 	testing.expect(t, strings.contains(r_list, `"update_profile_search_prefs"`))
+	testing.expect(t, strings.contains(r_list, `"search_discovery_memory"`))
+	testing.expect(t, strings.contains(r_list, `"record_discovery_memory"`))
 	testing.expect(t, strings.contains(r_list, `"list_roles"`))
-	testing.expect_value(t, strings.count(r_list, `"inputSchema":`), 36)
+	testing.expect_value(t, strings.count(r_list, `"inputSchema":`), 38)
 
 	r_call, has_call := mcp_handle_jsonrpc_line(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_roles","arguments":{"stage":"Offer"}}}`, mcp_test_tool_handler, &st, context.allocator)
 	defer if len(r_call) > 0 { delete(r_call) }

@@ -36,7 +36,8 @@ is_mutation_tool :: proc(name: string) -> bool {
 	     "import_role_from_url",
 	     "update_agent_instructions",
 	     "run_stale_link_audit",
-	     "update_profile_search_prefs":
+	     "update_profile_search_prefs",
+	     "record_discovery_memory":
 		return true
 	}
 	return false
@@ -58,7 +59,7 @@ is_sensitive_mutation_tool :: proc(name: string) -> bool {
 }
 
 app_read_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
-	defs := make([]Tool_Def, 9, allocator)
+	defs := make([]Tool_Def, 10, allocator)
 	defs[0] = Tool_Def{
 		name              = "list_roles",
 		description       = "List roles in the active workspace with optional stage, fit, work_mode, or text filter.",
@@ -104,11 +105,16 @@ app_read_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
 		description       = "Get active profile's custom agent instructions, attachment filename metadata (never full local paths or secrets), enabled blocklist rules, and saved job sources.",
 		input_schema_json = `{"type":"object","properties":{}}`,
 	}
+	defs[9] = Tool_Def{
+		name              = "search_discovery_memory",
+		description       = "Search profile-scoped discovery memory: checked non-board leads, evaluated/rejected/held/closed roles, tracked roles, due held roles, and due careers URLs for rotation.",
+		input_schema_json = `{"type":"object","properties":{"query":{"type":"string"},"due_days":{"type":"integer"},"limit":{"type":"integer"}}}`,
+	}
 	return defs
 }
 
 app_mutation_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
-	defs := make([]Tool_Def, 21, allocator)
+	defs := make([]Tool_Def, 22, allocator)
 	defs[0] = Tool_Def{
 		name              = "set_role_stage",
 		description       = "Move a role to Up Next, Applied, Interviewing, or Offer (lookup by role_id or company).",
@@ -171,8 +177,8 @@ app_mutation_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_De
 	}
 	defs[12] = Tool_Def{
 		name              = "manage_job_source",
-		description       = "Add, enable, disable, or delete a job discovery source (ashby, greenhouse, lever, hn_algolia, careers_url, rss_blog).",
-		input_schema_json = `{"type":"object","properties":{"action":{"type":"string","enum":["add","enable","disable","delete"]},"source_id":{"type":"integer"},"kind":{"type":"string","enum":["ashby","greenhouse","lever","hn_algolia","careers_url","rss_blog"]},"slug_or_url":{"type":"string"},"label":{"type":"string"}},"required":["action"]}`,
+		description       = "Add, enable, disable, or delete a job discovery source (ashby, greenhouse, lever, smartrecruiters, workable, recruitee, pinpoint, hn_algolia, careers_url, rss_blog).",
+		input_schema_json = `{"type":"object","properties":{"action":{"type":"string","enum":["add","enable","disable","delete"]},"source_id":{"type":"integer"},"kind":{"type":"string","enum":["ashby","greenhouse","lever","smartrecruiters","workable","recruitee","pinpoint","hn_algolia","careers_url","rss_blog"]},"slug_or_url":{"type":"string"},"label":{"type":"string"}},"required":["action"]}`,
 	}
 	defs[13] = Tool_Def{
 		name              = "configure_schedule",
@@ -196,7 +202,7 @@ app_mutation_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_De
 	}
 	defs[17] = Tool_Def{
 		name              = "import_role_from_url",
-		description       = "Fetch and extract a public HTTPS Ashby, Greenhouse, Lever, or company careers URL with SSRF protection, check blocklist/dedupe, score fit, and save to SQLite.",
+		description       = "Fetch and extract a public HTTPS Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, Pinpoint, or company careers URL with SSRF protection and JSON-LD/CAPTCHA/closed checks, check blocklist/dedupe, score fit, and save to SQLite.",
 		input_schema_json = `{"type":"object","properties":{"url":{"type":"string"},"stage":{"type":"string","enum":["Up Next","Applied","Interviewing","Offer"]},"company_override":{"type":"string"},"title_override":{"type":"string"}},"required":["url"]}`,
 	}
 	defs[18] = Tool_Def{
@@ -213,6 +219,11 @@ app_mutation_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_De
 		name              = "update_profile_search_prefs",
 		description       = "Save or update the active profile's target role, preferred location or work mode, and minimum compensation floor (also syncing scoring taste).",
 		input_schema_json = `{"type":"object","properties":{"target_role":{"type":"string"},"target_location":{"type":"string"},"target_min_comp":{"type":"string"}}}`,
+	}
+	defs[21] = Tool_Def{
+		name              = "record_discovery_memory",
+		description       = "Record a checked non-board lead (kind='lead') or an evaluated/rejected/held/closed role (kind='role') in profile-scoped discovery memory with optional cooldown recheck_days.",
+		input_schema_json = `{"type":"object","properties":{"kind":{"type":"string","enum":["lead","role"]},"lead_key":{"type":"string"},"channel":{"type":"string"},"source":{"type":"string"},"title":{"type":"string"},"url":{"type":"string"},"summary":{"type":"string"},"companies_mentioned":{"type":"string"},"company":{"type":"string"},"status":{"type":"string","enum":["rejected","held_reach","held_runner_up","closed"]},"reason":{"type":"string"},"recheck_days":{"type":"integer"}},"required":["kind"]}`,
 	}
 	return defs
 }

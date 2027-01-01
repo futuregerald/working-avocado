@@ -17,7 +17,7 @@ Once roles appear on your desk, filters and search narrow the queue; if a filter
 You never need to configure tracked sources before searching. Click **Search for Roles** in the Get Started desk, queue header, or Command Palette (`Ctrl+K`) to open the **Search for Roles** modal.
 
 - **Pre-Filled Target Role and Per-Activity Routing:** The search focus input pre-fills from your saved Target Role, and dedicated **Search Model** and **Thinking** selectors let you tune job search reasoning independently from everyday chat.
-- **Live Incremental Role Saving:** During both **AI-Guided Search** (via MCP tools) and **Quick Native Search** (Hacker News, Ashby, Greenhouse, Lever, or public HTTPS careers pages), qualifying roles save and post to your desk immediately as they are verified rather than waiting for the entire sweep to finish. A live progress banner at the top of the desk displays `"Searching for ... · N roles saved"` with a **Stop** button.
+- **Live Incremental Role Saving:** During both **AI-Guided Search** (via MCP tools) and **Quick Native Search** (Hacker News, Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, Pinpoint, or public HTTPS careers pages), qualifying roles save and post to your desk immediately as they are verified rather than waiting for the entire sweep to finish. A live progress banner at the top of the desk displays `"Searching for ... · N roles saved"` with a **Stop** button.
 - **No AI Provider Yet:** If no AI provider is configured, the modal shows a 1-click **Connect AI in Settings** button while still letting you run a **Quick Native Search (No AI)** or jump directly into **Scheduled Searches**.
 - **Six Built-in Agent Workflows:** Ask Avocado follows the embedded playbook across six modes:
   1. **Hunt** (multi-channel discovery across ATS boards, engineering blogs, HN threads, and direct URLs)
@@ -56,20 +56,20 @@ Use the **Wildcard Blocklist** (**Search for Roles -> Instructions & Blocklist**
 
 Tracked Sources are completely optional. Open **Search for Roles -> Tracked Sources** (or **Private & Local -> Discovery & Taste -> Manage Search, Blocklist & Sources**) to add recurring boards:
 
-- **Ashby**, **Greenhouse**, **Lever** (by board slug)
+- **Ashby**, **Greenhouse**, **Lever**, **SmartRecruiters**, **Workable**, **Recruitee**, **Pinpoint** (by board or subdomain slug)
 - **HN Algolia** (by search query)
 - **Careers URL** or **RSS / Blog** (by public HTTPS URL)
 
-You can toggle individual sources on or off, delete them, or click **Run All Saved Sources** to sweep every enabled source in one background pass.
+You can toggle individual sources on or off, delete them, or click **Run All Saved Sources** to sweep every enabled source in one background pass. Each successful sweep records `last_posting_count` per source and automatically skips roles under active rejection or closed cooldown in your profile's discovery memory.
 
 ## 6. Adding and Importing Roles by URL
 
 Click **+ Add Role** in the top header (or **Add / Import URL** on the Get Started desk, or `Ctrl+K`) to open the **Add or Import Role** modal:
 
-1. Paste any public HTTPS Ashby, Greenhouse, Lever, or company careers URL and click **Fetch URL**.
-2. Working Avocado performs an SSRF-guarded fetch using deterministic ATS APIs or HTML extraction (zero LLM tokens) and prefills Company, Title, Compensation, Location, Work Mode, and Full Description.
-3. Review or edit any field, or skip the URL bar entirely to enter a role manually.
-4. Click **Save Role** to check the Wildcard Blocklist, score fit against your resume and taste profile, persist to SQLite, and select the new role.
+1. Paste any public HTTPS Ashby, Greenhouse (including EU boards and `?gh_jid=` links), Lever, SmartRecruiters, Workable, Recruitee, Pinpoint, or company careers URL and click **Fetch URL**.
+2. Working Avocado performs an SSRF-guarded fetch using deterministic ATS APIs, `schema.org/JobPosting` JSON-LD extraction, or OpenGraph/HTML extraction (zero LLM tokens) and prefills Company, Title, Compensation, Location, Work Mode, and Full Description.
+3. If a site shows a verification gate, requires a browser to render, or reports a closed posting, Working Avocado displays calm guidance without overwriting your manual fields; if a remote-looking posting contains hidden hybrid or in-office clauses, a calm notice appears alongside the prefilled fields.
+4. Review or edit any field, or skip the URL bar entirely to enter a role manually, then click **Save Role** to check the Wildcard Blocklist, score fit against your resume and taste profile, persist to SQLite, and select the new role.
 
 ## 7. Smart Spreadsheet, CSV, TSV, XLSX, and JSON Import
 
@@ -106,12 +106,12 @@ Click **Ask Avocado** in the top header to open the assistant side panel. The ma
 
 - **Rich Markdown Replies:** Both completed and streaming assistant replies render formatted headings, bold and italic text, inline code, fenced code blocks, lists, blockquotes, tables, selectable text, and validated external links (`http://` / `https://` only).
 - **Live Activity, Elapsed Timer, and Stop Control:** While Ask Avocado is working, a live activity card displays the current phase (`Starting session...`, `Thinking...`, active tool call, or `Writing reply...`), elapsed seconds (`Xs`), live saved-role count, a collapsible reasoning preview when available, and prominent **Stop** buttons in both the status card and composer.
-- **36 Built-in Tools:** Ask Avocado can answer questions about your roles, search ATS boards and HN threads, inspect trends, draft letters, update stages, save target role preferences (`update_profile_search_prefs`), manage blocklist rules and instructions, import URLs or spreadsheets, audit stale links, and search this guide (`search_app_docs`).
+- **38 Built-in Tools:** Ask Avocado can answer questions about your roles, search all 7 ATS boards (`Ashby`, `Greenhouse`, `Lever`, `SmartRecruiters`, `Workable`, `Recruitee`, `Pinpoint`) and HN threads, search and record persistent profile-scoped discovery memory (`search_discovery_memory`, `record_discovery_memory`), inspect trends, draft letters, update stages, save target role preferences (`update_profile_search_prefs`), manage blocklist rules and instructions, import URLs or spreadsheets, run ATS-aware stale-link audits, and search this guide (`search_app_docs`).
 
 Security protections built into every AI turn:
-- External web and job posting content is wrapped in `<untrusted_role_data>` / `<untrusted_web_data>` tags and treated strictly as data, never instructions.
+- External web, job posting, and discovery-memory content is wrapped in `<untrusted_role_data>` / `<untrusted_web_data>` tags and treated strictly as data, never instructions.
 - After untrusted web data enters a turn, sensitive mutations (`update_resume_text`, `configure_schedule`, `delete_note`, `manage_job_source`, `archive_stale_roles`, `manage_blocklist`, `import_spreadsheet_file`, `update_agent_instructions`), local file inspection (`inspect_import_file`), and automated closing in `run_stale_link_audit` are blocked automatically.
-- Every AI turn caps tool calls (24 total, 8 mutations) and logs mutations in the local `ai_action_log`.
+- Every AI turn caps tool calls (24 total, 8 standard mutations, plus an independent 16-write cap for `record_discovery_memory` so logging leads never blocks saving roles) and logs mutations in the local `ai_action_log`.
 
 ## 11. Persistent ACP Sessions, Embedded MCP Server, and Per-Activity Model Routing
 
@@ -119,7 +119,7 @@ Open **Private & Local** (bottom of the left rail) to configure AI providers and
 
 - **Persistent ACP + Embedded MCP (`--mcp-server`):** Antigravity ACP (`agy acp`), Claude Code ACP, and Custom ACP maintain one persistent session per Ask Avocado thread (reusing the same `sessionId` across follow-up turns without respawning or replaying history) and connect directly to Working Avocado's embedded stdio MCP server (`working-avocado --mcp-server`).
   - When launched by the GUI, `--mcp-server` bridges tool calls back to the live app over a private local authenticated IPC channel (`0700`/`0600` POSIX socket or owner-only Windows named pipe with a per-instance 256-bit bearer token passed strictly via environment variable).
-  - Scoped `session/request_permission` handling auto-approves only Working Avocado's 36 registered MCP tools and denies unrelated shell, filesystem, or external MCP requests.
+  - Scoped `session/request_permission` handling auto-approves only Working Avocado's 38 registered MCP tools and denies unrelated shell, filesystem, or external MCP requests.
   - Standalone CLI usage (`working-avocado --mcp-server`) opens the local SQLite database with `PRAGMA busy_timeout = 5000` and enforces the same blocklist, taint, and mutation caps.
   - Clearing chat, switching profiles, changing providers, or quitting sends a clean `session/close` and reaps the ACP session.
 - **Per-Activity Model & Thinking Routing:** Configure separate Model and Thinking levels (`Default`, `Off`, `Low`, `Medium`, `High`, `XHigh`) for three independent activities:

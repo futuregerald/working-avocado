@@ -129,8 +129,8 @@ discovery_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
 	defs := make([]Tool_Def, 6, allocator)
 	defs[0] = Tool_Def{
 		name              = "search_ats_board",
-		description       = "Fetch open job postings from an Ashby, Greenhouse, or Lever company board.",
-		input_schema_json = `{"type":"object","properties":{"kind":{"type":"string","enum":["ashby","greenhouse","lever"]},"slug":{"type":"string"}},"required":["kind","slug"]}`,
+		description       = "Fetch open job postings from an Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, or Pinpoint company board.",
+		input_schema_json = `{"type":"object","properties":{"kind":{"type":"string","enum":["ashby","greenhouse","lever","smartrecruiters","workable","recruitee","pinpoint"]},"slug":{"type":"string"}},"required":["kind","slug"]}`,
 	}
 	defs[1] = Tool_Def{
 		name              = "search_hn_threads",
@@ -139,12 +139,12 @@ discovery_tool_defs :: proc(allocator := context.temp_allocator) -> []Tool_Def {
 	}
 	defs[2] = Tool_Def{
 		name              = "fetch_job_description",
-		description       = "Fetch and extract structured job description text from an HTTPS job posting URL.",
+		description       = "Fetch and extract structured job description text, JSON-LD metadata, and platform/CAPTCHA/closed/hybrid signals from an HTTPS job posting URL.",
 		input_schema_json = `{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}`,
 	}
 	defs[3] = Tool_Def{
 		name              = "discover_company_sources",
-		description       = "Inspect an HTTPS company blog or careers page to discover Ashby, Greenhouse, Lever, or careers URLs.",
+		description       = "Inspect an HTTPS company blog or careers page to discover Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, Pinpoint, or careers URLs.",
 		input_schema_json = `{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}`,
 	}
 	defs[4] = Tool_Def{

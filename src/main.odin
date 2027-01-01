@@ -358,6 +358,7 @@ run_scheduled_cli :: proc(
 				dns_resolver_user = dns_user,
 			}
 
+			sup_urls, sup_keys, _ := store.list_active_suppressed_memory(s, prof.id, context.temp_allocator)
 			started_at := eff_now
 			eff_target := strings.trim_space(prof.target_role) if len(strings.trim_space(prof.target_role)) > 0 else prof.subtitle
 			batch := hunt.run_hunt_sync(
@@ -373,6 +374,10 @@ run_scheduled_cli :: proc(
 				sched.id,
 				context.allocator,
 				bl_rules,
+				nil,
+				nil,
+				sup_urls,
+				sup_keys,
 			)
 			for i in 0 ..< len(existing_roles) {
 				model.destroy_role(&existing_roles[i])
@@ -382,8 +387,9 @@ run_scheduled_cli :: proc(
 			src_updates := make([]store.Source_Status_Update, len(batch.source_outcomes), context.temp_allocator)
 			for oc, idx in batch.source_outcomes {
 				src_updates[idx] = store.Source_Status_Update{
-					source_id  = oc.source_id,
-					last_error = oc.err_msg,
+					source_id     = oc.source_id,
+					last_error    = oc.err_msg,
+					posting_count = oc.posting_count,
 				}
 			}
 

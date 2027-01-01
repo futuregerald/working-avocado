@@ -22,9 +22,10 @@ MCP_Turn_State :: struct {
 	turn_gen:          u64,
 	profile_id:        i64,
 	saw_untrusted_web: bool,
-	total_calls:       int,
-	mutations_used:    int,
-	roles_saved:       int,
+	total_calls:        int,
+	mutations_used:     int,
+	memory_writes_used: int,
+	roles_saved:        int,
 	hybrid_exec:       ai.Tool_Executor,
 	cancel_flag:       ^bool,
 }
@@ -64,6 +65,7 @@ mcp_turn_begin :: proc(
 	st.mcp_turn.saw_untrusted_web = false
 	st.mcp_turn.total_calls = 0
 	st.mcp_turn.mutations_used = 0
+	st.mcp_turn.memory_writes_used = 0
 	st.mcp_turn.roles_saved = 0
 	st.mcp_turn.cancel_flag = cancel_flag
 	st.mcp_turn.hybrid_exec = make_hybrid_app_tool_executor(st, disc_ctx)
@@ -162,7 +164,16 @@ app_mcp_ipc_handle_line :: proc(
 			content  = "Tool call limit reached for this turn",
 		}, allocator)
 	}
-	if ai.is_mutation_tool(req.tool_name) && st.mcp_turn.mutations_used >= ai.MAX_MUTATIONS_PER_TURN {
+	if req.tool_name == "record_discovery_memory" {
+		if st.mcp_turn.memory_writes_used >= ai.MAX_DISCOVERY_MEMORY_WRITES_PER_TURN {
+			sync.mutex_unlock(&st.mcp_turn.mu)
+			return ai.mcp_encode_ipc_response(ai.MCP_IPC_Response{
+				ok       = true,
+				is_error = true,
+				content  = "Discovery memory write blocked: maximum 16 writes per turn reached",
+			}, allocator)
+		}
+	} else if ai.is_mutation_tool(req.tool_name) && st.mcp_turn.mutations_used >= ai.MAX_MUTATIONS_PER_TURN {
 		sync.mutex_unlock(&st.mcp_turn.mu)
 		return ai.mcp_encode_ipc_response(ai.MCP_IPC_Response{
 			ok       = true,
@@ -194,7 +205,9 @@ app_mcp_ipc_handle_line :: proc(
 	woke_role_save := false
 	if !res.is_error {
 		sync.mutex_lock(&st.mcp_turn.mu)
-		if ai.is_mutation_tool(req.tool_name) {
+		if req.tool_name == "record_discovery_memory" {
+			st.mcp_turn.memory_writes_used += 1
+		} else if ai.is_mutation_tool(req.tool_name) {
 			st.mcp_turn.mutations_used += 1
 		}
 		if (req.tool_name == "create_role" || req.tool_name == "import_role_from_url") &&

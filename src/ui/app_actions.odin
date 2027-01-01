@@ -50,6 +50,7 @@ Tool_Dispatch_Bridge :: struct {
 	has_pending_stale_updates:  bool,
 	pending_stale_updates:      []model.Stale_Audit_Update,
 	pending_stale_checked:      int,
+	pending_stale_manual_check: int,
 }
 
 @(private="file")
@@ -86,6 +87,7 @@ clear_bridge_stashed_locked :: proc(b: ^Tool_Dispatch_Bridge) {
 		delete(b.pending_stale_updates, b.allocator)
 		b.pending_stale_updates = nil
 		b.pending_stale_checked = 0
+		b.pending_stale_manual_check = 0
 		b.has_pending_stale_updates = false
 	}
 }
@@ -600,7 +602,12 @@ execute_app_tool_sync :: proc(
 	}
 	profile_id := prof.id
 
-	if ai.is_mutation_tool(call.name) {
+	if call.name == "record_discovery_memory" {
+		if st.ai_turn_memory_writes >= ai.MAX_DISCOVERY_MEMORY_WRITES_PER_TURN {
+			audit_log(st, profile_id, call, "turn", 0, "Blocked discovery memory write: per-turn limit (16) reached", "blocked")
+			return tool_err(call, "Discovery memory write blocked: maximum 16 writes per turn reached", allocator)
+		}
+	} else if ai.is_mutation_tool(call.name) {
 		if st.ai_turn_mutations >= ai.MAX_MUTATIONS_PER_TURN {
 			audit_log(st, profile_id, call, "turn", 0, "Blocked mutation: per-turn limit (8) reached", "blocked")
 			return tool_err(call, "Mutation blocked: maximum 8 mutations per turn reached", allocator)
@@ -1267,15 +1274,8 @@ execute_app_tool_sync :: proc(
 			}
 			k := model.job_source_kind_from_label(kind_s)
 			trimmed_su := strings.trim_space(slug_url)
-			if k == .Ashby || k == .Greenhouse || k == .Lever {
-				if !hunt.validate_board_slug(trimmed_su) {
-					return tool_err(call, "Invalid ATS board slug", allocator)
-				}
-			} else if k == .Careers_URL || k == .RSS_Blog {
-				gerr, gmsg, _, _ := ai.validate_web_fetch_url_static(trimmed_su)
-				if gerr != .None {
-					return tool_err(call, gmsg if len(gmsg) > 0 else "Invalid source URL", allocator)
-				}
+			if vmsg, vok := validate_job_source_input(k, trimmed_su); !vok {
+				return tool_err(call, vmsg, allocator)
 			}
 			lbl, _ := arg_str(&args, "label")
 			sid, _, serr := store.upsert_job_source(st.db_store, profile_id, model.Job_Source{
@@ -1543,6 +1543,176 @@ execute_app_tool_sync :: proc(
 		strings.write_string(&sb, `]}`)
 		return tool_ok(call, strings.to_string(sb), "", allocator)
 
+	case "search_discovery_memory":
+		query_s, _ := arg_str(&args, "query")
+		due_v, has_due := arg_i64(&args, "due_days")
+		lim_v, has_lim := arg_i64(&args, "limit")
+		due_days := int(clamp(due_v, 1, 365)) if has_due else 7
+		limit := int(clamp(lim_v, 1, 50)) if has_lim else 25
+
+		sr, serr := store.search_discovery_memory(st.db_store, profile_id, query_s, limit, context.temp_allocator)
+		if !db.error_ok(serr) {
+			return tool_err(call, "Failed to search discovery memory", allocator)
+		}
+		due_held, herr := store.list_due_held_memory(st.db_store, profile_id, limit, context.temp_allocator)
+		if !db.error_ok(herr) {
+			return tool_err(call, "Failed to list due held roles", allocator)
+		}
+		due_careers, cerr := store.list_due_careers_sources(st.db_store, profile_id, due_days, limit, context.temp_allocator)
+		if !db.error_ok(cerr) {
+			return tool_err(call, "Failed to list due careers sources", allocator)
+		}
+
+		sb: strings.Builder
+		strings.builder_init_len_cap(&sb, 0, 2048, context.temp_allocator)
+		strings.write_string(&sb, `{"leads":[`)
+		for ld, i in sr.leads {
+			if i > 0 { strings.write_byte(&sb, ',') }
+			strings.write_byte(&sb, '{')
+			jnet.json_write_int_field(&sb, "id", ld.id, false)
+			jnet.json_write_string_field(&sb, "lead_key", ai.neutralize_web_data_tags(ld.lead_key), true)
+			jnet.json_write_string_field(&sb, "channel", ai.neutralize_web_data_tags(ld.channel), true)
+			jnet.json_write_string_field(&sb, "source", ai.neutralize_web_data_tags(ld.source), true)
+			jnet.json_write_string_field(&sb, "title", ai.neutralize_web_data_tags(ld.title), true)
+			jnet.json_write_string_field(&sb, "url", ai.neutralize_web_data_tags(ld.url), true)
+			jnet.json_write_string_field(&sb, "summary", ai.neutralize_web_data_tags(ld.summary), true)
+			jnet.json_write_string_field(&sb, "companies_mentioned", ai.neutralize_web_data_tags(ld.companies_mentioned), true)
+			jnet.json_write_string_field(&sb, "checked_at", ld.checked_at, true)
+			strings.write_byte(&sb, '}')
+		}
+		strings.write_string(&sb, `],"memory_roles":[`)
+		for mr, i in sr.memory_roles {
+			if i > 0 { strings.write_byte(&sb, ',') }
+			strings.write_byte(&sb, '{')
+			jnet.json_write_int_field(&sb, "id", mr.id, false)
+			jnet.json_write_string_field(&sb, "canonical_key", ai.neutralize_web_data_tags(mr.canonical_key), true)
+			jnet.json_write_string_field(&sb, "company", ai.neutralize_web_data_tags(mr.company), true)
+			jnet.json_write_string_field(&sb, "title", ai.neutralize_web_data_tags(mr.title), true)
+			jnet.json_write_string_field(&sb, "url", ai.neutralize_web_data_tags(mr.url), true)
+			jnet.json_write_string_field(&sb, "status", model.discovery_memory_status_label(mr.status), true)
+			jnet.json_write_string_field(&sb, "reason", ai.neutralize_web_data_tags(mr.reason), true)
+			jnet.json_write_string_field(&sb, "recheck_after", mr.recheck_after, true)
+			jnet.json_write_string_field(&sb, "evaluated_at", mr.evaluated_at, true)
+			strings.write_byte(&sb, '}')
+		}
+		strings.write_string(&sb, `],"tracked_roles":[`)
+		for tr, i in sr.tracked_roles {
+			if i > 0 { strings.write_byte(&sb, ',') }
+			strings.write_byte(&sb, '{')
+			jnet.json_write_int_field(&sb, "id", tr.id, false)
+			jnet.json_write_string_field(&sb, "company", ai.neutralize_web_data_tags(tr.company), true)
+			jnet.json_write_string_field(&sb, "title", ai.neutralize_web_data_tags(tr.title), true)
+			jnet.json_write_string_field(&sb, "apply_url", ai.neutralize_web_data_tags(tr.apply_url), true)
+			jnet.json_write_string_field(&sb, "stage", model.stage_label(tr.stage), true)
+			jnet.json_write_bool_field(&sb, "is_stale", tr.is_stale, true)
+			strings.write_byte(&sb, '}')
+		}
+		strings.write_string(&sb, `],"due_held_roles":[`)
+		for dh, i in due_held {
+			if i > 0 { strings.write_byte(&sb, ',') }
+			strings.write_byte(&sb, '{')
+			jnet.json_write_int_field(&sb, "id", dh.id, false)
+			jnet.json_write_string_field(&sb, "company", ai.neutralize_web_data_tags(dh.company), true)
+			jnet.json_write_string_field(&sb, "title", ai.neutralize_web_data_tags(dh.title), true)
+			jnet.json_write_string_field(&sb, "url", ai.neutralize_web_data_tags(dh.url), true)
+			jnet.json_write_string_field(&sb, "status", model.discovery_memory_status_label(dh.status), true)
+			jnet.json_write_string_field(&sb, "reason", ai.neutralize_web_data_tags(dh.reason), true)
+			jnet.json_write_string_field(&sb, "recheck_after", dh.recheck_after, true)
+			strings.write_byte(&sb, '}')
+		}
+		strings.write_string(&sb, `],"due_careers_sources":[`)
+		for dc, i in due_careers {
+			if i > 0 { strings.write_byte(&sb, ',') }
+			strings.write_byte(&sb, '{')
+			jnet.json_write_int_field(&sb, "id", dc.id, false)
+			jnet.json_write_string_field(&sb, "slug_or_url", ai.neutralize_web_data_tags(dc.slug_or_url), true)
+			jnet.json_write_string_field(&sb, "label", ai.neutralize_web_data_tags(dc.label), true)
+			jnet.json_write_string_field(&sb, "last_checked_at", dc.last_checked_at, true)
+			jnet.json_write_int_field(&sb, "last_posting_count", i64(dc.last_posting_count), true)
+			strings.write_byte(&sb, '}')
+		}
+		strings.write_string(&sb, `]}`)
+		wrapped := ai.wrap_untrusted_web_data(strings.to_string(sb), "discovery_memory", context.temp_allocator)
+		return tool_ok(call, wrapped, "", allocator)
+
+	case "record_discovery_memory":
+		kind_s, has_k := arg_str(&args, "kind")
+		if !has_k {
+			return tool_err(call, "kind is required (lead or role)", allocator)
+		}
+		kind_l := strings.to_lower(strings.trim_space(kind_s), context.temp_allocator)
+		raw_url, _ := arg_str(&args, "url")
+		clean_url := strings.trim_space(raw_url)
+		if len(clean_url) > 0 {
+			if len(clean_url) > 1024 {
+				return tool_err(call, "url exceeds maximum length (1024 bytes)", allocator)
+			}
+			gerr, gmsg, _, _ := ai.validate_web_fetch_url_static(clean_url)
+			if gerr != .None {
+				return tool_err(call, gmsg if len(gmsg) > 0 else "url must be a valid public https:// URL", allocator)
+			}
+		}
+
+		switch kind_l {
+		case "lead":
+			lk_s, _ := arg_str(&args, "lead_key")
+			ch_s, _ := arg_str(&args, "channel")
+			src_s, _ := arg_str(&args, "source")
+			tit_s, _ := arg_str(&args, "title")
+			sum_s, _ := arg_str(&args, "summary")
+			comp_s, _ := arg_str(&args, "companies_mentioned")
+			lead := model.Discovery_Lead{
+				lead_key            = hunt.sanitize_untrusted_text(lk_s, 256, false, context.temp_allocator),
+				channel             = hunt.sanitize_untrusted_text(ch_s, 64, false, context.temp_allocator),
+				source              = hunt.sanitize_untrusted_text(src_s, 120, false, context.temp_allocator),
+				title               = hunt.sanitize_untrusted_text(tit_s, 200, false, context.temp_allocator),
+				url                 = clean_url,
+				summary             = hunt.sanitize_untrusted_text(sum_s, 512, false, context.temp_allocator),
+				companies_mentioned = hunt.sanitize_untrusted_text(comp_s, 512, false, context.temp_allocator),
+			}
+			lid, ins, lerr := store.upsert_discovery_lead(st.db_store, profile_id, lead)
+			if !db.error_ok(lerr) {
+				return tool_err(call, "Failed to record discovery lead (provide lead_key, url, or title)", allocator)
+			}
+			st.ai_turn_memory_writes += 1
+			pill_lbl := lead.source if len(lead.source) > 0 else (lead.channel if len(lead.channel) > 0 else "web")
+			pill := fmt.tprintf("Recorded discovery lead (%s)", pill_lbl)
+			audit_log(st, profile_id, call, "discovery_lead", lid, pill, "ok")
+			return tool_ok(call, fmt.tprintf(`{{"ok":true,"kind":"lead","lead_id":%d,"inserted":%v}}`, lid, ins), pill, allocator)
+
+		case "role":
+			st_s, has_st := arg_str(&args, "status")
+			st_enum, st_ok := model.discovery_memory_status_from_label(st_s)
+			if !has_st || !st_ok {
+				return tool_err(call, "Invalid status; expected rejected, held_reach, held_runner_up, or closed", allocator)
+			}
+			comp_s, _ := arg_str(&args, "company")
+			tit_s, _ := arg_str(&args, "title")
+			rsn_s, _ := arg_str(&args, "reason")
+			days_v, has_days := arg_i64(&args, "recheck_days")
+			eff_days := int(clamp(days_v, 1, 365)) if (has_days && days_v > 0) else 0
+			entry := model.Discovery_Memory_Entry{
+				company = hunt.sanitize_untrusted_text(comp_s, 120, false, context.temp_allocator),
+				title   = hunt.sanitize_untrusted_text(tit_s, 180, false, context.temp_allocator),
+				url     = clean_url,
+				status  = st_enum,
+				reason  = hunt.sanitize_untrusted_text(rsn_s, 512, false, context.temp_allocator),
+			}
+			mid, ins, merr := store.upsert_discovery_memory(st.db_store, profile_id, entry, eff_days)
+			if !db.error_ok(merr) {
+				return tool_err(call, "Failed to record role memory (provide url or company and title)", allocator)
+			}
+			st.ai_turn_memory_writes += 1
+			lbl := model.discovery_memory_status_label(st_enum)
+			pill_target := entry.company if len(entry.company) > 0 else "role"
+			pill := fmt.tprintf("Recorded %s memory (%s)", lbl, pill_target)
+			audit_log(st, profile_id, call, "discovery_memory", mid, pill, "ok")
+			return tool_ok(call, fmt.tprintf(`{{"ok":true,"kind":"role","memory_id":%d,"status":"%s","inserted":%v}}`, mid, lbl, ins), pill, allocator)
+
+		case:
+			return tool_err(call, "Invalid kind; expected lead or role", allocator)
+		}
+
 	case "manage_blocklist":
 		act, _ := arg_str(&args, "action")
 		act_l := strings.to_lower(strings.trim_space(act), context.temp_allocator)
@@ -1754,13 +1924,29 @@ execute_app_tool_sync :: proc(
 			for i in 0 ..< len(f_srcs) { model.destroy_job_source(&f_srcs[i], context.allocator) }
 			if len(f_srcs) > 0 { delete(f_srcs, context.allocator) }
 			if !f_ok {
-				msg := f_err if len(f_err) > 0 else "Could not extract role from URL"
-				res_e, pl_e := tool_err(call, msg, allocator)
+				if f_dr.captcha_detected || f_dr.is_closed || f_dr.needs_browser {
+					if len(f_err) > 0 { delete(f_err, context.allocator) }
+					dr = f_dr
+				} else {
+					hunt.destroy_discovered_role(&f_dr, context.allocator)
+					msg := f_err if len(f_err) > 0 else "Could not extract role from URL"
+					res_e, pl_e := tool_err(call, msg, allocator)
+					if len(f_err) > 0 { delete(f_err, context.allocator) }
+					return res_e, pl_e
+				}
+			} else {
 				if len(f_err) > 0 { delete(f_err, context.allocator) }
-				return res_e, pl_e
+				dr = f_dr
 			}
-			if len(f_err) > 0 { delete(f_err, context.allocator) }
-			dr = f_dr
+		}
+
+		if dr.captcha_detected {
+			audit_log(st, profile_id, call, "role", 0, "Blocked import_role_from_url: verification gate / CAPTCHA detected", "blocked")
+			return tool_err(call, "Hard CAPTCHA Stop Rule: verification gate or CAPTCHA detected on this URL. Do not retry or bypass; ask the user to inspect or enter this role manually.", allocator)
+		}
+		if dr.is_closed {
+			audit_log(st, profile_id, call, "role", 0, "Refused import_role_from_url: posting is closed", "blocked")
+			return tool_err(call, "Posting appears closed or no longer available; role was not saved.", allocator)
 		}
 
 		if ov_c, ok := arg_str(&args, "company_override"); ok && len(strings.trim_space(ov_c)) > 0 {
@@ -1774,6 +1960,9 @@ execute_app_tool_sync :: proc(
 			dr.title = strings.clone(strings.trim_space(ov_t), r_alloc)
 		}
 		if len(strings.trim_space(dr.company)) == 0 || len(strings.trim_space(dr.title)) == 0 {
+			if dr.needs_browser {
+				return tool_err(call, "This page requires a browser to render job details (needs_browser=true); inspect in browser or pass company_override/title_override.", allocator)
+			}
 			return tool_err(call, "Could not determine both company and title from URL; pass company_override/title_override", allocator)
 		}
 
@@ -1848,6 +2037,10 @@ execute_app_tool_sync :: proc(
 		jnet.json_write_string_field(&sb, "location", ai.neutralize_web_data_tags(new_r.location), true)
 		jnet.json_write_string_field(&sb, "work_mode", model.work_mode_label(new_r.work_mode), true)
 		jnet.json_write_int_field(&sb, "fit_score", i64(final_fit), true)
+		jnet.json_write_bool_field(&sb, "needs_browser", dr.needs_browser, true)
+		if len(strings.trim_space(dr.hybrid_warnings)) > 0 {
+			jnet.json_write_string_field(&sb, "hybrid_warnings", ai.neutralize_web_data_tags(dr.hybrid_warnings), true)
+		}
 		strings.write_byte(&sb, '}')
 		return tool_ok(call, strings.to_string(sb), pill, allocator)
 
@@ -1859,14 +2052,17 @@ execute_app_tool_sync :: proc(
 		}
 		updates: []model.Stale_Audit_Update
 		checked_cnt := 0
+		manual_check_cnt := 0
 		from_bridge := false
 
 		sync.mutex_lock(&st.tool_bridge.mu)
 		if st.tool_bridge.has_pending_stale_updates {
 			updates = st.tool_bridge.pending_stale_updates
 			checked_cnt = st.tool_bridge.pending_stale_checked
+			manual_check_cnt = st.tool_bridge.pending_stale_manual_check
 			st.tool_bridge.pending_stale_updates = nil
 			st.tool_bridge.pending_stale_checked = 0
+			st.tool_bridge.pending_stale_manual_check = 0
 			st.tool_bridge.has_pending_stale_updates = false
 			from_bridge = true
 		}
@@ -1894,7 +2090,7 @@ execute_app_tool_sync :: proc(
 				dns_resolver      = st.ai_session.dns_resolver,
 				dns_resolver_user = st.ai_session.dns_resolver_user,
 			}
-			updates = hunt.audit_stale_links(batch[:], opts, &checked_cnt, context.allocator)
+			updates = hunt.audit_stale_links(batch[:], opts, &checked_cnt, context.allocator, &manual_check_cnt)
 		}
 
 		stale_cnt := 0
@@ -1912,9 +2108,9 @@ execute_app_tool_sync :: proc(
 		}
 		st.ai_turn_mutations += 1
 		app_state_reload_roles(st)
-		pill := fmt.tprintf("Audited %d links (%d closed)", checked_cnt, stale_cnt)
+		pill := fmt.tprintf("Audited %d links (%d closed, %d manual check)", checked_cnt, stale_cnt, manual_check_cnt) if manual_check_cnt > 0 else fmt.tprintf("Audited %d links (%d closed)", checked_cnt, stale_cnt)
 		audit_log(st, profile_id, call, "stale_audit", 0, pill, "ok")
-		return tool_ok(call, fmt.tprintf(`{{"ok":true,"checked":%d,"stale_count":%d,"archived":%d}}`, checked_cnt, stale_cnt, archived_cnt), pill, allocator)
+		return tool_ok(call, fmt.tprintf(`{{"ok":true,"checked":%d,"stale_count":%d,"manual_check_count":%d,"archived":%d}}`, checked_cnt, stale_cnt, manual_check_cnt, archived_cnt), pill, allocator)
 	}
 
 	return tool_err(call, fmt.tprintf("Unknown app tool: %s", call.name), allocator)
@@ -2066,7 +2262,8 @@ hybrid_tool_execute :: proc(
 		dr, srcs, ferr, fok := hunt.fetch_and_extract_role_from_url(url_s, opts, b.allocator)
 		for i in 0 ..< len(srcs) { model.destroy_job_source(&srcs[i], b.allocator) }
 		if len(srcs) > 0 { delete(srcs, b.allocator) }
-		if !fok {
+		if !fok && !dr.captcha_detected && !dr.is_closed && !dr.needs_browser {
+			hunt.destroy_discovered_role(&dr, b.allocator)
 			msg := strings.clone(ferr if len(ferr) > 0 else "Failed to extract role from URL", allocator)
 			if len(ferr) > 0 { delete(ferr, b.allocator) }
 			return ai.Tool_Result{
@@ -2126,7 +2323,8 @@ hybrid_tool_execute :: proc(
 			opts.dns_resolver_user = h.disc_ctx.dns_resolver_user
 		}
 		checked_cnt := 0
-		updates := hunt.audit_stale_links(audit_roles, opts, &checked_cnt, b.allocator)
+		manual_check_cnt := 0
+		updates := hunt.audit_stale_links(audit_roles, opts, &checked_cnt, b.allocator, &manual_check_cnt)
 		sync.mutex_lock(&b.mu)
 		if b.cancelled || (h.turn_gen != 0 && b.turn_gen != h.turn_gen) || (cancel_flag != nil && sync.atomic_load(cancel_flag)) {
 			sync.mutex_unlock(&b.mu)
@@ -2148,6 +2346,7 @@ hybrid_tool_execute :: proc(
 		}
 		b.pending_stale_updates = updates
 		b.pending_stale_checked = checked_cnt
+		b.pending_stale_manual_check = manual_check_cnt
 		b.has_pending_stale_updates = true
 		sync.mutex_unlock(&b.mu)
 		return tool_bridge_invoke_gen(b, h.turn_gen, .Tool_Call, call, 0, cancel_flag, allocator)

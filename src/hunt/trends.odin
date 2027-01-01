@@ -694,5 +694,9 @@ audit_stale_links :: proc(
 			delete(res.reason, allocator)
 		}
 	}
+	if len(out) == 0 {
+		delete(out)
+		return nil
+	}
 	return out[:]
 }
