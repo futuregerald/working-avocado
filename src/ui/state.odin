@@ -212,6 +212,7 @@ App_State :: struct {
 	settings_backup_passphrase_draft: string,
 	settings_backup_dir_draft:        string,
 	pending_restore_backup_path:      string,
+	settings_under_hood_open:         bool,
 
 	open_prep_idx:           int,
 	custom_prep_form_open:   bool,
@@ -733,7 +734,7 @@ app_state_apply_theme_and_motion :: proc(st: ^App_State) {
 	if st == nil {
 		return
 	}
-	jatelo.set_theme(cav.tokens_dark() if st.settings.dark_theme else cav.tokens_light())
+	jatelo.set_theme(resolve_app_tokens(st.settings.dark_theme, st.settings.desk_vibe))
 	jatelo.set_reduced_motion(st.settings.reduced_motion)
 	jatelo.set_max_fps(60 if st.settings.cap_60hz else 0)
 }

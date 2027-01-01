@@ -72,7 +72,7 @@ build_onboarding_view :: proc(st: ^App_State) -> ui.Node {
 		ui.row(
 			avocado_ripe_hero(44),
 			ui.col(
-				ui.text("Welcome to Working Avocado", st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
+				ui.text("Set up your job-search desk", st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
 				ui.text("A quiet, local-first job-search desk for any career path.", wrap = true, st = ui.Style{font_size = 13.0, color = p.fg2}),
 				st = ui.Style{gap = f32(3)},
 			),
@@ -106,7 +106,7 @@ build_onboarding_view :: proc(st: ^App_State) -> ui.Node {
 			st = ui.Style{gap = f32(4)},
 		),
 		ui.row(
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "onboard-create-btn",
 				label    = "Create Workspace",
 				icon     = .Check,
@@ -114,7 +114,7 @@ build_onboarding_view :: proc(st: ^App_State) -> ui.Node {
 				size     = .Default,
 				on_click = ui.call(on_onboard_create, st),
 			}),
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "onboard-demo-btn",
 				label    = "Try sample roles",
 				icon     = .Sparkles,
@@ -228,7 +228,7 @@ build_offers_view :: proc(st: ^App_State) -> ui.Node {
 			cav.Card_Props{
 				key         = card_key,
 				tier        = .Elevated,
-				selected    = true,
+				selected    = sum.role_id == st.selected_role_id,
 				interactive = true,
 				on_click    = ui.call(on_jump_role_tab, jctx),
 				padding     = 16,
@@ -277,6 +277,20 @@ build_offers_view :: proc(st: ^App_State) -> ui.Node {
 on_close_settings :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	close_settings_modal(st)
+}
+
+@(private="file")
+on_settings_vibe_seg :: proc(idx: int, user: rawptr) {
+	st := cast(^App_State)user
+	st.settings.desk_vibe = .Quiet_Linen if idx == 1 else .Sunshine
+	app_state_apply_theme_and_motion(st)
+	app_state_persist_settings(st)
+}
+
+@(private="file")
+on_toggle_under_hood :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.settings_under_hood_open = !st.settings_under_hood_open
 }
 
 @(private="file")
@@ -602,7 +616,9 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	fc := ui.current_ctx()
 	th := cav.use_theme()
 	p := th.palette
+	fnt_bold := cav.resolve_font_bold(fc.sctx.renderer, th.fonts)
 
+	vibe_opts := [2]cav.Segmented_Tab_Option{{label = "Sunshine Desk"}, {label = "Quiet Linen"}}
 	theme_opts := [2]cav.Segmented_Tab_Option{{label = "Light"}, {label = "Dark"}}
 	vault_opts := [2]cav.Segmented_Tab_Option{{label = "System Keychain"}, {label = "1Password (op://)"}}
 	mode_opts := [2]cav.Segmented_Tab_Option{{label = "ACP Agent"}, {label = "Direct API"}}
@@ -619,10 +635,10 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	enc_label := "Encrypted (System Keychain)" if is_db_enc else "On-demand (locks when you save a secret)"
 	enc_tone := cav.Pill_Tone.Green if is_db_enc else cav.Pill_Tone.Neutral
 
-	priv_rows := make([dynamic]ui.Node, 0, 14, context.temp_allocator)
+	priv_rows := make([dynamic]ui.Node, 0, 12, context.temp_allocator)
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
 		title          = "Local Vault Encryption",
-		subtitle       = "Resumes, cover letters, notes, and offer vault items encrypted at rest.",
+		subtitle       = "Resumes, cover letters, notes, and offer vault items stay private on this device.",
 		wrap_on_narrow = true,
 	}))
 	if is_db_enc {
@@ -635,7 +651,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		append(&priv_rows, ui.row(
 			cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
 			ui.flex_spacer(),
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "settings-enable-encryption-btn",
 				label    = "Enable Local Encryption",
 				variant  = .Secondary,
@@ -646,21 +662,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		))
 	}
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
-		title            = "Credential Vault",
-		show_top_divider = true,
-		wrap_on_narrow   = true,
-		trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
-			key       = "settings-vault-seg",
-			options   = vault_opts[:],
-			active    = 1 if st.settings.vault_mode == "1password" else 0,
-			on_change = ui.Int_Binding{on_change = on_settings_vault_seg, user = st},
-			height    = 30,
-			min_tab_w = 104,
-			max_width = 248,
-		}),
-	}))
-	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
-		title            = "Inference Mode",
+		title            = "Connection Mode",
 		show_top_divider = true,
 		wrap_on_narrow   = true,
 		trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
@@ -674,130 +676,56 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		}),
 	}))
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
-		title            = "Provider Preset",
+		title            = "AI Assistant",
 		show_top_divider = true,
 		wrap_on_narrow   = true,
-		trailing         = ui.select(cur_engine, engine_opts, on_change = ui.String_Binding{on_change = on_settings_engine_select, user = st}, width = 196, key = "settings-engine-select"),
+		trailing         = ui.select(cur_engine, engine_opts, on_change = ui.String_Binding{on_change = on_settings_engine_select, user = st}, width = 196, key = "settings-engine-select", a11y_label = "AI assistant provider"),
 	}))
 
-	if !is_direct && active_prov == .ACP_Custom {
+	if is_direct && st.settings.vault_mode != "1password" {
+		key_status_lbl := "Saved in System Keychain" if st.settings_has_saved_key else "Not set"
+		key_status_tone := cav.Pill_Tone.Green if st.settings_has_saved_key else cav.Pill_Tone.Neutral
 		append(&priv_rows, ui.col(
-			ui.text("Custom ACP Command", st = ui.Style{font_size = 12.0, color = p.fg2}),
+			ui.row(
+				ui.text("API Key (Stored in System Keychain)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.flex_spacer(),
+				cav.pill(cav.Pill_Props{label = key_status_lbl, tone = key_status_tone, compact = true}),
+				st = ui.Style{align_items = .Center},
+			),
 			ui.input(
-				st.settings.custom_acp_cmd,
-				on_change   = ui.String_Binding{on_change = on_settings_acp_cmd_change, user = st},
-				placeholder = "e.g. my-acp-agent --stdio",
+				st.settings_api_key_draft,
+				on_change   = ui.String_Binding{on_change = on_settings_api_key_change, user = st},
+				placeholder = "Paste API key (stored only in System Keychain)",
+				password    = true,
 				width       = field_w,
 				height      = 32,
-				key         = "settings-acp-cmd-input",
+				key         = "settings-api-key-input",
+				a11y_label  = "Provider API key",
+			),
+			ui.row(
+				wa_button(cav.Button_Props{
+					key      = "settings-save-key-btn",
+					label    = "Save key",
+					icon     = .Check,
+					variant  = .Primary,
+					size     = .Compact,
+					on_click = ui.call(on_settings_save_key, st),
+				}),
+				wa_button(cav.Button_Props{
+					key      = "settings-clear-key-btn",
+					label    = "Remove",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_settings_clear_key, st),
+				}),
+				st = ui.Style{gap = f32(8), align_items = .Center},
 			),
 			st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
 		))
 	}
 
-	if is_direct {
-		if st.settings.vault_mode == "1password" {
-			op_ref_trimmed := strings.trim_space(st.settings.op_secret_ref)
-			op_badge_lbl := "Not set"
-			op_badge_tone := cav.Pill_Tone.Neutral
-			if len(op_ref_trimmed) > 0 {
-				_, perr := sec.parse_op_uri(op_ref_trimmed, context.temp_allocator)
-				if perr == .None {
-					op_badge_lbl = "Valid op:// ref"
-					op_badge_tone = .Green
-				} else {
-					op_badge_lbl = "Invalid op:// format"
-					op_badge_tone = .Coral
-				}
-			}
-			append(&priv_rows, ui.col(
-				ui.row(
-					ui.text("1Password Secret Reference", st = ui.Style{font_size = 12.0, color = p.fg2}),
-					ui.flex_spacer(),
-					cav.pill(cav.Pill_Props{label = op_badge_lbl, tone = op_badge_tone, compact = true}),
-					st = ui.Style{align_items = .Center},
-				),
-				ui.input(
-					st.settings.op_secret_ref,
-					on_change   = ui.String_Binding{on_change = on_settings_op_ref_change, user = st},
-					placeholder = "op://Vault/Item/field",
-					width       = field_w,
-					height      = 32,
-					key         = "settings-op-ref-input",
-				),
-				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
-			))
-		} else {
-			key_status_lbl := "Saved in System Keychain" if st.settings_has_saved_key else "Not set"
-			key_status_tone := cav.Pill_Tone.Green if st.settings_has_saved_key else cav.Pill_Tone.Neutral
-			append(&priv_rows, ui.col(
-				ui.row(
-					ui.text("API Key (Stored in System Keychain)", st = ui.Style{font_size = 12.0, color = p.fg2}),
-					ui.flex_spacer(),
-					cav.pill(cav.Pill_Props{label = key_status_lbl, tone = key_status_tone, compact = true}),
-					st = ui.Style{align_items = .Center},
-				),
-				ui.input(
-					st.settings_api_key_draft,
-					on_change   = ui.String_Binding{on_change = on_settings_api_key_change, user = st},
-					placeholder = "Paste API key (stored only in System Keychain)",
-					password    = true,
-					width       = field_w,
-					height      = 32,
-					key         = "settings-api-key-input",
-				),
-				ui.row(
-					cav.button(cav.Button_Props{
-						key      = "settings-save-key-btn",
-						label    = "Save key",
-						icon     = .Check,
-						variant  = .Primary,
-						size     = .Compact,
-						on_click = ui.call(on_settings_save_key, st),
-					}),
-					cav.button(cav.Button_Props{
-						key      = "settings-clear-key-btn",
-						label    = "Remove",
-						variant  = .Secondary,
-						size     = .Compact,
-						on_click = ui.call(on_settings_clear_key, st),
-					}),
-					st = ui.Style{gap = f32(8), align_items = .Center},
-				),
-				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
-			))
-		}
-
-		if active_prov == .Direct_OpenAI {
-			append(&priv_rows, ui.col(
-				ui.text("Custom Base URL (Optional)", st = ui.Style{font_size = 12.0, color = p.fg2}),
-				ui.input(
-					st.settings.custom_base_url,
-					on_change   = ui.String_Binding{on_change = on_settings_base_url_change, user = st},
-					placeholder = "https://api.openai.com/v1 or http://127.0.0.1:11434/v1",
-					width       = field_w,
-					height      = 32,
-					key         = "settings-base-url-input",
-				),
-				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
-			))
-			append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
-				title            = "Allow local loopback",
-				subtitle         = "Permit plain HTTP strictly to 127.0.0.1, localhost, or [::1] for local models.",
-				show_top_divider = true,
-				wrap_on_narrow   = true,
-				trailing         = cav.toggle_switch(cav.Switch_Props{
-					key       = "settings-loopback-sw",
-					on        = st.settings.allow_local_endpoint,
-					compact   = true,
-					on_change = ui.Bool_Binding{on_change = on_settings_loopback_sw, user = st},
-				}),
-			}))
-		}
-	}
-
 	conn_children := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
-	append(&conn_children, cav.button(cav.Button_Props{
+	append(&conn_children, wa_button(cav.Button_Props{
 		key      = "settings-test-conn-btn",
 		label    = "Testing..." if st.settings_conn_testing else "Test connection",
 		icon     = .Check,
@@ -866,7 +794,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		subtitle         = disc_line,
 		show_top_divider = true,
 		wrap_on_narrow   = true,
-		trailing         = cav.button(cav.Button_Props{
+		trailing         = wa_button(cav.Button_Props{
 			key      = "settings-manage-sources-btn",
 			label    = "Manage Search, Blocklist & Sources",
 			variant  = .Secondary,
@@ -897,18 +825,31 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	has_vbin, has_vmodel := voice.detect_local_voice_readiness(v_data_dir, st.settings.voice_whisper_bin, st.settings.voice_model_preset)
 	tiny_ready := has_vmodel && st.settings.voice_model_preset == .Tiny_En
 	dl_lbl := fmt.tprintf("Downloading %d%%...", int(st.voice_model_progress * 100.0)) if st.voice_model_downloading else ("Tiny model ready" if tiny_ready else "Download Tiny Model")
+	voice_ready := has_vbin && has_vmodel
+	voice_pill_lbl := "Offline on this device · Ready" if voice_ready else "Offline on this device · Setup in Under the Hood"
+	voice_sub := fmt.tprintf("Record short notes with %s or the mic button. Audio stays private on this device unless Cloud fallback is enabled.", sys.shortcut_mod_shift_v())
 
 	voice_group := cav.settings_group(
 		cav.Settings_Group_Props{
-			eyebrow  = "Voice Input (Speech-to-Text)",
+			eyebrow  = "Voice Notes",
 			title    = "Private On-Device Dictation",
-			subtitle = "Record short prompts with Ctrl+Shift+V or the mic button. Audio stays local on this device unless Cloud fallback is explicitly enabled.",
+			subtitle = voice_sub,
 		},
+		ui.row(
+			cav.pill(cav.Pill_Props{
+				label   = voice_pill_lbl,
+				tone    = .Green if voice_ready else .Neutral,
+				compact = true,
+			}),
+			ui.flex_spacer(),
+			st = ui.Style{padding_bottom = f32(6), align_items = .Center},
+		),
 		cav.settings_row(cav.Settings_Row_Props{
-			title          = "Transcription Engine",
-			subtitle       = "Local whisper-cli runs completely offline on this device.",
-			wrap_on_narrow = true,
-			trailing       = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+			title            = "Transcription Mode",
+			subtitle         = "Offline dictation runs privately on this device.",
+			show_top_divider = true,
+			wrap_on_narrow   = true,
+			trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
 				key       = "settings-voice-mode-seg",
 				options   = voice_mode_opts[:],
 				active    = 1 if st.settings.voice_stt_mode == .Cloud else 0,
@@ -919,44 +860,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			}),
 		}),
 		cav.settings_row(cav.Settings_Row_Props{
-			title            = "Local Model Preset",
-			subtitle         = "Tiny (~75 MiB) downloads verified by SHA-256; Base can be placed in models/.",
-			show_top_divider = true,
-			wrap_on_narrow   = true,
-			trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
-				key       = "settings-voice-preset-seg",
-				options   = voice_preset_opts[:],
-				active    = 1 if st.settings.voice_model_preset == .Base_En else 0,
-				on_change = ui.Int_Binding{on_change = on_voice_preset_seg, user = st},
-				height    = 30,
-				min_tab_w = 104,
-				max_width = 248,
-			}),
-		}),
-		ui.row(
-			cav.pill(cav.Pill_Props{
-				label   = "whisper-cli detected" if has_vbin else "whisper-cli not found",
-				tone    = .Green if has_vbin else .Neutral,
-				compact = true,
-			}),
-			cav.pill(cav.Pill_Props{
-				label   = "Model installed" if has_vmodel else "Model missing",
-				tone    = .Green if has_vmodel else .Yellow,
-				compact = true,
-			}),
-			ui.flex_spacer(),
-			cav.button(cav.Button_Props{
-				key      = "settings-voice-dl-btn",
-				label    = dl_lbl,
-				variant  = .Secondary,
-				size     = .Compact,
-				disabled = st.voice_model_downloading || tiny_ready,
-				on_click = ui.call(on_voice_download_tiny, st),
-			}),
-			st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Center},
-		),
-		cav.settings_row(cav.Settings_Row_Props{
-			title            = "Allow Cloud STT fallback",
+			title            = "Allow Cloud fallback",
 			subtitle         = "Off by default. Sends recorded speech only when turned on and Cloud mode is selected.",
 			show_top_divider = true,
 			wrap_on_narrow   = true,
@@ -968,8 +872,8 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			}),
 		}),
 		cav.settings_row(cav.Settings_Row_Props{
-			title            = "Cloud STT Provider",
-			subtitle         = "Uses your saved provider key from System Keychain or 1Password.",
+			title            = "Cloud Provider",
+			subtitle         = "Uses your saved provider key.",
 			show_top_divider = true,
 			wrap_on_narrow   = true,
 			trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
@@ -991,7 +895,6 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	write_m_opts := model_options_for_state(st, st.settings.writing_model, context.temp_allocator)
 	write_t_opts := thinking_options_for_state(st, st.settings.writing_thinking_level, context.temp_allocator)
 
-	fnt_bold := cav.resolve_font_bold(fc.sctx.renderer, th.fonts)
 	routing_group := cav.settings_group(
 		cav.Settings_Group_Props{
 			eyebrow  = "Model & Thinking Routing",
@@ -1001,11 +904,11 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		ui.row(
 			ui.flex_spacer(),
 			ui.box(
-				ui.text("Model", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				ui.text("Model", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
 				st = ui.Style{width = f32(176)},
 			),
 			ui.box(
-				ui.text("Thinking", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				ui.text("Thinking", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
 				st = ui.Style{width = f32(104)},
 			),
 			st = ui.Style{gap = f32(6), padding_top = f32(4), align_items = .Center},
@@ -1014,8 +917,8 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			title          = "Ask Avocado Chat",
 			wrap_on_narrow = true,
 			trailing       = ui.row(
-				ui.select(model_display_value(st.settings.ai_model), chat_m_opts, on_change = ui.String_Binding{on_change = on_settings_chat_model_select, user = st}, width = 176, key = "settings-chat-model-select"),
-				ui.select(thinking_label_from_value(st.settings.ai_thinking_level), chat_t_opts, on_change = ui.String_Binding{on_change = on_settings_chat_think_select, user = st}, width = 104, key = "settings-chat-thinking-select"),
+				ui.select(model_display_value(st.settings.ai_model), chat_m_opts, on_change = ui.String_Binding{on_change = on_settings_chat_model_select, user = st}, width = 176, key = "settings-chat-model-select", a11y_label = "Ask Avocado chat model"),
+				ui.select(thinking_label_from_value(st.settings.ai_thinking_level), chat_t_opts, on_change = ui.String_Binding{on_change = on_settings_chat_think_select, user = st}, width = 104, key = "settings-chat-thinking-select", a11y_label = "Ask Avocado chat thinking level"),
 				st = ui.Style{gap = f32(6), align_items = .Center},
 			),
 		}),
@@ -1024,8 +927,8 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			show_top_divider = true,
 			wrap_on_narrow   = true,
 			trailing         = ui.row(
-				ui.select(model_display_value(st.settings.search_model), search_m_opts, on_change = ui.String_Binding{on_change = on_settings_search_model_select, user = st}, width = 176, key = "settings-search-model-select"),
-				ui.select(thinking_label_from_value(st.settings.search_thinking_level), search_t_opts, on_change = ui.String_Binding{on_change = on_settings_search_think_select, user = st}, width = 104, key = "settings-search-thinking-select"),
+				ui.select(model_display_value(st.settings.search_model), search_m_opts, on_change = ui.String_Binding{on_change = on_settings_search_model_select, user = st}, width = 176, key = "settings-search-model-select", a11y_label = "Job search model"),
+				ui.select(thinking_label_from_value(st.settings.search_thinking_level), search_t_opts, on_change = ui.String_Binding{on_change = on_settings_search_think_select, user = st}, width = 104, key = "settings-search-thinking-select", a11y_label = "Job search thinking level"),
 				st = ui.Style{gap = f32(6), align_items = .Center},
 			),
 		}),
@@ -1034,35 +937,248 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			show_top_divider = true,
 			wrap_on_narrow   = true,
 			trailing         = ui.row(
-				ui.select(model_display_value(st.settings.writing_model), write_m_opts, on_change = ui.String_Binding{on_change = on_settings_writing_model_select, user = st}, width = 176, key = "settings-writing-model-select"),
-				ui.select(thinking_label_from_value(st.settings.writing_thinking_level), write_t_opts, on_change = ui.String_Binding{on_change = on_settings_writing_think_select, user = st}, width = 104, key = "settings-writing-thinking-select"),
+				ui.select(model_display_value(st.settings.writing_model), write_m_opts, on_change = ui.String_Binding{on_change = on_settings_writing_model_select, user = st}, width = 176, key = "settings-writing-model-select", a11y_label = "Writing model"),
+				ui.select(thinking_label_from_value(st.settings.writing_thinking_level), write_t_opts, on_change = ui.String_Binding{on_change = on_settings_writing_think_select, user = st}, width = 104, key = "settings-writing-thinking-select", a11y_label = "Writing thinking level"),
 				st = ui.Style{gap = f32(6), align_items = .Center},
 			),
 		}),
 	)
 
+	under_hood_items := make([dynamic]ui.Node, 0, 14, context.temp_allocator)
+	append(&under_hood_items, ui.pressable(
+		ui.col(
+			ui.text("UNDER THE HOOD", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+			ui.text("Power Controls & Technical Details", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
+			ui.text("1Password op://, custom ACP commands, local HTTP endpoints, voice model files, 60 Hz display cap & backup folder.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
+			st = ui.Style{flex = f32(1), gap = f32(2), align_items = .Stretch},
+		),
+		ui.icon_view(&fc.sctx, .Chevron_Down if st.settings_under_hood_open else .Chevron_Right, size = 15, color = p.fg2),
+		on_click       = ui.call(on_toggle_under_hood, st),
+		direction      = .Row,
+		st             = ui.Style{padding = f32(6), gap = f32(8), border_radius = f32(8), align_items = .Center},
+		hover_style    = ui.Style{background = p.bg_subtle},
+		a11y_role      = .Button,
+		a11y_label     = "Toggle Under the Hood settings",
+		key            = "settings-under-the-hood-hdr",
+		burst_on_click = true,
+	))
+
+	if st.settings_under_hood_open {
+		append(&under_hood_items, scene.rect({0, 1}, p.line))
+		append(&under_hood_items, cav.settings_row(cav.Settings_Row_Props{
+			title          = "Credential Vault",
+			subtitle       = "Choose System Keychain or 1Password (op://) secret references.",
+			wrap_on_narrow = true,
+			trailing       = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+				key       = "settings-vault-seg",
+				options   = vault_opts[:],
+				active    = 1 if st.settings.vault_mode == "1password" else 0,
+				on_change = ui.Int_Binding{on_change = on_settings_vault_seg, user = st},
+				height    = 30,
+				min_tab_w = 104,
+				max_width = 248,
+			}),
+		}))
+
+		if is_direct && st.settings.vault_mode == "1password" {
+			op_ref_trimmed := strings.trim_space(st.settings.op_secret_ref)
+			op_badge_lbl := "Not set"
+			op_badge_tone := cav.Pill_Tone.Neutral
+			if len(op_ref_trimmed) > 0 {
+				_, perr := sec.parse_op_uri(op_ref_trimmed, context.temp_allocator)
+				if perr == .None {
+					op_badge_lbl = "Valid op:// ref"
+					op_badge_tone = .Green
+				} else {
+					op_badge_lbl = "Invalid op:// format"
+					op_badge_tone = .Coral
+				}
+			}
+			append(&under_hood_items, ui.col(
+				ui.row(
+					ui.text("1Password Secret Reference", st = ui.Style{font_size = 12.0, color = p.fg2}),
+					ui.flex_spacer(),
+					cav.pill(cav.Pill_Props{label = op_badge_lbl, tone = op_badge_tone, compact = true}),
+					st = ui.Style{align_items = .Center},
+				),
+				ui.input(
+					st.settings.op_secret_ref,
+					on_change   = ui.String_Binding{on_change = on_settings_op_ref_change, user = st},
+					placeholder = "op://Vault/Item/field",
+					width       = field_w,
+					height      = 32,
+					key         = "settings-op-ref-input",
+					a11y_label  = "1Password secret reference",
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Stretch},
+			))
+		}
+
+		if !is_direct && active_prov == .ACP_Custom {
+			append(&under_hood_items, ui.col(
+				ui.text("Custom ACP Command (stdio)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.input(
+					st.settings.custom_acp_cmd,
+					on_change   = ui.String_Binding{on_change = on_settings_acp_cmd_change, user = st},
+					placeholder = "e.g. my-acp-agent --stdio",
+					width       = field_w,
+					height      = 32,
+					key         = "settings-acp-cmd-input",
+					a11y_label  = "Custom ACP command",
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Stretch},
+			))
+		}
+
+		if is_direct && active_prov == .Direct_OpenAI {
+			append(&under_hood_items, ui.col(
+				ui.text("Custom Base URL (Optional)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.input(
+					st.settings.custom_base_url,
+					on_change   = ui.String_Binding{on_change = on_settings_base_url_change, user = st},
+					placeholder = "https://api.openai.com/v1 or http://127.0.0.1:11434/v1",
+					width       = field_w,
+					height      = 32,
+					key         = "settings-base-url-input",
+					a11y_label  = "Custom API base URL",
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Stretch},
+			))
+			append(&under_hood_items, cav.settings_row(cav.Settings_Row_Props{
+				title            = "Allow local loopback",
+				subtitle         = "Permit plain HTTP strictly to 127.0.0.1, localhost, or [::1] for local models.",
+				show_top_divider = true,
+				wrap_on_narrow   = true,
+				trailing         = cav.toggle_switch(cav.Switch_Props{
+					key       = "settings-loopback-sw",
+					on        = st.settings.allow_local_endpoint,
+					compact   = true,
+					on_change = ui.Bool_Binding{on_change = on_settings_loopback_sw, user = st},
+				}),
+			}))
+		}
+
+		append(&under_hood_items, cav.settings_row(cav.Settings_Row_Props{
+			title            = "Local Voice Model Preset",
+			subtitle         = "Tiny (~75 MiB) downloads verified by SHA-256; Base can be placed in models/.",
+			show_top_divider = true,
+			wrap_on_narrow   = true,
+			trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+				key       = "settings-voice-preset-seg",
+				options   = voice_preset_opts[:],
+				active    = 1 if st.settings.voice_model_preset == .Base_En else 0,
+				on_change = ui.Int_Binding{on_change = on_voice_preset_seg, user = st},
+				height    = 30,
+				min_tab_w = 104,
+				max_width = 248,
+			}),
+		}))
+		append(&under_hood_items, ui.row(
+			cav.pill(cav.Pill_Props{
+				label   = "whisper-cli detected" if has_vbin else "whisper-cli not found",
+				tone    = .Green if has_vbin else .Neutral,
+				compact = true,
+			}),
+			cav.pill(cav.Pill_Props{
+				label   = "Model installed" if has_vmodel else "Model missing",
+				tone    = .Green if has_vmodel else .Yellow,
+				compact = true,
+			}),
+			ui.flex_spacer(),
+			wa_button(cav.Button_Props{
+				key      = "settings-voice-dl-btn",
+				label    = dl_lbl,
+				variant  = .Secondary,
+				size     = .Compact,
+				disabled = st.voice_model_downloading || tiny_ready,
+				on_click = ui.call(on_voice_download_tiny, st),
+			}),
+			st = ui.Style{gap = f32(6), padding_top = f32(4), align_items = .Center},
+		))
+		append(&under_hood_items, cav.settings_row(cav.Settings_Row_Props{
+			title            = "Cap animation rate at 60 Hz",
+			subtitle         = "Save battery on high-refresh-rate displays. Off uses your monitor's native refresh rate.",
+			show_top_divider = true,
+			wrap_on_narrow   = true,
+			trailing         = cav.toggle_switch(cav.Switch_Props{
+				key       = "settings-cap-60hz-sw",
+				on        = st.settings.cap_60hz,
+				compact   = true,
+				on_change = ui.Bool_Binding{on_change = on_settings_cap_60hz_sw, user = st},
+			}),
+		}))
+		append(&under_hood_items, ui.col(
+			ui.text("Encrypted .wabak Backup Folder", st = ui.Style{font_size = 12.0, color = p.fg2}),
+			ui.row(
+				ui.input(
+					st.settings_backup_dir_draft,
+					on_change   = ui.String_Binding{on_change = on_settings_backup_dir_change, user = st},
+					placeholder = "/path/to/synced-folder/backups",
+					width       = 356,
+					height      = 32,
+					key         = "settings-backup-dir-input",
+					a11y_label  = "Encrypted backup folder path",
+				),
+				wa_button(cav.Button_Props{
+					key      = "settings-backup-folder-btn",
+					label    = "Choose folder",
+					icon     = .Folder,
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_settings_choose_backup_folder, st),
+				}),
+				st = ui.Style{gap = f32(8), align_items = .Center},
+			),
+			st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
+		))
+		append(&under_hood_items, ui.col(
+			ui.text("Optional .wabak Backup Passphrase (blank uses System Keychain)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+			ui.input(
+				st.settings_backup_passphrase_draft,
+				on_change   = ui.String_Binding{on_change = on_settings_backup_pass_change, user = st},
+				placeholder = "Optional passphrase to restore on another device",
+				password    = true,
+				width       = field_w,
+				height      = 32,
+				key         = "settings-backup-pass-input",
+				a11y_label  = "Backup encryption passphrase",
+			),
+			st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Stretch},
+		))
+	}
+
+	under_hood_card := cav.card(
+		cav.Card_Props{key = "settings-under-the-hood-card", tier = .Hairline, padding = 14, gap = 8},
+		..under_hood_items[:],
+	)
+
 	body_inner := ui.col(
 		cav.settings_group(
 			cav.Settings_Group_Props{
-				eyebrow  = "Privacy & AI Connection",
-				title    = "Private on This Device",
-				subtitle = "Encrypted local vault on this device, unlocked via System Keychain or 1Password (op://). Notes and Offer Vault items stay OFF by default.",
-			},
-			..priv_rows[:],
-		),
-		routing_group,
-		voice_group,
-		cav.settings_group(
-			cav.Settings_Group_Props{
-				eyebrow  = "Appearance & Motion",
-				title    = "Desk Lighting & Accessibility",
-				subtitle = "Persisted locally on this device.",
+				eyebrow  = "Appearance & Desk Vibe",
+				title    = "Desk Lighting & Look",
+				subtitle = "Choose your desk palette and motion comfort. Saved locally on this device.",
 			},
 			cav.settings_row(cav.Settings_Row_Props{
-				title          = "Theme",
-				subtitle       = "Choose light or dark lighting for your desk.",
+				title          = "Desk Vibe",
+				subtitle       = "Sunshine Desk brings warm daylight color; Quiet Linen stays neutral paper.",
 				wrap_on_narrow = true,
 				trailing       = cav.segmented_tabs(cav.Segmented_Tabs_Props{
+					key       = "settings-vibe-seg",
+					options   = vibe_opts[:],
+					active    = 1 if st.settings.desk_vibe == .Quiet_Linen else 0,
+					on_change = ui.Int_Binding{on_change = on_settings_vibe_seg, user = st},
+					height    = 30,
+					min_tab_w = 104,
+					max_width = 236,
+				}),
+			}),
+			cav.settings_row(cav.Settings_Row_Props{
+				title            = "Theme",
+				subtitle         = "Choose light or dark lighting for your desk.",
+				show_top_divider = true,
+				wrap_on_narrow   = true,
+				trailing         = cav.segmented_tabs(cav.Segmented_Tabs_Props{
 					key       = "settings-theme-seg",
 					options   = theme_opts[:],
 					active    = 1 if st.settings.dark_theme else 0,
@@ -1083,19 +1199,17 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 					on_change = ui.Bool_Binding{on_change = on_settings_reduced_sw, user = st},
 				}),
 			}),
-			cav.settings_row(cav.Settings_Row_Props{
-				title            = "Cap animation rate at 60 Hz",
-				subtitle         = "Save battery on high-refresh-rate displays. Off uses your monitor's native refresh rate.",
-				show_top_divider = true,
-				wrap_on_narrow   = true,
-				trailing         = cav.toggle_switch(cav.Switch_Props{
-					key       = "settings-cap-60hz-sw",
-					on        = st.settings.cap_60hz,
-					compact   = true,
-					on_change = ui.Bool_Binding{on_change = on_settings_cap_60hz_sw, user = st},
-				}),
-			}),
 		),
+		cav.settings_group(
+			cav.Settings_Group_Props{
+				eyebrow  = "Privacy & AI Assistant",
+				title    = "Private on This Device",
+				subtitle = "Your notes and Offer Vault items stay off by default until you opt them in.",
+			},
+			..priv_rows[:],
+		),
+		routing_group,
+		voice_group,
 		cav.settings_group(
 			cav.Settings_Group_Props{
 				eyebrow  = "Workspaces",
@@ -1104,9 +1218,17 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			},
 			ui.col(
 				ui.row(
-					ui.input(st.new_prof_name_draft, on_change = ui.String_Binding{on_change = on_new_prof_name_change, user = st}, placeholder = "New profile name", width = 196, height = 32, key = "settings-prof-name"),
-					ui.input(st.new_prof_sub_draft, on_change = ui.String_Binding{on_change = on_new_prof_sub_change, user = st}, placeholder = "Target role (optional)", width = 188, height = 32, key = "settings-prof-sub"),
-					cav.button(cav.Button_Props{
+					ui.col(
+						ui.text("Workspace Name", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+						ui.input(st.new_prof_name_draft, on_change = ui.String_Binding{on_change = on_new_prof_name_change, user = st}, placeholder = "New profile name", width = 196, height = 32, key = "settings-prof-name", a11y_label = "New workspace name"),
+						st = ui.Style{gap = f32(3)},
+					),
+					ui.col(
+						ui.text("Target Role (optional)", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+						ui.input(st.new_prof_sub_draft, on_change = ui.String_Binding{on_change = on_new_prof_sub_change, user = st}, placeholder = "Target role (optional)", width = 188, height = 32, key = "settings-prof-sub", a11y_label = "New workspace target role"),
+						st = ui.Style{gap = f32(3)},
+					),
+					wa_button(cav.Button_Props{
 						key      = "settings-add-profile-btn",
 						label    = "Add",
 						icon     = .Plus,
@@ -1114,28 +1236,28 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 						size     = .Compact,
 						on_click = ui.call(on_add_profile_submit, st),
 					}),
-					st = ui.Style{gap = f32(6), align_items = .Center},
+					st = ui.Style{gap = f32(6), align_items = .End},
 				),
 				st = ui.Style{padding_top = f32(8)},
 			),
 		),
 		cav.settings_group(
 			cav.Settings_Group_Props{
-				eyebrow  = "Portability & Sync",
-				title    = "Data Portability & Encrypted Backups",
-				subtitle = "Export or import CSV and JSON files, or save encrypted .wabak backups to any synced folder.",
+				eyebrow  = "Portability & Backups",
+				title    = "Import, Export & Backups",
+				subtitle = "Move spreadsheets or full workspaces in and out, or save an encrypted backup.",
 			},
 			ui.col(
 				ui.text("Import & Export", st = ui.Style{font_size = 12.0, color = p.fg2}),
 				ui.row(
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "settings-import-spreadsheet-btn",
 						label    = "Import CSV / XLSX",
 						variant  = .Secondary,
 						size     = .Compact,
 						on_click = ui.call(on_settings_import_spreadsheet, st),
 					}),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "settings-import-json-btn",
 						label    = "Import JSON",
 						variant  = .Secondary,
@@ -1145,14 +1267,14 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 					st = ui.Style{gap = f32(6), align_items = .Center},
 				),
 				ui.row(
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "settings-export-csv-btn",
 						label    = "Export CSV",
 						variant  = .Secondary,
 						size     = .Compact,
 						on_click = ui.call(on_settings_export_csv, st),
 					}),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "settings-export-json-btn",
 						label    = "Export JSON",
 						variant  = .Secondary,
@@ -1164,44 +1286,8 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Stretch},
 			),
 			ui.col(
-				ui.text("Backup folder (e.g. Dropbox or synced drive)", st = ui.Style{font_size = 12.0, color = p.fg2}),
 				ui.row(
-					ui.input(
-						st.settings_backup_dir_draft,
-						on_change   = ui.String_Binding{on_change = on_settings_backup_dir_change, user = st},
-						placeholder = "/path/to/synced-folder/backups",
-						width       = 356,
-						height      = 32,
-						key         = "settings-backup-dir-input",
-					),
-					cav.button(cav.Button_Props{
-						key      = "settings-backup-folder-btn",
-						label    = "Choose folder",
-						icon     = .Folder,
-						variant  = .Secondary,
-						size     = .Compact,
-						on_click = ui.call(on_settings_choose_backup_folder, st),
-					}),
-					st = ui.Style{gap = f32(8), align_items = .Center},
-				),
-				st = ui.Style{gap = f32(6), padding_top = f32(10), align_items = .Stretch},
-			),
-			ui.col(
-				ui.text("Optional backup passphrase (leave blank to use System Keychain)", st = ui.Style{font_size = 12.0, color = p.fg2}),
-				ui.input(
-					st.settings_backup_passphrase_draft,
-					on_change   = ui.String_Binding{on_change = on_settings_backup_pass_change, user = st},
-					placeholder = "Optional passphrase to restore on another device",
-					password    = true,
-					width       = field_w,
-					height      = 32,
-					key         = "settings-backup-pass-input",
-				),
-				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
-			),
-			ui.col(
-				ui.row(
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "settings-backup-now-btn",
 						label    = "Backup now",
 						icon     = .Check,
@@ -1209,7 +1295,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 						size     = .Compact,
 						on_click = ui.call(on_settings_backup_now, st),
 					}),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "settings-restore-backup-btn",
 						label    = "Restore backup",
 						icon     = .Folder,
@@ -1228,7 +1314,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				ui.row(
 					ui.text(fmt.tprintf("Pending restore: %s", os.base(st.pending_restore_backup_path)), max_width = 250, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, color = p.fg2}),
 					ui.flex_spacer(),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "settings-complete-restore-btn",
 						label    = "Complete passphrase restore",
 						icon     = .Check,
@@ -1241,6 +1327,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
 			),
 		),
+		under_hood_card,
 		st = ui.Style{gap = f32(12), padding_right = f32(14), align_items = .Stretch},
 	)
 
@@ -1257,7 +1344,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			ui.row(
 				ui.text(fmt.tprintf("Private local vault on this device · %s", model.app_version_display(context.temp_allocator)), st = ui.Style{font_size = 11.5, color = p.fg_mute}),
 				ui.flex_spacer(),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "settings-close-btn",
 					label    = "Done",
 					variant  = .Primary,
@@ -1350,7 +1437,7 @@ build_shortcuts_modal :: proc(st: ^App_State) -> ui.Node {
 	fnt_bold := cav.resolve_font_bold(fc.sctx.renderer, th.fonts)
 
 	left_col := ui.col(
-		ui.text("MOVING AROUND", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+		ui.text("MOVING AROUND", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
 		shortcut_row("Next / previous role", "J / K"),
 		shortcut_row("Switch reading tabs", "1 - 5"),
 		shortcut_row("List / Board view", "L / B"),
@@ -1359,12 +1446,12 @@ build_shortcuts_modal :: proc(st: ^App_State) -> ui.Node {
 	)
 
 	right_col := ui.col(
-		ui.text("QUICK ACTIONS", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+		ui.text("QUICK ACTIONS", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
 		shortcut_row("Primary dock action", "A"),
 		shortcut_row("Jump to Notes tab", "N"),
 		shortcut_row("Jump to Offer tab", "O"),
-		shortcut_row("Command Palette", "Ctrl+K"),
-		shortcut_row("Voice dictation", "Ctrl+Shift+V"),
+		shortcut_row("Command Palette", sys.shortcut_mod_k()),
+		shortcut_row("Voice dictation", sys.shortcut_mod_shift_v()),
 		shortcut_row("Shortcuts / Close", "? / Esc"),
 		st = ui.Style{flex = f32(1), gap = f32(4), align_items = .Stretch},
 	)
@@ -1375,7 +1462,7 @@ build_shortcuts_modal :: proc(st: ^App_State) -> ui.Node {
 		ui.row(left_col, right_col, st = ui.Style{gap = f32(22), align_items = .Start}),
 		footer = ui.row(
 			ui.flex_spacer(),
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "shortcuts-close-btn",
 				label    = "Done",
 				variant  = .Primary,

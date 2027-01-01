@@ -291,8 +291,14 @@ Feedback_Signal :: struct {
 	reason:   string,
 }
 
+Desk_Vibe :: enum u8 {
+	Sunshine,
+	Quiet_Linen,
+}
+
 App_Settings :: struct {
 	dark_theme:             bool,
+	desk_vibe:              Desk_Vibe,
 	reduced_motion:         bool,
 	cap_60hz:               bool,
 	active_profile_id:      i64,
@@ -469,6 +475,7 @@ Offer_Summary :: struct {
 default_settings :: proc(allocator := context.allocator) -> App_Settings {
 	return App_Settings{
 		dark_theme             = false,
+		desk_vibe              = .Sunshine,
 		reduced_motion         = false,
 		cap_60hz               = false,
 		active_profile_id      = 0,
@@ -827,6 +834,18 @@ schedule_cadence_from_label :: proc(label: string) -> (Schedule_Cadence, bool) {
 	case "interval_hours", "interval":     return .Interval_Hours, true
 	}
 	return .Daily, false
+}
+
+desk_vibe_label :: proc(v: Desk_Vibe) -> string {
+	return "quiet_linen" if v == .Quiet_Linen else "sunshine"
+}
+
+desk_vibe_from_label :: proc(label: string) -> Desk_Vibe {
+	t := strings.to_lower(strings.trim_space(label), context.temp_allocator)
+	if t == "quiet_linen" || t == "quiet-linen" || t == "linen" {
+		return .Quiet_Linen
+	}
+	return .Sunshine
 }
 
 voice_stt_mode_label :: proc(m: Voice_STT_Mode) -> string {

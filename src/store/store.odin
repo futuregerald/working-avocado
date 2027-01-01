@@ -629,6 +629,8 @@ load_settings :: proc(s: ^Store, allocator := context.allocator) -> (model.App_S
 		switch r.key {
 		case "theme":
 			out.dark_theme = r.value == "dark"
+		case "desk_vibe":
+			out.desk_vibe = model.desk_vibe_from_label(r.value)
 		case "reduced_motion":
 			out.reduced_motion = r.value == "1" || r.value == "true"
 		case "cap_60hz":
@@ -746,8 +748,9 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 	ctx := Save_Settings_Ctx{settings = settings}
 	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Save_Settings_Ctx)u
-		pairs := [25][2]string{
+		pairs := [26][2]string{
 			{"theme", "dark" if p.settings.dark_theme else "light"},
+			{"desk_vibe", model.desk_vibe_label(p.settings.desk_vibe)},
 			{"reduced_motion", "1" if p.settings.reduced_motion else "0"},
 			{"cap_60hz", "1" if p.settings.cap_60hz else "0"},
 			{"active_profile_id", fmt.tprintf("%d", p.settings.active_profile_id)},

@@ -83,6 +83,9 @@ g_profile_filter: string
 g_dark_override: Maybe(bool)
 
 @(private="file")
+g_vibe_override: Maybe(model.Desk_Vibe)
+
+@(private="file")
 parse_env_dim :: proc(name: string, fallback: i32) -> i32 {
 	raw := strings.trim_space(os.get_env(name, context.temp_allocator))
 	if len(raw) == 0 {
@@ -172,6 +175,9 @@ app_on_window_open :: proc(w: platform.Window_Handle) {
 app_init :: proc() {
 	if g_dark_override != nil {
 		g_state.settings.dark_theme = g_dark_override.?
+	}
+	if g_vibe_override != nil {
+		g_state.settings.desk_vibe = g_vibe_override.?
 	}
 	wa_ui.app_state_apply_theme_and_motion(&g_state)
 	ai.session_set_wake(&g_state.ai_session, ai_wake_cb, nil)
@@ -527,6 +533,13 @@ main :: proc() {
 		g_dark_override = false
 	}
 
+	vibe_env := strings.to_lower(strings.trim_space(os.get_env("JATELO_VIBE", context.temp_allocator)), context.temp_allocator)
+	if vibe_env == "quiet_linen" || vibe_env == "quiet-linen" || vibe_env == "linen" {
+		g_vibe_override = .Quiet_Linen
+	} else if vibe_env == "sunshine" {
+		g_vibe_override = .Sunshine
+	}
+
 	bypass_keychain := g_demo_mode ||
 		has_nonempty_env("JATELO_SMOKE_FRAMES") ||
 		has_nonempty_env("JATELO_BENCH_FRAMES") ||
@@ -685,14 +698,19 @@ main :: proc() {
 		voice.production_stt_engine(),
 	)
 
+	if g_vibe_override != nil {
+		g_state.settings.desk_vibe = g_vibe_override.?
+	}
+
 	init_dark := g_state.settings.dark_theme
+	init_vibe := g_state.settings.desk_vibe
 	win_w := parse_env_dim("JATELO_WIDTH", 1440)
 	win_h := parse_env_dim("JATELO_HEIGHT", 900)
 
 	jatelo.run(jatelo.App{
 		title          = "Working Avocado",
 		size           = {win_w, win_h},
-		tokens         = cav.tokens_dark() if init_dark else cav.tokens_light(),
+		tokens         = wa_ui.resolve_app_tokens(init_dark, init_vibe),
 		window         = platform.Window_Config{resizable = .Enabled, live_reflow = true, min_size = {960, 640}},
 		max_fps        = 60 if g_state.settings.cap_60hz else 0,
 		init           = app_init,

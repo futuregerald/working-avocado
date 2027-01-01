@@ -220,6 +220,17 @@ on_kanban_drop :: proc(item: cav.Drag_Item, target: cav.Drop_Target, pos: cav.Dr
 	move_role_to_stage(st, role_id, new_stage)
 }
 
+active_extra_filter_count :: proc(f: model.Role_Filter) -> int {
+	cnt := 0
+	if f.work_mode != .Any {
+		cnt += 1
+	}
+	if f.recency != .Any {
+		cnt += 1
+	}
+	return cnt
+}
+
 @(private="package")
 stage_pill_tone :: proc(stage: model.Stage) -> cav.Pill_Tone {
 	switch stage {
@@ -338,10 +349,11 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 		fit_idx = 2
 	}
 
-	has_extra_filter := st.filter.work_mode != .Any || st.filter.recency != .Any
-	filter_lbl := "Filter *" if has_extra_filter else "Filter"
-	fit_seg_w := max(f32(170), inner_w - (94 if has_extra_filter else 86))
-	fit_min_tab_w := max(f32(54), (fit_seg_w - 12) / 3.0)
+	extra_cnt := active_extra_filter_count(st.filter)
+	has_extra_filter := extra_cnt > 0
+	filter_lbl := fmt.tprintf("Filter (%d)", extra_cnt) if has_extra_filter else "Filter"
+	fit_seg_w := max(f32(166), inner_w - (104 if has_extra_filter else 86))
+	fit_min_tab_w := max(f32(52), (fit_seg_w - 12) / 3.0)
 
 	controls_row := ui.row(
 		cav.segmented_tabs(cav.Segmented_Tabs_Props{
@@ -354,7 +366,7 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 			max_width = fit_seg_w,
 		}),
 		ui.flex_spacer(),
-		cav.button(cav.Button_Props{
+		wa_button(cav.Button_Props{
 			key      = "queue-filter-btn",
 			label    = filter_lbl,
 			icon     = .Filter,
@@ -384,7 +396,7 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 	search_btn_lbl := "Hunting..." if hunting_now else ("Search Roles" if compact_queue else "Search for Roles")
 	sort_select_w: f32 = 112 if compact_queue else 128
 	discover_sort_row := ui.row(
-		cav.button(cav.Button_Props{
+		wa_button(cav.Button_Props{
 			key      = "queue-find-roles-btn",
 			label    = search_btn_lbl,
 			icon     = .Search,
@@ -446,9 +458,9 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 			fit_txt := fmt.tprintf("%d%%", role.fit_score)
 			fit_col := p.coral_text if role.fit_tier == .Stretch else p.green_text
 
-			meta_txt := fmt.tprintf("%s · %s · %s", role.comp_display, role.location, role.age_label)
+			meta_txt := fmt.tprintf("%s · %s · %s · Just found", role.comp_display, role.location, role.age_label) if role.is_new else fmt.tprintf("%s · %s · %s", role.comp_display, role.location, role.age_label)
 
-			badges := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+			badges := make([dynamic]ui.Node, 0, 2, context.temp_allocator)
 			if role.stage != .Up_Next {
 				append(&badges, cav.pill(cav.Pill_Props{
 					label   = model.stage_label(role.stage),
@@ -460,9 +472,6 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 				append(&badges, cav.pill(cav.Pill_Props{label = "Stretch", tone = .Coral, compact = true}))
 			} else {
 				append(&badges, cav.pill(cav.Pill_Props{label = "Solid Fit", tone = .Green, compact = true}))
-			}
-			if role.is_new {
-				append(&badges, cav.pill(cav.Pill_Props{label = "Just found", tone = .Green, compact = true}))
 			}
 
 			card_key := fmt.tprintf("role-card-%d", role.id)
@@ -560,7 +569,7 @@ build_filter_popover :: proc(st: ^App_State) -> ui.Node {
 	for d in wm_defs {
 		ctx := new(Work_Mode_Click_Ctx, context.temp_allocator)
 		ctx^ = Work_Mode_Click_Ctx{st = st, mode = d.mode}
-		append(&wm_btns, cav.button(cav.Button_Props{
+		append(&wm_btns, wa_button(cav.Button_Props{
 			key      = d.key,
 			label    = d.label,
 			variant  = .Primary if st.filter.work_mode == d.mode else .Secondary,
@@ -582,7 +591,7 @@ build_filter_popover :: proc(st: ^App_State) -> ui.Node {
 	for d in rec_defs {
 		ctx := new(Recency_Click_Ctx, context.temp_allocator)
 		ctx^ = Recency_Click_Ctx{st = st, rec = d.rec}
-		append(&rec_btns, cav.button(cav.Button_Props{
+		append(&rec_btns, wa_button(cav.Button_Props{
 			key      = d.key,
 			label    = d.label,
 			variant  = .Primary if st.filter.recency == d.rec else .Secondary,
@@ -598,15 +607,15 @@ build_filter_popover :: proc(st: ^App_State) -> ui.Node {
 		anchor,
 		286,
 		ui.col(
-			ui.text("WORK MODE", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+			ui.text("WORK MODE", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
 			ui.row(..wm_btns[:], st = ui.Style{gap = f32(6)}),
-			ui.text("POSTED", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, padding_top = f32(4)}),
+			ui.text("POSTED", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, padding_top = f32(4)}),
 			ui.row(..rec_btns[:], st = ui.Style{gap = f32(6)}),
 			scene.rect({0, 1}, p.line),
 			ui.row(
 				ui.text(summary, st = ui.Style{font_size = 12.0, color = p.fg_mute}),
 				ui.flex_spacer(),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "queue-filter-clear",
 					label    = "Clear",
 					variant  = .Ghost,
@@ -647,7 +656,7 @@ build_kanban_board :: proc(st: ^App_State) -> ui.Node {
 			st = ui.Style{gap = f32(2)},
 		),
 		ui.flex_spacer(),
-		cav.button(cav.Button_Props{
+		wa_button(cav.Button_Props{
 			key      = "board-back-btn",
 			label    = "Back to List",
 			icon     = .List,
@@ -690,9 +699,9 @@ build_kanban_board :: proc(st: ^App_State) -> ui.Node {
 		height    = 32,
 		min_tab_w = 56,
 	})
-	board_wm_sel := ui.select(wm_val, wm_opts[:], on_change = ui.String_Binding{on_change = on_work_mode_select, user = st}, width = 104, key = "board-wm-select")
-	board_rec_sel := ui.select(rec_val, rec_opts[:], on_change = ui.String_Binding{on_change = on_recency_select, user = st}, width = 122, key = "board-rec-select")
-	board_sort_sel := ui.select(model.sort_by_label(st.filter.sort), sort_opts[:], on_change = ui.String_Binding{on_change = on_sort_change, user = st}, width = 126, key = "board-sort-select")
+	board_wm_sel := ui.select(wm_val, wm_opts[:], on_change = ui.String_Binding{on_change = on_work_mode_select, user = st}, width = 104, key = "board-wm-select", a11y_label = "Filter work mode")
+	board_rec_sel := ui.select(rec_val, rec_opts[:], on_change = ui.String_Binding{on_change = on_recency_select, user = st}, width = 122, key = "board-rec-select", a11y_label = "Filter posted date")
+	board_sort_sel := ui.select(model.sort_by_label(st.filter.sort), sort_opts[:], on_change = ui.String_Binding{on_change = on_sort_change, user = st}, width = 126, key = "board-sort-select", a11y_label = "Sort board roles")
 
 	toolbar: ui.Node
 	if is_narrow {
@@ -779,7 +788,7 @@ build_kanban_board :: proc(st: ^App_State) -> ui.Node {
 
 			actions := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
 			open_key := fmt.tprintf("board-open-%d", role.id)
-			append(&actions, cav.button(cav.Button_Props{
+			append(&actions, wa_button(cav.Button_Props{
 				key      = open_key,
 				label    = "Open",
 				variant  = .Ghost,
@@ -791,12 +800,12 @@ build_kanban_board :: proc(st: ^App_State) -> ui.Node {
 				prev_ctx := new(Stage_Move_Ctx, context.temp_allocator)
 				prev_ctx^ = Stage_Move_Ctx{st = st, role_id = role.id, new_stage = stages[s_idx - 1]}
 				prev_key := fmt.tprintf("board-move-prev-%d", role.id)
-				append(&actions, cav.button(cav.Button_Props{
+				append(&actions, wa_chevron_left_button(cav.Button_Props{
 					key        = prev_key,
-					label      = "<",
 					variant    = .Secondary,
 					size       = .Compact,
-					min_width  = 28,
+					width      = 30,
+					min_width  = 30,
 					on_click   = ui.call(on_board_move_btn, prev_ctx),
 					a11y_label = fmt.tprintf("Move %s back to %s", role.company, model.stage_label(stages[s_idx - 1])),
 				}))
@@ -805,12 +814,13 @@ build_kanban_board :: proc(st: ^App_State) -> ui.Node {
 				next_ctx := new(Stage_Move_Ctx, context.temp_allocator)
 				next_ctx^ = Stage_Move_Ctx{st = st, role_id = role.id, new_stage = stages[s_idx + 1]}
 				next_key := fmt.tprintf("board-move-next-%d", role.id)
-				append(&actions, cav.button(cav.Button_Props{
+				append(&actions, wa_button(cav.Button_Props{
 					key        = next_key,
-					label      = ">",
+					icon       = .Chevron_Right,
 					variant    = .Secondary,
 					size       = .Compact,
-					min_width  = 28,
+					width      = 30,
+					min_width  = 30,
 					on_click   = ui.call(on_board_move_btn, next_ctx),
 					a11y_label = fmt.tprintf("Move %s forward to %s", role.company, model.stage_label(stages[s_idx + 1])),
 				}))

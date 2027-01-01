@@ -6,6 +6,7 @@ import "jatelo:render"
 import "jatelo:scene"
 import "jatelo:ui"
 import "../model"
+import "../sys"
 
 @(private="file")
 on_open_palette :: proc(user: rawptr) {
@@ -141,7 +142,7 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 		ui.text(search_lbl, st = ui.Style{font_size = ty.compact_button_label, color = p.fg_mute, font_id = fnt_semi}),
 		ui.flex_spacer(),
 		scene.row(
-			scene.text("Ctrl+K", size = 10.5, color = p.fg2, font = fnt_bold),
+			scene.text(sys.shortcut_mod_k(), size = 11.0, color = p.fg2, font = fnt_bold),
 			padding      = scene.pad_xy(6, 2),
 			bg           = chip_bg,
 			radius       = 5,
@@ -185,16 +186,17 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 	}
 	view_idx := 1 if st.view == .Kanban else 0
 
-	trailing := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
-	append(&trailing, cav.button(cav.Button_Props{
+	trailing_controls := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+	append(&trailing_controls, wa_button(cav.Button_Props{
 		key       = "hdr-add-role-btn",
-		label     = "+ Add Role",
+		label     = "Add Role",
+		icon      = .Plus,
 		variant   = .Secondary,
 		size      = .Compact,
 		on_header = true,
 		on_click  = ui.call(on_open_add_role, st),
 	}))
-	append(&trailing, cav.segmented_tabs(cav.Segmented_Tabs_Props{
+	append(&trailing_controls, cav.segmented_tabs(cav.Segmented_Tabs_Props{
 		key       = "hdr-view-seg",
 		options   = view_opts[:],
 		active    = view_idx,
@@ -203,7 +205,7 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 		min_tab_w = 56,
 		on_header = true,
 	}))
-	append(&trailing, cav.button(cav.Button_Props{
+	append(&trailing_controls, wa_button(cav.Button_Props{
 		key       = "hdr-ask-btn",
 		label     = "Ask Avocado",
 		icon      = .Sparkles,
@@ -212,6 +214,9 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 		on_header = true,
 		on_click  = ui.call(on_toggle_ask_drawer, st),
 	}))
+	trailing_group := [1]ui.Node{
+		ui.row(..trailing_controls[:], st = ui.Style{gap = f32(10), align_items = .Center}),
+	}
 
 	return cav.header(cav.Header_Props{
 		key      = "wa-header",
@@ -223,7 +228,7 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 			key           = "wa-wordmark",
 		}),
 		search   = search_trigger if len(st.profiles) > 0 else nil,
-		trailing = trailing[:] if len(st.profiles) > 0 else nil,
+		trailing = trailing_group[:] if len(st.profiles) > 0 else nil,
 	})
 }
 
@@ -350,7 +355,7 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 		append(&parts, prof_card)
 	}
 
-	append(&parts, ui.text("YOUR DESK", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6), padding_x = f32(6)}))
+	append(&parts, ui.text("YOUR DESK", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6), padding_x = f32(6)}))
 
 	nav_home := new(Nav_Click_Ctx, context.temp_allocator)
 	nav_home^ = Nav_Click_Ctx{st = st, view = .Home}
@@ -426,7 +431,7 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 	))
 
 	append(&parts, scene.spacer(6))
-	append(&parts, ui.text("WHERE THINGS STAND", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6), padding_x = f32(6)}))
+	append(&parts, ui.text("WHERE THINGS STAND", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6), padding_x = f32(6)}))
 
 	stage_defs := [4]struct {
 		key:   string,
@@ -511,7 +516,7 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 	ver_node, _ := scene.zone(
 		&fc.sctx,
 		ui.row(
-			ui.text(ver_txt, st = ui.Style{font_size = 10.5, color = p.fg_mute}),
+			ui.text(ver_txt, st = ui.Style{font_size = 11.0, color = p.fg_mute}),
 			ui.flex_spacer(),
 			st = ui.Style{padding_x = f32(6), padding_top = f32(2), align_items = .Center},
 		),

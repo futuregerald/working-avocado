@@ -171,6 +171,15 @@ on_sched_delete :: proc(user: rawptr) {
 	}
 }
 
+friendly_run_status :: proc(raw: string) -> string {
+	switch strings.to_lower(strings.trim_space(raw), context.temp_allocator) {
+	case "ok", "completed", "success": return "Completed"
+	case "error", "failed":            return "Failed"
+	case "cancelled", "canceled":      return "Cancelled"
+	}
+	return raw
+}
+
 @(private="file")
 build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 	fc := ui.current_ctx()
@@ -219,7 +228,7 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 
 	time_items := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
 	if st.sched_cadence_draft == .Interval_Hours {
-		append(&time_items, cav.button(cav.Button_Props{
+		append(&time_items, wa_button(cav.Button_Props{
 			key        = "sched-interval-btn",
 			label      = fmt.tprintf("Every %dh", clamp(st.sched_interval_draft, 1, 168)),
 			icon       = .Clock,
@@ -230,7 +239,7 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 		}))
 	} else {
 		if st.sched_cadence_draft == .Weekly {
-			append(&time_items, cav.button(cav.Button_Props{
+			append(&time_items, wa_button(cav.Button_Props{
 				key        = "sched-weekday-btn",
 				label      = hunt.weekday_short_label(st.sched_weekday_draft),
 				variant    = .Secondary,
@@ -239,7 +248,7 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 				on_click   = ui.call(on_sched_weekday_inc, st),
 			}))
 		}
-		append(&time_items, cav.button(cav.Button_Props{
+		append(&time_items, wa_button(cav.Button_Props{
 			key        = "sched-hour-btn",
 			label      = fmt.tprintf("%02d", clamp(st.sched_hour_draft, 0, 23)),
 			icon       = .Clock,
@@ -248,7 +257,7 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 			a11y_label = "Schedule hour",
 			on_click   = ui.call(on_sched_hour_inc, st),
 		}))
-		append(&time_items, cav.button(cav.Button_Props{
+		append(&time_items, wa_button(cav.Button_Props{
 			key        = "sched-min-btn",
 			label      = fmt.tprintf(":%02d", clamp(st.sched_minute_draft, 0, 59)),
 			variant    = .Secondary,
@@ -260,22 +269,31 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 	}
 
 	top_creator_items := make([dynamic]ui.Node, 0, 6, context.temp_allocator)
-	append(&top_creator_items, ui.input(
-		st.sched_name_draft,
-		on_change   = ui.String_Binding{on_change = on_sched_name_change, user = st},
-		placeholder = "Schedule name (e.g. Morning Hunt)",
-		width       = name_input_w,
-		height      = 32,
-		key         = "sched-name-input",
+	append(&top_creator_items, ui.col(
+		ui.text("Schedule Name", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+		ui.input(
+			st.sched_name_draft,
+			on_change   = ui.String_Binding{on_change = on_sched_name_change, user = st},
+			placeholder = "e.g. Morning Hunt",
+			width       = name_input_w,
+			height      = 32,
+			key         = "sched-name-input",
+			a11y_label  = "Schedule name",
+		),
+		st = ui.Style{gap = f32(3), align_items = .Start},
 	))
-	append(&top_creator_items, cav.segmented_tabs(cav.Segmented_Tabs_Props{
-		key       = "sched-cadence-seg",
-		options   = cad_opts[:],
-		active    = cad_idx,
-		on_change = ui.Int_Binding{on_change = on_sched_cadence_seg, user = st},
-		height    = 32,
-		min_tab_w = 66,
-	}))
+	append(&top_creator_items, ui.col(
+		ui.text("Cadence", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+		cav.segmented_tabs(cav.Segmented_Tabs_Props{
+			key       = "sched-cadence-seg",
+			options   = cad_opts[:],
+			active    = cad_idx,
+			on_change = ui.Int_Binding{on_change = on_sched_cadence_seg, user = st},
+			height    = 32,
+			min_tab_w = 66,
+		}),
+		st = ui.Style{gap = f32(3), align_items = .Start},
+	))
 	if !is_compact {
 		for ti in time_items {
 			append(&top_creator_items, ti)
@@ -283,18 +301,23 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 	}
 
 	creator_rows := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
-	append(&creator_rows, ui.row(..top_creator_items[:], st = ui.Style{gap = f32(8), align_items = .Center}))
+	append(&creator_rows, ui.row(..top_creator_items[:], st = ui.Style{gap = f32(8), align_items = .End}))
 	if is_compact {
 		append(&creator_rows, ui.row(..time_items[:], st = ui.Style{gap = f32(8), align_items = .Center}))
 	}
 	append(&creator_rows, ui.row(
-		ui.input(
-			st.sched_queries_draft,
-			on_change   = ui.String_Binding{on_change = on_sched_queries_change, user = st},
-			placeholder = "Optional extra queries (comma-separated)",
-			width       = queries_input_w,
-			height      = 32,
-			key         = "sched-queries-input",
+		ui.col(
+			ui.text("Extra Search Queries (optional)", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+			ui.input(
+				st.sched_queries_draft,
+				on_change   = ui.String_Binding{on_change = on_sched_queries_change, user = st},
+				placeholder = "Comma-separated terms",
+				width       = queries_input_w,
+				height      = 32,
+				key         = "sched-queries-input",
+				a11y_label  = "Extra search queries",
+			),
+			st = ui.Style{gap = f32(3), align_items = .Start},
 		),
 		cav.toggle_switch(cav.Switch_Props{
 			key       = "sched-stale-sw",
@@ -304,7 +327,7 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 			on_change = ui.Bool_Binding{on_change = on_sched_stale_sw, user = st},
 		}),
 		ui.flex_spacer(),
-		cav.button(cav.Button_Props{
+		wa_button(cav.Button_Props{
 			key      = "sched-create-btn",
 			label    = "Add Schedule",
 			icon     = .Plus,
@@ -312,7 +335,7 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 			size     = .Compact,
 			on_click = ui.call(on_sched_create_click, st),
 		}),
-		st = ui.Style{gap = f32(8), align_items = .Center},
+		st = ui.Style{gap = f32(8), align_items = .End},
 	))
 
 	creator := scene.col(
@@ -355,14 +378,14 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 					compact   = true,
 					on_change = ui.Bool_Binding{on_change = on_sched_toggle_enabled, user = sctx},
 				}),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = fmt.tprintf("sched-run-%d", sc.id),
 					label    = "Run now",
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_sched_run_now, sctx),
 				}),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key        = fmt.tprintf("sched-export-%d", sc.id),
 					label      = "Export",
 					icon       = .External_Link,
@@ -371,12 +394,13 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 					a11y_label = "Export background schedule",
 					on_click   = ui.call(on_sched_export, sctx),
 				}),
-				cav.button(cav.Button_Props{
-					key      = fmt.tprintf("sched-del-%d", sc.id),
-					icon     = .Close,
-					variant  = .Ghost,
-					size     = .Compact,
-					on_click = ui.call(on_sched_delete, sctx),
+				wa_button(cav.Button_Props{
+					key        = fmt.tprintf("sched-del-%d", sc.id),
+					icon       = .Close,
+					variant    = .Ghost,
+					size       = .Compact,
+					a11y_label = fmt.tprintf("Delete schedule %s", sc.name),
+					on_click   = ui.call(on_sched_delete, sctx),
 				}),
 				spacing      = 8,
 				padding      = scene.pad(10),
@@ -390,12 +414,12 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 	}
 
 	if len(st.schedule_runs) > 0 {
-		append(&nodes, ui.text("RECENT SCHEDULED RUNS", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, padding_top = f32(4)}))
+		append(&nodes, ui.text("RECENT SCHEDULED RUNS", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, padding_top = f32(4)}))
 		for run, idx in st.schedule_runs {
 			if idx >= 5 { break }
 			append(&nodes, ui.row(
 				cav.pill(cav.Pill_Props{
-					label   = run.status,
+					label   = friendly_run_status(run.status),
 					tone    = .Green if run.status == "ok" else .Coral,
 					compact = true,
 				}),
@@ -426,7 +450,7 @@ trends_metric_card :: proc(
 		cav.card(
 			cav.Card_Props{key = key, tier = .Hairline, padding = 14, gap = 4},
 			ui.text(eyebrow, st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
-			ui.text(value, st = ui.Style{font_size = 22.0, font_id = fnt_bold, color = value_color}),
+			wa_tabular_text(value, 22.0, value_color, fnt_bold),
 			ui.text(sub, wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
 		),
 		st = ui.Style{flex = f32(1), align_items = .Stretch},
@@ -489,7 +513,7 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 			ui.text("Calm snapshot of compensation bands, pipeline conversion, skill demand, and listing health.", wrap = true, st = ui.Style{font_size = 13.0, color = p.fg2}),
 			st = ui.Style{gap = f32(3), flex = f32(1)},
 		),
-		cav.button(cav.Button_Props{
+		wa_button(cav.Button_Props{
 			key      = "trends-audit-btn",
 			label    = audit_lbl,
 			icon     = .Clock,
@@ -498,7 +522,7 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 			disabled = is_auditing || len(st.roles) == 0,
 			on_click = ui.call(on_trends_audit_click, st),
 		}),
-		cav.button(cav.Button_Props{
+		wa_button(cav.Button_Props{
 			key      = "trends-archive-stale-btn",
 			label    = fmt.tprintf("Archive stale (%d)", mt.stale_count) if mt.stale_count > 0 else "Archive stale",
 			icon     = .Archive,
@@ -514,13 +538,14 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 	salary_sub := fmt.tprintf("$%dk-$%dk range · %d unlisted", mt.comp_min_k, mt.comp_max_k, mt.comp_unlisted_count) if mt.comp_listed_count > 0 else fmt.tprintf("%d roles without listed pay", mt.comp_unlisted_count)
 	fit_val := fmt.tprintf("%d / %d", mt.solid_fit_count, mt.stretch_count)
 	fit_sub := fmt.tprintf("Solid Fit vs. Stretch · Avg %d%%", mt.avg_fit_score)
+	fit_kpi_col := p.green_text if mt.solid_fit_count > 0 else p.fg
 	stale_col := p.coral_text if mt.stale_count > 0 else p.green_text
 	stale_sub := "Ready to archive safely" if mt.stale_count > 0 else "No closed postings flagged"
 
 	metric_strip := ui.row(
 		trends_metric_card("trends-m-active", "ACTIVE ROLES", fmt.tprintf("%d", mt.total_roles), fmt.tprintf("%d listed with salary", mt.comp_listed_count), p.fg),
 		trends_metric_card("trends-m-salary", "MEDIAN LISTED PAY", salary_val, salary_sub, p.fg),
-		trends_metric_card("trends-m-fit", "SOLID FIT / STRETCH", fit_val, fit_sub, p.green_text),
+		trends_metric_card("trends-m-fit", "SOLID FIT / STRETCH", fit_val, fit_sub, fit_kpi_col),
 		trends_metric_card("trends-m-stale", "CLOSED / STALE LINKS", fmt.tprintf("%d", mt.stale_count), stale_sub, stale_col),
 		st = ui.Style{gap = f32(10), align_items = .Stretch},
 	)
@@ -543,7 +568,7 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 		cav.Card_Props{key = "trends-age-card", tier = .Hairline, padding = 14, gap = 8},
 		ui.text("Listing Age Distribution", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
 		trends_bar_row("Fresh (0-3d)", mt.age_fresh_3d, age_max, p.green, bar_w),
-		trends_bar_row("Aging (4-14d)", mt.age_aging_4_14d, age_max, p.yellow if p.is_dark else p.ochre, bar_w),
+		trends_bar_row("Aging (4-14d)", mt.age_aging_4_14d, age_max, p.ochre, bar_w),
 		trends_bar_row("Older (15d+)", mt.age_stale_15d_plus, age_max, p.coral, bar_w),
 	)
 
@@ -622,7 +647,7 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 				ui.text(reason, st = ui.Style{font_size = 11.5, color = p.coral_text}),
 				st = ui.Style{gap = f32(2), flex = f32(1)},
 			),
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = fmt.tprintf("trends-open-stale-%d", role.id),
 				label    = "Open",
 				variant  = .Secondary,

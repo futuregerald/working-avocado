@@ -228,7 +228,7 @@ tool_bridge_invoke_gen :: proc(
 			sync.mutex_unlock(&b.mu)
 			return ai.Tool_Result{
 				tool_call_id = strings.clone(call.id, allocator),
-				content      = strings.clone("Timed out waiting for UI thread", allocator),
+				content      = strings.clone("Waiting for workspace response timed out", allocator),
 				is_error     = true,
 			}
 		}
@@ -1089,7 +1089,7 @@ execute_app_tool_sync :: proc(
 		}
 		st.ai_turn_mutations += 1
 		app_state_reload_selected_role_details(st)
-		pill := fmt.tprintf("Deleted note #%d", nid)
+		pill := "Deleted note"
 		audit_log(st, profile_id, call, "note", nid, pill, "ok")
 		return tool_ok(call, fmt.tprintf(`{{"ok":true,"note_id":%d}}`, nid), pill, allocator)
 
@@ -1219,7 +1219,7 @@ execute_app_tool_sync :: proc(
 			}
 			st.ai_turn_mutations += 1
 			app_state_reload_selected_role_details(st)
-			pill := fmt.tprintf("Marked prep item #%d %s", pid, "done" if done_v else "open")
+			pill := "Marked prep item done" if done_v else "Marked prep item open"
 			audit_log(st, profile_id, call, "prep", pid, pill, "ok")
 			return tool_ok(call, fmt.tprintf(`{{"ok":true,"prep_id":%d,"done":%v}}`, pid, done_v), pill, allocator)
 		}
@@ -1298,7 +1298,7 @@ execute_app_tool_sync :: proc(
 			}
 			st.ai_turn_mutations += 1
 			app_state_reload_roles(st)
-			pill := fmt.tprintf("%s job source #%d", "Enabled" if en else "Disabled", sid)
+			pill := "Enabled job source" if en else "Disabled job source"
 			audit_log(st, profile_id, call, "job_source", sid, pill, "ok")
 			return tool_ok(call, fmt.tprintf(`{{"ok":true,"source_id":%d,"enabled":%v}}`, sid, en), pill, allocator)
 		case "delete":
@@ -1309,7 +1309,7 @@ execute_app_tool_sync :: proc(
 			}
 			st.ai_turn_mutations += 1
 			app_state_reload_roles(st)
-			pill := fmt.tprintf("Deleted job source #%d", sid)
+			pill := "Deleted job source"
 			audit_log(st, profile_id, call, "job_source", sid, pill, "ok")
 			return tool_ok(call, fmt.tprintf(`{{"ok":true,"source_id":%d}}`, sid), pill, allocator)
 		case:
@@ -1373,7 +1373,7 @@ execute_app_tool_sync :: proc(
 			}
 			st.ai_turn_mutations += 1
 			app_state_reload_schedules(st)
-			pill := fmt.tprintf("%s schedule #%d", "Enabled" if en else "Disabled", sid)
+			pill := "Enabled schedule" if en else "Disabled schedule"
 			audit_log(st, profile_id, call, "schedule", sid, pill, "ok")
 			return tool_ok(call, fmt.tprintf(`{{"ok":true,"schedule_id":%d,"enabled":%v}}`, sid, en), pill, allocator)
 		case "delete":
@@ -1384,7 +1384,7 @@ execute_app_tool_sync :: proc(
 			}
 			st.ai_turn_mutations += 1
 			app_state_reload_schedules(st)
-			pill := fmt.tprintf("Deleted schedule #%d", sid)
+			pill := "Deleted schedule"
 			audit_log(st, profile_id, call, "schedule", sid, pill, "ok")
 			return tool_ok(call, fmt.tprintf(`{{"ok":true,"schedule_id":%d}}`, sid), pill, allocator)
 		case "run_now":
@@ -1400,7 +1400,7 @@ execute_app_tool_sync :: proc(
 				return tool_err(call, "Could not start scheduled hunt (runner busy or schedule not found)", allocator)
 			}
 			st.ai_turn_mutations += 1
-			pill := fmt.tprintf("Started scheduled hunt #%d", sid)
+			pill := "Started scheduled hunt"
 			audit_log(st, profile_id, call, "schedule", sid, pill, "ok")
 			return tool_ok(call, fmt.tprintf(`{{"ok":true,"schedule_id":%d,"started":true}}`, sid), pill, allocator)
 		case:
@@ -1447,7 +1447,7 @@ execute_app_tool_sync :: proc(
 		}
 		if rid, ok := arg_i64(&args, "select_role_id"); ok && rid > 0 {
 			app_state_select_role(st, rid)
-			changed_desc = fmt.tprintf("Selected role #%d", rid)
+			changed_desc = "Selected role"
 		} else if comp, ok := arg_str(&args, "select_company"); ok && len(strings.trim_space(comp)) > 0 {
 			needle := strings.to_lower(strings.trim_space(comp), context.temp_allocator)
 			for r in st.roles {
@@ -1577,7 +1577,7 @@ execute_app_tool_sync :: proc(
 			}
 			st.ai_turn_mutations += 1
 			app_state_reload_roles(st)
-			pill := fmt.tprintf("%s blocklist rule #%d", "Enabled" if en else "Disabled", rid)
+			pill := "Enabled blocklist rule" if en else "Disabled blocklist rule"
 			audit_log(st, profile_id, call, "blocklist", rid, pill, "ok")
 			return tool_ok(call, fmt.tprintf(`{{"ok":true,"rule_id":%d,"enabled":%v}}`, rid, en), pill, allocator)
 		case "delete":
@@ -1588,7 +1588,7 @@ execute_app_tool_sync :: proc(
 			}
 			st.ai_turn_mutations += 1
 			app_state_reload_roles(st)
-			pill := fmt.tprintf("Deleted blocklist rule #%d", rid)
+			pill := "Deleted blocklist rule"
 			audit_log(st, profile_id, call, "blocklist", rid, pill, "ok")
 			return tool_ok(call, fmt.tprintf(`{{"ok":true,"rule_id":%d}}`, rid), pill, allocator)
 		case:

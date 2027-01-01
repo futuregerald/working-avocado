@@ -307,10 +307,12 @@ test_privacy_defaults_and_full_crud_roundtrip :: proc(t: ^testing.T) {
 		def_st, dserr := load_settings(s)
 		testing.expect(t, db.error_ok(dserr))
 		testing.expect(t, !def_st.cap_60hz)
+		testing.expect_value(t, def_st.desk_vibe, model.Desk_Vibe.Sunshine)
 		model.destroy_settings(&def_st)
 
 		st := model.App_Settings{
 			dark_theme         = true,
+			desk_vibe          = .Quiet_Linen,
 			reduced_motion     = true,
 			cap_60hz           = true,
 			active_profile_id  = devon_id,
@@ -376,7 +378,14 @@ test_privacy_defaults_and_full_crud_roundtrip :: proc(t: ^testing.T) {
 		testing.expect(t, db.error_ok(serr))
 		defer model.destroy_settings(&st2)
 		testing.expect(t, st2.dark_theme)
+		testing.expect_value(t, st2.desk_vibe, model.Desk_Vibe.Quiet_Linen)
 		testing.expect(t, st2.reduced_motion)
+
+		testing.expect(t, db.error_ok(save_setting(s2, "desk_vibe", "unknown_vibe_value")))
+		st3, serr3 := load_settings(s2)
+		testing.expect(t, db.error_ok(serr3))
+		testing.expect_value(t, st3.desk_vibe, model.Desk_Vibe.Sunshine)
+		model.destroy_settings(&st3)
 		testing.expect(t, st2.cap_60hz)
 		testing.expect_value(t, st2.active_profile_id, devon_id)
 		testing.expect(t, !st2.open_resume_folder)

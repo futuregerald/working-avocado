@@ -9,22 +9,66 @@ import "../ai"
 import "../model"
 import "../sys"
 
+friendly_model_label :: proc(id: string) -> string {
+	t := strings.trim_space(id)
+	if len(t) == 0 || strings.equal_fold(t, "default") {
+		return "Default"
+	}
+	switch t {
+	case "gemini-4-neon-high":  return "Gemini 4 Neon"
+	case "gemini-4-neon-xhigh": return "Gemini 4 Neon (Deep)"
+	case "gemini-helium-xhigh": return "Gemini Helium (Deep)"
+	case "gemini-helium-high":  return "Gemini Helium"
+	case "claude-sonnet-4-5":   return "Claude Sonnet 4.5"
+	case "claude-opus-4-5":     return "Claude Opus 4.5"
+	case "claude-haiku-4-5":    return "Claude Haiku 4.5"
+	case "gpt-4.1":             return "GPT-4.1"
+	case "o4-mini":             return "OpenAI o4-mini"
+	case "o3":                  return "OpenAI o3"
+	case "gemini-2.5-pro":      return "Gemini 2.5 Pro"
+	case "gemini-2.5-flash":    return "Gemini 2.5 Flash"
+	}
+	return t
+}
+
+canonical_model_id :: proc(lbl: string) -> string {
+	t := strings.trim_space(lbl)
+	if len(t) == 0 || strings.equal_fold(t, "default") {
+		return ""
+	}
+	switch t {
+	case "Gemini 4 Neon":        return "gemini-4-neon-high"
+	case "Gemini 4 Neon (Deep)": return "gemini-4-neon-xhigh"
+	case "Gemini Helium (Deep)": return "gemini-helium-xhigh"
+	case "Gemini Helium":        return "gemini-helium-high"
+	case "Claude Sonnet 4.5":    return "claude-sonnet-4-5"
+	case "Claude Opus 4.5":      return "claude-opus-4-5"
+	case "Claude Haiku 4.5":     return "claude-haiku-4-5"
+	case "GPT-4.1":              return "gpt-4.1"
+	case "OpenAI o4-mini":       return "o4-mini"
+	case "OpenAI o3":            return "o3"
+	case "Gemini 2.5 Pro":       return "gemini-2.5-pro"
+	case "Gemini 2.5 Flash":     return "gemini-2.5-flash"
+	}
+	return t
+}
+
 @(private="package")
 model_options_for_state :: proc(st: ^App_State, current_val: string, allocator := context.temp_allocator) -> []string {
 	opts := make([dynamic]string, 0, 12, allocator)
 	append(&opts, "Default")
 
 	add_unique :: proc(list: ^[dynamic]string, v: string) {
-		t := strings.trim_space(v)
-		if len(t) == 0 || strings.equal_fold(t, "default") {
+		lbl := friendly_model_label(v)
+		if len(lbl) == 0 || strings.equal_fold(lbl, "default") {
 			return
 		}
 		for ex in list^ {
-			if ex == t {
+			if ex == lbl {
 				return
 			}
 		}
-		append(list, t)
+		append(list, lbl)
 	}
 
 	prov := app_state_active_provider(st)
@@ -124,17 +168,12 @@ thinking_value_from_label :: proc(lbl: string) -> string {
 
 @(private="package")
 model_display_value :: proc(val: string) -> string {
-	t := strings.trim_space(val)
-	return t if len(t) > 0 else "Default"
+	return friendly_model_label(val)
 }
 
 @(private="package")
 model_stored_value :: proc(lbl: string) -> string {
-	t := strings.trim_space(lbl)
-	if len(t) == 0 || strings.equal_fold(t, "default") {
-		return ""
-	}
-	return t
+	return canonical_model_id(lbl)
 }
 
 @(private="file")
@@ -262,7 +301,7 @@ build_base_cover_letter_card :: proc(st: ^App_State, card_w: f32) -> ui.Node {
 	narrow := card_w < 460
 
 	actions := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
-	append(&actions, cav.button(cav.Button_Props{
+	append(&actions, wa_button(cav.Button_Props{
 		key      = "base-cl-pick-btn",
 		label    = "Replace file" if has_base_cl else "Choose file",
 		icon     = .Folder,
@@ -271,14 +310,14 @@ build_base_cover_letter_card :: proc(st: ^App_State, card_w: f32) -> ui.Node {
 		on_click = ui.call(on_gs_attach_base_cl_click, st),
 	}))
 	if has_base_cl {
-		append(&actions, cav.button(cav.Button_Props{
+		append(&actions, wa_button(cav.Button_Props{
 			key      = "base-cl-reveal-btn",
 			label    = "Open folder",
 			variant  = .Ghost,
 			size     = .Compact,
 			on_click = ui.call(on_base_cl_reveal_click, st),
 		}))
-		append(&actions, cav.button(cav.Button_Props{
+		append(&actions, wa_button(cav.Button_Props{
 			key      = "base-cl-remove-btn",
 			label    = "Remove",
 			variant  = .Ghost,
@@ -354,7 +393,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	hero := ui.row(
 		avocado_ripe_hero(40),
 		ui.col(
-			ui.text(hero_eyebrow, st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+			ui.text(hero_eyebrow, st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
 			ui.text(hero_title, wrap = true, st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
 			ui.text(hero_sub, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
 			st = ui.Style{flex = f32(1), gap = f32(3), align_items = .Stretch},
@@ -371,6 +410,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 			width       = card_inner_w,
 			height      = 34,
 			key         = "gs-target-role-input",
+			a11y_label  = "Target role",
 		),
 		st = ui.Style{gap = f32(4), align_items = .Stretch},
 	)
@@ -385,6 +425,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 			width       = card_inner_w if stack_cards else half_w,
 			height      = 34,
 			key         = "gs-target-location-input",
+			a11y_label  = "Preferred location or work mode",
 		),
 		st = ui.Style{gap = f32(4), align_items = .Stretch},
 	)
@@ -397,6 +438,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 			width       = card_inner_w if stack_cards else half_w,
 			height      = 34,
 			key         = "gs-target-comp-input",
+			a11y_label  = "Minimum compensation",
 		),
 		st = ui.Style{gap = f32(4), align_items = .Stretch},
 	)
@@ -419,7 +461,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 		role_input,
 		loc_comp_row,
 		ui.row(
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "gs-save-target-btn",
 				label    = "Save Target Role",
 				icon     = .Check,
@@ -435,60 +477,59 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 
 	resume_lbl := sys.portable_basename(st.primary_resume.file_path) if (st.has_primary_resume && len(strings.trim_space(st.primary_resume.file_path)) > 0) else ("Pasted resume saved" if has_resume else "No resume attached yet")
 	base_cl_lbl := sys.portable_basename(prof.base_cover_letter_path) if has_base_cl else "No base cover letter attached yet"
-	doc_card_w := card_inner_w if stack_cards else max(f32(180), (card_inner_w - 10) * 0.5)
-	doc_text_w := max(f32(120), doc_card_w - 28)
+	doc_text_w := max(f32(140), card_inner_w - 220)
 
-	resume_subcard := cav.card(
-		cav.Card_Props{key = "gs-resume-subcard", tier = .Hairline, padding = 12, gap = 8},
-		ui.row(
-			ui.text("Base Resume", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
-			ui.flex_spacer(),
-			cav.pill(cav.Pill_Props{label = "Ready" if has_resume else "Optional", tone = .Green if has_resume else .Neutral, compact = true}),
-			st = ui.Style{align_items = .Center},
+	resume_row := scene.row(
+		ui.col(
+			ui.row(
+				ui.text("Base Resume", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				cav.pill(cav.Pill_Props{label = "Ready" if has_resume else "Optional", tone = .Green if has_resume else .Neutral, compact = true}),
+				st = ui.Style{gap = f32(6), align_items = .Center},
+			),
+			ui.text(resume_lbl, max_width = doc_text_w, overflow = .Ellipsis, st = ui.Style{font_size = 12.0, color = p.fg2}),
+			st = ui.Style{flex = f32(1), gap = f32(2), align_items = .Stretch},
 		),
-		ui.text(resume_lbl, max_width = doc_text_w, overflow = .Ellipsis, st = ui.Style{font_size = 12.0, color = p.fg2}),
-		ui.row(
-			cav.button(cav.Button_Props{
-				key      = "empty-attach-resume-btn",
-				label    = "Replace Resume" if has_resume else "Attach Resume",
-				icon     = .Folder,
-				variant  = .Secondary,
-				size     = .Compact,
-				on_click = ui.call(on_gs_attach_resume_click, st),
-			}),
-			ui.flex_spacer(),
-			st = ui.Style{align_items = .Center},
-		),
+		wa_button(cav.Button_Props{
+			key      = "empty-attach-resume-btn",
+			label    = "Replace Resume" if has_resume else "Attach Resume",
+			icon     = .Folder,
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_gs_attach_resume_click, st),
+		}),
+		spacing     = 10,
+		padding     = scene.pad_xy(12, 10),
+		bg          = p.bg_subtle,
+		radius      = 8,
+		cross_align = .Center,
 	)
 
-	base_cl_subcard := cav.card(
-		cav.Card_Props{key = "gs-base-cl-subcard", tier = .Hairline, padding = 12, gap = 8},
-		ui.row(
-			ui.text("Base Cover Letter", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
-			ui.flex_spacer(),
-			cav.pill(cav.Pill_Props{label = "Ready" if has_base_cl else "Optional", tone = .Green if has_base_cl else .Neutral, compact = true}),
-			st = ui.Style{align_items = .Center},
+	base_cl_row := scene.row(
+		ui.col(
+			ui.row(
+				ui.text("Base Cover Letter", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				cav.pill(cav.Pill_Props{label = "Ready" if has_base_cl else "Optional", tone = .Green if has_base_cl else .Neutral, compact = true}),
+				st = ui.Style{gap = f32(6), align_items = .Center},
+			),
+			ui.text(base_cl_lbl, max_width = doc_text_w, overflow = .Ellipsis, st = ui.Style{font_size = 12.0, color = p.fg2}),
+			st = ui.Style{flex = f32(1), gap = f32(2), align_items = .Stretch},
 		),
-		ui.text(base_cl_lbl, max_width = doc_text_w, overflow = .Ellipsis, st = ui.Style{font_size = 12.0, color = p.fg2}),
-		ui.row(
-			cav.button(cav.Button_Props{
-				key      = "gs-attach-base-cl-btn",
-				label    = "Replace Cover Letter" if has_base_cl else "Attach Cover Letter",
-				icon     = .Folder,
-				variant  = .Secondary,
-				size     = .Compact,
-				on_click = ui.call(on_gs_attach_base_cl_click, st),
-			}),
-			ui.flex_spacer(),
-			st = ui.Style{align_items = .Center},
-		),
+		wa_button(cav.Button_Props{
+			key      = "gs-attach-base-cl-btn",
+			label    = "Replace Cover Letter" if has_base_cl else "Attach Cover Letter",
+			icon     = .Folder,
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_gs_attach_base_cl_click, st),
+		}),
+		spacing     = 10,
+		padding     = scene.pad_xy(12, 10),
+		bg          = p.bg_subtle,
+		radius      = 8,
+		cross_align = .Center,
 	)
 
-	step2_docs := ui.col(resume_subcard, base_cl_subcard, st = ui.Style{gap = f32(8), align_items = .Stretch}) if stack_cards else ui.row(
-		ui.box(resume_subcard, st = ui.Style{width = doc_card_w, align_items = .Stretch}),
-		ui.box(base_cl_subcard, st = ui.Style{width = doc_card_w, align_items = .Stretch}),
-		st = ui.Style{gap = f32(10), align_items = .Stretch},
-	)
+	step2_docs := ui.col(resume_row, base_cl_row, st = ui.Style{gap = f32(8), align_items = .Stretch})
 
 	step2_card_raw := cav.card(
 		cav.Card_Props{key = "gs-step-2-card", tier = .Hairline, padding = 16, gap = 10},
@@ -501,7 +542,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	)
 	step2_node, _ := scene.zone(&fc.sctx, step2_card_raw, ui.scoped_id("gs-step-2") | scene.WIDGET_ID_EXPLICIT_BIT)
 
-	btn_search := cav.button(cav.Button_Props{
+	btn_search := wa_button(cav.Button_Props{
 		key      = "empty-search-roles-btn",
 		label    = "Search for Roles",
 		icon     = .Sparkles,
@@ -509,14 +550,14 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 		size     = .Compact,
 		on_click = ui.call(on_gs_search_roles_click, st),
 	})
-	btn_search_options := cav.button(cav.Button_Props{
+	btn_search_options := wa_button(cav.Button_Props{
 		key      = "empty-search-options-btn",
 		label    = "Search Options",
 		variant  = .Secondary,
 		size     = .Compact,
 		on_click = ui.call(on_gs_search_options_click, st),
 	})
-	btn_add_url := cav.button(cav.Button_Props{
+	btn_add_url := wa_button(cav.Button_Props{
 		key      = "empty-add-url-btn",
 		label    = "Add / Import URL",
 		icon     = .Plus,
@@ -524,7 +565,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 		size     = .Compact,
 		on_click = ui.call(on_gs_add_url_click, st),
 	})
-	btn_import_sheet := cav.button(cav.Button_Props{
+	btn_import_sheet := wa_button(cav.Button_Props{
 		key      = "empty-import-spreadsheet-btn",
 		label    = "Import CSV / XLSX",
 		icon     = .Folder,
@@ -532,7 +573,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 		size     = .Compact,
 		on_click = ui.call(on_gs_import_sheet_click, st),
 	})
-	btn_import_json := cav.button(cav.Button_Props{
+	btn_import_json := wa_button(cav.Button_Props{
 		key      = "empty-import-json-btn",
 		label    = "Import JSON",
 		icon     = .Folder,
@@ -573,7 +614,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 			ui.text("Start Finding Roles", st = ui.Style{font_size = 14.5, font_id = fnt_bold, color = p.fg}),
 			st = ui.Style{gap = f32(8), align_items = .Center},
 		),
-		ui.text("Run an AI-guided or native search, paste a posting link, or import an existing tracker.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+		ui.text("Run an AI-guided or direct search, paste a posting link, or import an existing tracker.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
 		step3_actions,
 	)
 	step3_node, _ := scene.zone(&fc.sctx, step3_card_raw, ui.scoped_id("gs-step-3") | scene.WIDGET_ID_EXPLICIT_BIT)
@@ -590,7 +631,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 			counts.interviewing,
 			counts.offer,
 		)
-		open_picks_btn := cav.button(cav.Button_Props{
+		open_picks_btn := wa_button(cav.Button_Props{
 			key      = "home-open-picks-btn",
 			label    = picks_lbl,
 			icon     = .Sparkles,

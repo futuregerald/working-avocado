@@ -120,8 +120,9 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 					width       = 416,
 					height      = 32,
 					key         = "add-role-url-input",
+					a11y_label  = "Job posting URL",
 				),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "add-role-fetch-btn",
 					label    = "Fetching..." if fetching else "Fetch URL",
 					icon     = .Search,
@@ -146,6 +147,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 					width       = 254,
 					height      = 32,
 					key         = "add-role-company-input",
+					a11y_label  = "Company name",
 				),
 				st = ui.Style{gap = f32(4), align_items = .Stretch},
 			),
@@ -158,6 +160,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 					width       = 254,
 					height      = 32,
 					key         = "add-role-title-input",
+					a11y_label  = "Role title",
 				),
 				st = ui.Style{gap = f32(4), align_items = .Stretch},
 			),
@@ -173,6 +176,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 					width       = 254,
 					height      = 32,
 					key         = "add-role-comp-input",
+					a11y_label  = "Compensation",
 				),
 				st = ui.Style{gap = f32(4), align_items = .Stretch},
 			),
@@ -185,6 +189,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 					width       = 254,
 					height      = 32,
 					key         = "add-role-location-input",
+					a11y_label  = "Location",
 				),
 				st = ui.Style{gap = f32(4), align_items = .Stretch},
 			),
@@ -242,7 +247,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 		"Add or Import Role",
 		body,
 		footer = ui.row(
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "add-role-cancel-btn",
 				label    = "Cancel",
 				variant  = .Secondary,
@@ -250,7 +255,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 				on_click = ui.call(on_close_add_role_modal, st),
 			}),
 			ui.flex_spacer(),
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "add-role-save-btn",
 				label    = "Save Role",
 				icon     = .Check,
@@ -425,12 +430,12 @@ on_blocklist_del_click :: proc(user: rawptr) {
 on_find_src_kind_change :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	switch val {
-	case "Greenhouse":  st.find_src_kind_idx = 1
-	case "Lever":       st.find_src_kind_idx = 2
-	case "HN Algolia":  st.find_src_kind_idx = 3
-	case "Careers URL": st.find_src_kind_idx = 4
-	case "RSS / Blog":  st.find_src_kind_idx = 5
-	case:               st.find_src_kind_idx = 0
+	case "Greenhouse":              st.find_src_kind_idx = 1
+	case "Lever":                   st.find_src_kind_idx = 2
+	case "Hacker News", "HN Algolia": st.find_src_kind_idx = 3
+	case "Careers URL":             st.find_src_kind_idx = 4
+	case "RSS / Blog":              st.find_src_kind_idx = 5
+	case:                           st.find_src_kind_idx = 0
 	}
 }
 
@@ -540,16 +545,15 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 	tab_body: ui.Node
 	switch st.find_roles_tab_idx {
 	case 0:
-		chan_opts := [6]string{"HN Algolia", "Ashby", "Greenhouse", "Lever", "Careers URL", "RSS / Blog"}
+		chan_opts := [6]string{"Hacker News", "Ashby", "Greenhouse", "Lever", "Careers URL", "RSS / Blog"}
 		cur_chan := chan_opts[clamp(st.find_roles_channel_idx, 0, len(chan_opts) - 1)]
 
 		ai_notice_card: ui.Node
 		if len(st.find_roles_ai_notice) > 0 {
-			ai_notice_card = cav.card(
-				cav.Card_Props{key = "find-roles-ai-callout", tier = .Hairline, padding = 10, gap = 8},
+			notice_inner := scene.col(
 				ui.text(st.find_roles_ai_notice, wrap = true, st = ui.Style{font_size = 12.0, color = p.coral_text}),
 				ui.row(
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "find-roles-open-settings-btn",
 						label    = "Connect AI in Settings",
 						icon     = .Settings,
@@ -560,7 +564,13 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 					ui.flex_spacer(),
 					st = ui.Style{align_items = .Center},
 				),
+				spacing     = 8,
+				padding     = scene.pad(10),
+				bg          = p.coral_tint,
+				radius      = 8,
+				cross_align = .Stretch,
 			)
+			ai_notice_card, _ = scene.zone(&fc.sctx, notice_inner, ui.scoped_id("find-roles-ai-callout") | scene.WIDGET_ID_EXPLICIT_BIT)
 		} else {
 			ai_notice_card = ui.box()
 		}
@@ -572,7 +582,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 		sched_lbl := fmt.tprintf("Scheduled Searches (%d active)", active_scheds) if active_scheds > 0 else "Scheduled Searches"
 		footer_actions := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
 		if enabled_sources > 0 {
-			append(&footer_actions, cav.button(cav.Button_Props{
+			append(&footer_actions, wa_button(cav.Button_Props{
 				key      = "find-roles-run-sources-btn",
 				label    = "Hunting..." if hunting_now else fmt.tprintf("Run All Saved Sources (%d)", enabled_sources),
 				icon     = .Search,
@@ -582,7 +592,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 				on_click = ui.call(on_find_roles_run_sources_click, st),
 			}))
 		}
-		append(&footer_actions, cav.button(cav.Button_Props{
+		append(&footer_actions, wa_button(cav.Button_Props{
 			key      = "find-roles-open-schedules-btn",
 			label    = sched_lbl,
 			icon     = .Chevron_Right,
@@ -617,17 +627,19 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 			cav.card(
 				cav.Card_Props{key = "find-roles-agent-card", tier = .Hairline, padding = 12, gap = 8},
 				ui.row(..agent_hdr_items[:], st = ui.Style{gap = f32(6), align_items = .Center}),
-				ui.text("Uses your resume, saved target role, custom instructions, wildcard blocklist, and Job-Search Playbook. Roles save live as they are verified.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.text("Uses your resume, saved target role, custom instructions, blocklist, and Job-Search Playbook. Roles save live as they are verified.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.text("Optional Search Focus", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
 				ui.row(
 					ui.input(
 						st.find_roles_query_draft,
 						on_change   = ui.String_Binding{on_change = on_find_roles_query_change, user = st},
-						placeholder = "Optional focus (e.g. Remote Staff Product Designer, healthcare)...",
+						placeholder = "e.g. Remote Staff Product Designer, healthcare...",
 						width       = 358,
 						height      = 32,
 						key         = "find-roles-query-input",
+						a11y_label  = "Optional search focus",
 					),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "find-roles-agent-search-btn",
 						label    = "Search for Roles",
 						icon     = .Sparkles,
@@ -662,25 +674,34 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 			),
 			cav.card(
 				cav.Card_Props{key = "find-roles-native-card", tier = .Hairline, padding = 12, gap = 8},
-				ui.text("Quick Native Search (No AI Required)", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				ui.text("Direct Search (No AI Required)", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
 				ui.row(
-					ui.select(
-						cur_chan,
-						chan_opts[:],
-						on_change  = ui.String_Binding{on_change = on_find_roles_channel_change, user = st},
-						width      = 132,
-						key        = "find-roles-channel-select",
-						a11y_label = "Native search channel",
+					ui.col(
+						ui.text("Channel", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+						ui.select(
+							cur_chan,
+							chan_opts[:],
+							on_change  = ui.String_Binding{on_change = on_find_roles_channel_change, user = st},
+							width      = 132,
+							key        = "find-roles-channel-select",
+							a11y_label = "Direct search channel",
+						),
+						st = ui.Style{gap = f32(3)},
 					),
-					ui.input(
-						st.find_roles_target_draft,
-						on_change   = ui.String_Binding{on_change = on_find_roles_target_change, user = st},
-						placeholder = "Search query, board slug, or https:// careers URL",
-						width       = 258,
-						height      = 32,
-						key         = "find-roles-target-input",
+					ui.col(
+						ui.text("Query, Board, or Link", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+						ui.input(
+							st.find_roles_target_draft,
+							on_change   = ui.String_Binding{on_change = on_find_roles_target_change, user = st},
+							placeholder = "Search term, board name, or https:// careers link",
+							width       = 258,
+							height      = 32,
+							key         = "find-roles-target-input",
+							a11y_label  = "Direct search query or link",
+						),
+						st = ui.Style{gap = f32(3)},
 					),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "find-roles-native-search-btn",
 						label    = "Search",
 						icon     = .Search,
@@ -689,7 +710,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 						disabled = hunting_now,
 						on_click = ui.call(on_find_roles_native_search_click, st),
 					}),
-					st = ui.Style{gap = f32(8), align_items = .Center},
+					st = ui.Style{gap = f32(8), align_items = .End},
 				),
 				ui.row(
 					cav.toggle_switch(cav.Switch_Props{
@@ -712,7 +733,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 
 		rule_nodes := make([dynamic]ui.Node, 0, max(1, len(st.blocklist_rules)), context.temp_allocator)
 		if len(st.blocklist_rules) == 0 {
-			append(&rule_nodes, ui.text("No wildcard blocklist rules yet.", st = ui.Style{font_size = 12.0, color = p.fg_mute}))
+			append(&rule_nodes, ui.text("No blocklist rules yet.", st = ui.Style{font_size = 12.0, color = p.fg_mute}))
 		} else {
 			for rule in st.blocklist_rules {
 				rctx := new(Blocklist_Row_Ctx, context.temp_allocator)
@@ -721,14 +742,14 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 					cav.pill(cav.Pill_Props{label = model.blocklist_scope_label(rule.scope), tone = .Neutral, compact = true}),
 					ui.text(rule.pattern, st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg if rule.enabled else p.fg_mute}),
 					ui.flex_spacer(),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = fmt.tprintf("blocklist-toggle-%d", rule.id),
 						label    = "Pause" if rule.enabled else "Enable",
 						variant  = .Ghost,
 						size     = .Compact,
 						on_click = ui.call(on_blocklist_toggle_click, rctx),
 					}),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = fmt.tprintf("blocklist-del-%d", rule.id),
 						label    = "Remove",
 						variant  = .Ghost,
@@ -744,7 +765,8 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 			cav.card(
 				cav.Card_Props{key = "find-instructions-card", tier = .Hairline, padding = 12, gap = 8},
 				ui.text("Custom Agent Instructions (per profile)", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
-				ui.text("Injected into Ask Avocado chats, searches, cover letter drafts, and interview prep.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
+				ui.text("Included in Ask Avocado chats, searches, cover letter drafts, and interview prep.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
+				ui.text("Instructions", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
 				ui.text_area(
 					st.agent_instructions_draft,
 					on_change   = ui.String_Binding{on_change = on_agent_instructions_change, user = st},
@@ -755,7 +777,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 				),
 				ui.row(
 					ui.flex_spacer(),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "find-save-instructions-btn",
 						label    = "Save Instructions",
 						icon     = .Check,
@@ -767,26 +789,35 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 			),
 			cav.card(
 				cav.Card_Props{key = "find-blocklist-card", tier = .Hairline, padding = 12, gap = 8},
-				ui.text("Wildcard Blocklist", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
-				ui.text("Case-insensitive * and ? globs enforced across AI search, manual add, hunts, and spreadsheet imports.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
+				ui.text("Blocklist Rules", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				ui.text("Matches company, site, or title keywords (supports * wildcards) across searches, manual adds, and imports.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
 				ui.row(
-					ui.select(
-						cur_scope,
-						scope_opts[:],
-						on_change  = ui.String_Binding{on_change = on_blocklist_scope_change, user = st},
-						width      = 106,
-						key        = "blocklist-scope-select",
-						a11y_label = "Blocklist scope",
+					ui.col(
+						ui.text("Field", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+						ui.select(
+							cur_scope,
+							scope_opts[:],
+							on_change  = ui.String_Binding{on_change = on_blocklist_scope_change, user = st},
+							width      = 106,
+							key        = "blocklist-scope-select",
+							a11y_label = "Blocklist scope",
+						),
+						st = ui.Style{gap = f32(3)},
 					),
-					ui.input(
-						st.blocklist_pattern_draft,
-						on_change   = ui.String_Binding{on_change = on_blocklist_pattern_change, user = st},
-						placeholder = "e.g. *.staffing.com, *Recruiting*, *Intern*",
-						width       = 300,
-						height      = 32,
-						key         = "blocklist-pattern-input",
+					ui.col(
+						ui.text("Pattern", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+						ui.input(
+							st.blocklist_pattern_draft,
+							on_change   = ui.String_Binding{on_change = on_blocklist_pattern_change, user = st},
+							placeholder = "e.g. *staffing*, *Recruiting*, *Intern*",
+							width       = 300,
+							height      = 32,
+							key         = "blocklist-pattern-input",
+							a11y_label  = "Blocklist pattern",
+						),
+						st = ui.Style{gap = f32(3)},
 					),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "blocklist-add-btn",
 						label    = "Add Rule",
 						icon     = .Plus,
@@ -794,7 +825,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 						size     = .Compact,
 						on_click = ui.call(on_blocklist_add_click, st),
 					}),
-					st = ui.Style{gap = f32(8), align_items = .Center},
+					st = ui.Style{gap = f32(8), align_items = .End},
 				),
 				ui.col(..rule_nodes[:], st = ui.Style{gap = f32(4), align_items = .Stretch}),
 			),
@@ -802,7 +833,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 		)
 
 	case:
-		kind_opts := [6]string{"Ashby", "Greenhouse", "Lever", "HN Algolia", "Careers URL", "RSS / Blog"}
+		kind_opts := [6]string{"Ashby", "Greenhouse", "Lever", "Hacker News", "Careers URL", "RSS / Blog"}
 		cur_kind := kind_opts[clamp(st.find_src_kind_idx, 0, len(kind_opts) - 1)]
 
 		src_nodes := make([dynamic]ui.Node, 0, max(1, len(st.job_sources)), context.temp_allocator)
@@ -813,18 +844,19 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 				sctx := new(Source_Row_Ctx, context.temp_allocator)
 				sctx^ = Source_Row_Ctx{st = st, source_id = js.id, enabled = js.enabled}
 				lbl := js.label if len(js.label) > 0 else js.slug_or_url
+				src_kind_lbl := "Hacker News" if js.kind == .HN_Algolia else model.job_source_kind_label(js.kind)
 				append(&src_nodes, ui.row(
-					cav.pill(cav.Pill_Props{label = model.job_source_kind_label(js.kind), tone = .Neutral, compact = true}),
+					cav.pill(cav.Pill_Props{label = src_kind_lbl, tone = .Neutral, compact = true}),
 					ui.text(lbl, max_width = 250, overflow = .Ellipsis, st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg if js.enabled else p.fg_mute}),
 					ui.flex_spacer(),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = fmt.tprintf("find-src-toggle-%d", js.id),
 						label    = "Pause" if js.enabled else "Enable",
 						variant  = .Ghost,
 						size     = .Compact,
 						on_click = ui.call(on_find_src_toggle_click, sctx),
 					}),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = fmt.tprintf("find-src-del-%d", js.id),
 						label    = "Remove",
 						variant  = .Ghost,
@@ -841,31 +873,45 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 				cav.Card_Props{key = "find-sources-add-card", tier = .Hairline, padding = 12, gap = 8},
 				ui.text("Tracked Sources (Optional)", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
 				ui.row(
-					ui.select(
-						cur_kind,
-						kind_opts[:],
-						on_change  = ui.String_Binding{on_change = on_find_src_kind_change, user = st},
-						width      = 124,
-						key        = "find-src-kind-select",
-						a11y_label = "Source kind",
+					ui.col(
+						ui.text("Source", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+						ui.select(
+							cur_kind,
+							kind_opts[:],
+							on_change  = ui.String_Binding{on_change = on_find_src_kind_change, user = st},
+							width      = 124,
+							key        = "find-src-kind-select",
+							a11y_label = "Source kind",
+						),
+						st = ui.Style{gap = f32(3)},
 					),
-					ui.input(
-						st.find_src_slug_draft,
-						on_change   = ui.String_Binding{on_change = on_find_src_slug_change, user = st},
-						placeholder = "slug, HN query, or https:// URL",
-						width       = 190,
-						height      = 32,
-						key         = "find-src-slug-input",
+					ui.col(
+						ui.text("Board, Term, or Link", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+						ui.input(
+							st.find_src_slug_draft,
+							on_change   = ui.String_Binding{on_change = on_find_src_slug_change, user = st},
+							placeholder = "Board name, search term, or https:// link",
+							width       = 190,
+							height      = 32,
+							key         = "find-src-slug-input",
+							a11y_label  = "Source board name, query, or URL",
+						),
+						st = ui.Style{gap = f32(3)},
 					),
-					ui.input(
-						st.find_src_label_draft,
-						on_change   = ui.String_Binding{on_change = on_find_src_label_change, user = st},
-						placeholder = "Label (optional)",
-						width       = 114,
-						height      = 32,
-						key         = "find-src-label-input",
+					ui.col(
+						ui.text("Label", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
+						ui.input(
+							st.find_src_label_draft,
+							on_change   = ui.String_Binding{on_change = on_find_src_label_change, user = st},
+							placeholder = "Optional",
+							width       = 114,
+							height      = 32,
+							key         = "find-src-label-input",
+							a11y_label  = "Source label",
+						),
+						st = ui.Style{gap = f32(3)},
 					),
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "find-src-add-btn",
 						label    = "Add",
 						icon     = .Plus,
@@ -873,12 +919,12 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 						size     = .Compact,
 						on_click = ui.call(on_find_src_add_click, st),
 					}),
-					st = ui.Style{gap = f32(6), align_items = .Center},
+					st = ui.Style{gap = f32(6), align_items = .End},
 				),
 				ui.col(..src_nodes[:], st = ui.Style{gap = f32(4), align_items = .Stretch}),
 			),
 			ui.row(
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "find-roles-run-sources-btn",
 					label    = "Hunting..." if hunting_now else fmt.tprintf("Run All Saved Sources (%d)", enabled_sources),
 					icon     = .Search,
@@ -918,7 +964,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 		body,
 		footer = ui.row(
 			ui.flex_spacer(),
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "find-roles-close-btn",
 				label    = "Done",
 				variant  = .Secondary,

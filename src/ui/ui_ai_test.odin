@@ -377,6 +377,9 @@ test_private_local_settings_keychain_op_loopback_and_health_check :: proc(t: ^te
 	conn_ok, has_conn := st.settings_conn_ok.?
 	testing.expect(t, has_conn && conn_ok)
 
+	scroll_key_into_view(&ta, "settings-under-the-hood-hdr")
+	testing.expect(t, jatelo.test_app_click(&ta, "settings-under-the-hood-hdr"))
+	for _ in 0 ..< 4 { jatelo.test_app_advance_ms(&ta, 16) }
 	scroll_key_into_view(&ta, "settings-vault-seg")
 	testing.expect(t, click_seg_idx(&ta, "settings-vault-seg", 1, 2))
 	for _ in 0 ..< 6 { jatelo.test_app_advance_ms(&ta, 16) }

@@ -571,6 +571,15 @@ on_vault_body_change :: proc(val: string, user: rawptr) {
 	set_owned_str(&st.vault_body_draft, val, st.allocator)
 }
 
+word_count_label :: proc(body: string, allocator := context.temp_allocator) -> string {
+	words := strings.fields(body, context.temp_allocator)
+	n := len(words)
+	if n == 1 {
+		return strings.clone("Pasted excerpt · 1 word", allocator)
+	}
+	return fmt.aprintf("Pasted excerpt · %d words", n, allocator = allocator)
+}
+
 @(private="file")
 on_save_vault_paste :: proc(user: rawptr) {
 	st := cast(^App_State)user
@@ -592,7 +601,7 @@ on_save_vault_paste :: proc(user: rawptr) {
 		kind     = .Text,
 		title    = title,
 		category = cat,
-		meta     = fmt.tprintf("Pasted text · %d chars", len(body)),
+		meta     = word_count_label(body, context.temp_allocator),
 		content  = body,
 		ai_learn = false,
 	})
@@ -798,19 +807,19 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 
 		body = ui.col(
 			ui.col(
-				ui.text("WHY IT FITS", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
-				ui.text(role.why_fits if len(role.why_fits) > 0 else "Strong alignment with your target criteria.", wrap = true, st = ui.Style{font_size = ty.reader_body, color = p.fg}),
+				ui.text("WHY IT FITS", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+				wa_prose_text(role.why_fits if len(role.why_fits) > 0 else "Strong alignment with your target criteria.", ty.reader_body, 1.55, p.fg, 0, inner_w, false),
 				st = ui.Style{gap = f32(6), padding_y = f32(4), align_items = .Stretch},
 			),
 			scene.rect({0, 1}, p.line),
 			ui.col(
 				ui.row(
-					ui.text("COMPANY FEEL", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+					ui.text("COMPANY FEEL", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
 					ui.flex_spacer(),
 					ui.text(role.vibe_source, st = ui.Style{font_size = 11.5, color = p.fg_mute}),
 					st = ui.Style{align_items = .Center},
 				),
-				ui.text(role.vibe_text if len(role.vibe_text) > 0 else "No company notes captured yet.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
+				wa_prose_text(role.vibe_text if len(role.vibe_text) > 0 else "No company notes captured yet.", ty.card_body, 1.55, p.fg2, 0, inner_w, false),
 				st = ui.Style{gap = f32(6), padding_y = f32(4), align_items = .Stretch},
 			),
 			scene.rect({0, 1}, p.line),
@@ -828,7 +837,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 			ui.row(
 				ui.text("Does this feel like your kind of role?", st = ui.Style{font_size = 12.5, font_id = fnt_semi, color = p.fg2}),
 				ui.flex_spacer(),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "fb-like-btn",
 					label    = "More like this",
 					icon     = .Check if role.feedback == .Like else .Star,
@@ -836,7 +845,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 					size     = .Compact,
 					on_click = ui.call(on_feedback_click, like_ctx),
 				}),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "fb-pass-btn",
 					label    = "Less like this",
 					variant  = .Danger if role.feedback == .Pass else .Secondary,
@@ -854,9 +863,10 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		if len(role.full_jd_benefits) > 0 {
 			comp_mode_txt = fmt.tprintf("%s\n%s", comp_mode_txt, role.full_jd_benefits)
 		}
+		jd_prose_w := max(f32(200), inner_w - 32)
 		body = ui.col(
 			ui.row(
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "jd-refresh-btn",
 					label    = "Refreshing..." if fetching_jd else "Refresh description",
 					variant  = .Secondary,
@@ -865,7 +875,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 					on_click = ui.call(on_refresh_jd_click, st),
 				}),
 				ui.flex_spacer(),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "jd-source-link-btn",
 					label    = "Open original posting",
 					icon     = .External_Link,
@@ -877,24 +887,30 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 				st = ui.Style{gap = f32(8), align_items = .Center},
 			),
 			cav.card(
-				cav.Card_Props{key = "jd-mandate", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("THE MANDATE", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
-				ui.text(role.full_jd_mandate if len(role.full_jd_mandate) > 0 else "No saved description yet. Click Refresh description to pull the latest posting.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg}),
-			),
-			cav.card(
-				cav.Card_Props{key = "jd-resp", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("RESPONSIBILITIES", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
-				ui.text(role.full_jd_responsibilities if len(role.full_jd_responsibilities) > 0 else "See full employer posting.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
-			),
-			cav.card(
-				cav.Card_Props{key = "jd-req", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("REQUIREMENTS", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
-				ui.text(role.full_jd_requirements if len(role.full_jd_requirements) > 0 else "See full employer posting.", wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
-			),
-			cav.card(
-				cav.Card_Props{key = "jd-ben", tier = .Hairline, padding = 14, gap = 6},
-				ui.text("COMPENSATION & WORK MODE", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
-				ui.text(comp_mode_txt, wrap = true, st = ui.Style{font_size = ty.card_body, color = p.fg2}),
+				cav.Card_Props{key = "jd-full-card", tier = .Hairline, padding = 16, gap = 12},
+				ui.col(
+					ui.text("THE MANDATE", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+					wa_prose_text(role.full_jd_mandate if len(role.full_jd_mandate) > 0 else "No saved description yet. Click Refresh description to pull the latest posting.", ty.card_body, 1.55, p.fg, 0, jd_prose_w, true),
+					st = ui.Style{gap = f32(6), align_items = .Stretch},
+				),
+				scene.rect({0, 1}, p.line),
+				ui.col(
+					ui.text("RESPONSIBILITIES", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+					wa_prose_text(role.full_jd_responsibilities if len(role.full_jd_responsibilities) > 0 else "See full employer posting.", ty.card_body, 1.55, p.fg2, 0, jd_prose_w, true),
+					st = ui.Style{gap = f32(6), align_items = .Stretch},
+				),
+				scene.rect({0, 1}, p.line),
+				ui.col(
+					ui.text("REQUIREMENTS", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+					wa_prose_text(role.full_jd_requirements if len(role.full_jd_requirements) > 0 else "See full employer posting.", ty.card_body, 1.55, p.fg2, 0, jd_prose_w, true),
+					st = ui.Style{gap = f32(6), align_items = .Stretch},
+				),
+				scene.rect({0, 1}, p.line),
+				ui.col(
+					ui.text("COMPENSATION & WORK MODE", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+					wa_prose_text(comp_mode_txt, ty.card_body, 1.55, p.fg2, 0, jd_prose_w, true),
+					st = ui.Style{gap = f32(6), align_items = .Stretch},
+				),
 			),
 			st = ui.Style{gap = f32(10), align_items = .Stretch},
 		)
@@ -902,7 +918,8 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 	case .In_App_Browser:
 		prof, has_prof := active_profile(st)
 		prefill_name := prof.display_name if has_prof else "Candidate"
-		prefill_email := prof.email if (has_prof && len(prof.email) > 0) else "saved-on-device@example.com"
+		has_email := has_prof && len(strings.trim_space(prof.email)) > 0
+		applicant_line := fmt.tprintf("Applicant: %s (%s)", prefill_name, strings.trim_space(prof.email)) if has_email else fmt.tprintf("Applicant: %s", prefill_name)
 		resume_file := st.primary_resume.file_path if len(st.primary_resume.file_path) > 0 else "No resume file linked yet"
 		url_valid := sys.validate_webview_url(role.apply_url)
 		show_live_url := st.webview_visible && len(st.webview_last_url) > 0 && st.webview_last_url == role.apply_url && len(st.webview_state.current_url) > 0
@@ -925,8 +942,8 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 			)
 		} else if !url_valid {
 			viewport_inner = scene.col(
-				ui.text("HTTPS employer link required for embedded browser", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
-				ui.text("This role does not have a verified public HTTPS application URL. Only public HTTPS job portals can load inside the embedded view.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
+				ui.text("Add a secure link to preview here", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
+				ui.text("This role needs a public https:// job link before it can open inside the in-app view.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
 				spacing      = 6,
 				padding      = scene.pad(16),
 				min_height   = 340,
@@ -941,7 +958,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 				ui.text("In-app browser isn't available here", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
 				ui.text("Open the role in your main browser to apply, then mark it Applied when you return.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
 				ui.col(
-					ui.text(fmt.tprintf("Applicant: %s (%s)", prefill_name, prefill_email), st = ui.Style{font_size = 12.5, font_id = fnt_semi, color = p.fg}),
+					ui.text(applicant_line, st = ui.Style{font_size = 12.5, font_id = fnt_semi, color = p.fg}),
 					ui.text(fmt.tprintf("Resume ready: %s", resume_file), st = ui.Style{font_size = 12.0, color = p.fg2}),
 					st = ui.Style{gap = f32(4), padding_top = f32(8)},
 				),
@@ -958,7 +975,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		vp_id := ui.scoped_id("in-app-browser-viewport") | scene.WIDGET_ID_EXPLICIT_BIT
 		viewport_node, _ := scene.zone(&fc.sctx, viewport_inner, vp_id)
 
-		popout_btn := cav.button(cav.Button_Props{
+		popout_btn := wa_button(cav.Button_Props{
 			key      = "browser-popout-btn",
 			label    = "Open in main browser",
 			icon     = .External_Link,
@@ -968,7 +985,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		})
 
 		toolbar_items := make([dynamic]ui.Node, 0, 6, context.temp_allocator)
-		append(&toolbar_items, cav.button(cav.Button_Props{
+		append(&toolbar_items, wa_button(cav.Button_Props{
 			key      = "browser-back-btn",
 			label    = "Back",
 			variant  = .Secondary,
@@ -976,7 +993,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 			disabled = !wv_avail || !st.webview_state.can_go_back,
 			on_click = ui.call(on_browser_back, st),
 		}))
-		append(&toolbar_items, cav.button(cav.Button_Props{
+		append(&toolbar_items, wa_button(cav.Button_Props{
 			key      = "browser-fwd-btn",
 			label    = "Fwd",
 			variant  = .Secondary,
@@ -984,7 +1001,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 			disabled = !wv_avail || !st.webview_state.can_go_forward,
 			on_click = ui.call(on_browser_forward, st),
 		}))
-		append(&toolbar_items, cav.button(cav.Button_Props{
+		append(&toolbar_items, wa_button(cav.Button_Props{
 			key      = "browser-reload-btn",
 			label    = "Reload",
 			variant  = .Secondary,
@@ -1009,7 +1026,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 
 		action_row_items := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
 		if role.stage == .Up_Next {
-			append(&action_row_items, cav.button(cav.Button_Props{
+			append(&action_row_items, wa_button(cav.Button_Props{
 				key      = "browser-mark-applied-btn",
 				label    = "Mark Applied",
 				icon     = .Check,
@@ -1027,7 +1044,7 @@ build_overview_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> u
 		}
 		append(&action_row_items, ui.flex_spacer())
 		if !compact_toolbar {
-			append(&action_row_items, ui.text("HTTPS-only embedded view · your profile stays on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}))
+			append(&action_row_items, ui.text("Secure in-app view · your profile stays on this device", st = ui.Style{font_size = 11.5, color = p.fg_mute}))
 		} else {
 			append(&action_row_items, popout_btn)
 		}
@@ -1093,14 +1110,14 @@ build_resume_editor_card :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 				ui.icon_view(&fc.sctx, .Folder, size = 15, color = p.fg2),
 				ui.text(path_display, st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
 				ui.flex_spacer(),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "resume-pick-btn",
 					label    = "Choose file",
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_pick_resume_file, st),
 				}),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "resume-reveal-btn",
 					label    = "Open folder",
 					variant  = .Ghost,
@@ -1119,6 +1136,7 @@ build_resume_editor_card :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 	} else {
 		register_text_area_id(st, fc, "resume-paste-area")
 		resume_body = ui.col(
+			ui.text("Resume Text", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
 			ui.text_area(
 				st.resume_paste_draft,
 				on_change   = ui.String_Binding{on_change = on_resume_paste_change, user = st},
@@ -1129,7 +1147,7 @@ build_resume_editor_card :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 			),
 			ui.row(
 				ui.flex_spacer(),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "resume-save-btn",
 					label    = "Save Resume",
 					icon     = .Check,
@@ -1224,7 +1242,7 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 	}))
 	append(&letter_hdr_actions, ui.flex_spacer())
 	if is_drafting_this_role {
-		append(&letter_hdr_actions, cav.button(cav.Button_Props{
+		append(&letter_hdr_actions, wa_button(cav.Button_Props{
 			key      = "letter-cancel-btn",
 			label    = "Cancel",
 			icon     = .Close,
@@ -1233,7 +1251,7 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 			on_click = ui.call(on_cancel_cover_letter, st),
 		}))
 	} else {
-		append(&letter_hdr_actions, cav.button(cav.Button_Props{
+		append(&letter_hdr_actions, wa_button(cav.Button_Props{
 			key      = "letter-draft-btn",
 			label    = "Draft tailored letter",
 			icon     = .Sparkles,
@@ -1258,7 +1276,7 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 		st        = ui.Style{font_size = 12.5, font_id = fnt_bold if has_letter_file else 0, color = p.fg if has_letter_file else p.fg_mute},
 	))
 	append(&letter_file_actions, ui.flex_spacer())
-	append(&letter_file_actions, cav.button(cav.Button_Props{
+	append(&letter_file_actions, wa_button(cav.Button_Props{
 		key      = "letter-pick-file-btn",
 		label    = "Replace file" if has_letter_file else "Attach file",
 		variant  = .Secondary,
@@ -1266,14 +1284,14 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 		on_click = ui.call(on_pick_cover_letter_file, st),
 	}))
 	if has_letter_file {
-		append(&letter_file_actions, cav.button(cav.Button_Props{
+		append(&letter_file_actions, wa_button(cav.Button_Props{
 			key      = "letter-reveal-file-btn",
 			label    = "Open folder",
 			variant  = .Ghost,
 			size     = .Compact,
 			on_click = ui.call(on_reveal_cover_letter_file, st),
 		}))
-		append(&letter_file_actions, cav.button(cav.Button_Props{
+		append(&letter_file_actions, wa_button(cav.Button_Props{
 			key      = "letter-remove-file-btn",
 			label    = "Remove",
 			variant  = .Ghost,
@@ -1281,23 +1299,20 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 			on_click = ui.call(on_remove_cover_letter_file, st),
 		}))
 	}
-	letter_file_bar := ui.row(
+	letter_file_bar := scene.row(
 		..letter_file_actions[:],
-		st = ui.Style{
-			gap          = f32(6),
-			align_items  = .Center,
-			padding_x    = f32(10),
-			padding_y    = f32(7),
-			background   = p.bg_subtle,
-			border_width = f32(1),
-			border_color = p.line,
-		},
+		spacing     = 6,
+		padding     = scene.pad_xy(10, 7),
+		bg          = p.bg_subtle,
+		radius      = 8,
+		cross_align = .Center,
 	)
 
 	letter_card := cav.card(
 		cav.Card_Props{key = "cover-letter-card", tier = .Hairline, padding = 14, gap = 10},
 		ui.row(..letter_hdr_actions[:], st = ui.Style{gap = f32(8), align_items = .Center}),
 		letter_file_bar,
+		ui.text("Cover Letter Draft", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
 		ui.text_area(
 			st.cover_letter_draft,
 			on_change   = ui.String_Binding{on_change = on_cover_letter_change, user = st},
@@ -1308,7 +1323,7 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 		),
 		ui.row(
 			ui.flex_spacer(),
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "letter-copy-btn",
 				label    = "Copy Text",
 				icon     = .Copy,
@@ -1317,7 +1332,7 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 				disabled = is_drafting_this_role || letter_empty,
 				on_click = ui.call(on_copy_cover_letter, st),
 			}),
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "letter-save-btn",
 				label    = "Save Letter",
 				icon     = .Check,
@@ -1375,13 +1390,15 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 			}
 
 			q_lbl := fmt.tprintf("Q%d", q_num)
-			hdr_badges := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+			hdr_badges := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
 			append(&hdr_badges, cav.pill(cav.Pill_Props{label = q_lbl, tone = .Yellow if is_open else .Neutral, compact = true}))
-			if len(item.source) > 0 {
-				append(&hdr_badges, cav.pill(cav.Pill_Props{label = item.source, tone = .Neutral, compact = true}))
-			}
 			if item.done {
 				append(&hdr_badges, cav.pill(cav.Pill_Props{label = "Practiced", tone = .Green, compact = true}))
+				if len(item.source) > 0 {
+					append(&hdr_badges, ui.text(item.source, st = ui.Style{font_size = 11.0, color = p.fg_mute}))
+				}
+			} else if len(item.source) > 0 {
+				append(&hdr_badges, cav.pill(cav.Pill_Props{label = item.source, tone = .Neutral, compact = true}))
 			}
 
 			header_btn := ui.pressable(
@@ -1393,14 +1410,14 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 				ui.icon_view(&fc.sctx, .Chevron_Down if is_open else .Chevron_Right, size = 14, color = p.fg_mute),
 				on_click       = ui.call(on_toggle_prep_accordion, tctx),
 				direction      = .Row,
-				st             = ui.Style{padding = f32(10), gap = f32(8), align_items = .Center, border_radius = f32(11), background = p.bg_subtle if is_open else render.Color{}},
+				st             = ui.Style{padding = f32(10), gap = f32(8), align_items = .Center, border_radius = f32(10), background = p.bg_subtle if is_open else render.Color{}},
 				hover_style    = ui.Style{background = p.bg_subtle},
 				a11y_label     = item.prompt,
 				key            = acc_key,
 				burst_on_click = true,
 			)
 
-			drawer_items := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+			drawer_items := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
 			if len(strings.trim_space(item.hint)) > 0 {
 				append(&drawer_items, ui.text(fmt.tprintf("Angle: %s", item.hint), wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}))
 			}
@@ -1410,6 +1427,7 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 				on_change = ui.Bool_Binding{on_change = on_prep_done_change, user = pctx},
 				key       = chk_key,
 			))
+			append(&drawer_items, ui.text("Your Talking Points", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}))
 			append(&drawer_items, ui.text_area(
 				item.user_notes,
 				on_change   = ui.String_Binding{on_change = on_prep_note_change, user = pctx},
@@ -1421,20 +1439,18 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 
 			drawer := cav.unfurl(
 				is_open,
-				224,
+				248,
 				ui.col(..drawer_items[:], st = ui.Style{gap = f32(8), padding = f32(10), align_items = .Stretch}),
 				key = unf_key,
 			)
 
-			append(&q_nodes, scene.col(
+			if len(q_nodes) > 0 {
+				append(&q_nodes, scene.rect({0, 1}, p.line))
+			}
+			append(&q_nodes, ui.col(
 				header_btn,
 				drawer,
-				padding      = scene.pad(1),
-				bg           = p.surface,
-				radius       = 12,
-				border_width = 1,
-				border_color = p.line,
-				cross_align  = .Stretch,
+				st = ui.Style{gap = f32(2), align_items = .Stretch},
 			))
 		} else {
 			imp_total += 1
@@ -1466,7 +1482,7 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 		append(&imp_nodes, ui.text("No skill-gap coaching notes recorded yet.", st = ui.Style{font_size = 13.0, color = p.fg_mute}))
 	}
 
-	btn_research := cav.button(cav.Button_Props{
+	btn_research := wa_button(cav.Button_Props{
 		key      = "prep-research-btn",
 		label    = "Researching..." if is_researching else "Research & Generate Prep",
 		icon     = .Sparkles,
@@ -1475,7 +1491,7 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 		disabled = is_researching,
 		on_click = ui.call(on_research_prep_click, st),
 	})
-	btn_ask := cav.button(cav.Button_Props{
+	btn_ask := wa_button(cav.Button_Props{
 		key      = "prep-ask-btn",
 		label    = "Practice with Ask Avocado",
 		icon     = .Book_Open,
@@ -1483,7 +1499,7 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 		size     = .Compact,
 		on_click = ui.call(on_practice_with_ask_click, st),
 	})
-	btn_custom := cav.button(cav.Button_Props{
+	btn_custom := wa_button(cav.Button_Props{
 		key      = "prep-custom-toggle-btn",
 		label    = "Cancel" if st.custom_prep_form_open else "Add custom question",
 		icon     = .Close if st.custom_prep_form_open else .Plus,
@@ -1516,25 +1532,35 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 		append(&sections, cav.card(
 			cav.Card_Props{key = "prep-custom-form-card", tier = .Hairline, padding = 14, gap = 8},
 			ui.text("Add Custom Interview Question", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}),
-			ui.input(
-				st.custom_prep_prompt_draft,
-				on_change   = ui.String_Binding{on_change = on_custom_prep_prompt_change, user = st},
-				placeholder = "e.g. Walk through a technical trade-off you disagreed with...",
-				width       = input_w,
-				height      = 34,
-				key         = "prep-custom-prompt-input",
+			ui.col(
+				ui.text("Question", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+				ui.input(
+					st.custom_prep_prompt_draft,
+					on_change   = ui.String_Binding{on_change = on_custom_prep_prompt_change, user = st},
+					placeholder = "e.g. Walk through a technical trade-off you disagreed with...",
+					width       = input_w,
+					height      = 34,
+					key         = "prep-custom-prompt-input",
+					a11y_label  = "Custom interview question",
+				),
+				st = ui.Style{gap = f32(3), align_items = .Stretch},
 			),
-			ui.input(
-				st.custom_prep_hint_draft,
-				on_change   = ui.String_Binding{on_change = on_custom_prep_hint_change, user = st},
-				placeholder = "Optional angle or talking points...",
-				width       = input_w,
-				height      = 34,
-				key         = "prep-custom-hint-input",
+			ui.col(
+				ui.text("Angle or Talking Points (optional)", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+				ui.input(
+					st.custom_prep_hint_draft,
+					on_change   = ui.String_Binding{on_change = on_custom_prep_hint_change, user = st},
+					placeholder = "Optional angle or talking points...",
+					width       = input_w,
+					height      = 34,
+					key         = "prep-custom-hint-input",
+					a11y_label  = "Question angle or talking points",
+				),
+				st = ui.Style{gap = f32(3), align_items = .Stretch},
 			),
 			ui.row(
 				ui.flex_spacer(),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "prep-custom-save-btn",
 					label    = "Save question",
 					icon     = .Check,
@@ -1604,7 +1630,7 @@ build_notes_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 	}))
 	append(&note_bar_items, ui.flex_spacer())
 	append(&note_bar_items, voice_mic_button(st, .Notes_Composer, "notes-voice-btn", compact = true))
-	append(&note_bar_items, cav.button(cav.Button_Props{
+	append(&note_bar_items, wa_button(cav.Button_Props{
 		key      = "save-note-btn",
 		label    = "Save Note",
 		icon     = .Check,
@@ -1614,8 +1640,9 @@ build_notes_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 	}))
 
 	register_text_area_id(st, fc, "new-note-input")
-	composer_nodes := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
+	composer_nodes := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
 	append(&composer_nodes, ui.text("Add a Private Note", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}))
+	append(&composer_nodes, ui.text("Note Text", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}))
 	append(&composer_nodes, ui.text_area(
 		st.new_note_draft,
 		on_change   = ui.String_Binding{on_change = on_new_note_change, user = st},
@@ -1646,17 +1673,18 @@ build_notes_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 			if is_editing {
 				register_text_area_id(st, fc, "edit-note-input")
 				body_node = ui.col(
+					ui.text("Edit Note", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
 					ui.text_area(
 						st.editing_note_draft,
-						on_change = ui.String_Binding{on_change = on_edit_note_change, user = st},
-						width     = ta_w,
-						height    = 84,
-						key       = "edit-note-input",
+						on_change  = ui.String_Binding{on_change = on_edit_note_change, user = st},
+						width      = ta_w,
+						height     = 84,
+						key        = "edit-note-input",
 					),
 					ui.row(
 						ui.flex_spacer(),
-						cav.button(cav.Button_Props{key = "edit-note-cancel", label = "Cancel", variant = .Ghost, size = .Compact, on_click = ui.call(on_cancel_edit_note, st)}),
-						cav.button(cav.Button_Props{key = "edit-note-save", label = "Save Changes", variant = .Primary, size = .Compact, on_click = ui.call(on_save_edit_note, st)}),
+						wa_button(cav.Button_Props{key = "edit-note-cancel", label = "Cancel", variant = .Ghost, size = .Compact, on_click = ui.call(on_cancel_edit_note, st)}),
+						wa_button(cav.Button_Props{key = "edit-note-save", label = "Save Changes", variant = .Primary, size = .Compact, on_click = ui.call(on_save_edit_note, st)}),
 						st = ui.Style{gap = f32(6)},
 					),
 					st = ui.Style{gap = f32(8), align_items = .Stretch},
@@ -1688,8 +1716,8 @@ build_notes_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 					}),
 					ui.flex_spacer(),
 					ui.text(n.created_at, st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-					cav.button(cav.Button_Props{key = edit_key, label = "Edit", variant = .Ghost, size = .Compact, on_click = ui.call(on_start_edit_note, nctx)}),
-					cav.button(cav.Button_Props{key = del_key, label = "Delete", variant = .Danger, size = .Compact, on_click = ui.call(on_delete_note, nctx)}),
+					wa_button(cav.Button_Props{key = edit_key, label = "Edit", variant = .Ghost, size = .Compact, on_click = ui.call(on_start_edit_note, nctx)}),
+					wa_button(cav.Button_Props{key = del_key, label = "Delete", variant = .Danger, size = .Compact, on_click = ui.call(on_delete_note, nctx)}),
 					st = ui.Style{gap = f32(6), align_items = .Center},
 				),
 			))
@@ -1746,8 +1774,8 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 			),
 			ui.flex_spacer(),
 			ui.col(
-				ui.text("TOTAL ANNUAL CASH", st = ui.Style{font_size = 10.0, font_id = fnt_bold, color = p.fg_mute}),
-				ui.text(annual_cash, st = ui.Style{font_size = 19.0, font_id = fnt_bold, color = p.fg}),
+				ui.text("TOTAL ANNUAL CASH", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
+				wa_tabular_text(annual_cash, 19.0, p.fg, fnt_bold, .End),
 				ui.text(fmt.tprintf("Year 1 w/ sign-on: %s", first_yr_cash), st = ui.Style{font_size = 11.5, color = p.fg2}),
 				st = ui.Style{gap = f32(2), align_items = .End},
 			),
@@ -1766,17 +1794,17 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 		ui.row(
 			ui.col(
 				ui.text("Base Salary ($)", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-				ui.input(st.offer_base_draft, on_change = ui.String_Binding{on_change = on_offer_base_change, user = st}, width = field_w, height = 32, key = "offer-base-input"),
+				ui.input(st.offer_base_draft, on_change = ui.String_Binding{on_change = on_offer_base_change, user = st}, width = field_w, height = 32, key = "offer-base-input", a11y_label = "Base salary"),
 				st = ui.Style{gap = f32(3)},
 			),
 			ui.col(
 				ui.text("Annual Bonus ($)", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-				ui.input(st.offer_bonus_draft, on_change = ui.String_Binding{on_change = on_offer_bonus_change, user = st}, width = field_w, height = 32, key = "offer-bonus-input"),
+				ui.input(st.offer_bonus_draft, on_change = ui.String_Binding{on_change = on_offer_bonus_change, user = st}, width = field_w, height = 32, key = "offer-bonus-input", a11y_label = "Annual bonus"),
 				st = ui.Style{gap = f32(3)},
 			),
 			ui.col(
 				ui.text("Sign-on Bonus ($)", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-				ui.input(st.offer_signon_draft, on_change = ui.String_Binding{on_change = on_offer_signon_change, user = st}, width = field_w, height = 32, key = "offer-signon-input"),
+				ui.input(st.offer_signon_draft, on_change = ui.String_Binding{on_change = on_offer_signon_change, user = st}, width = field_w, height = 32, key = "offer-signon-input", a11y_label = "Sign-on bonus"),
 				st = ui.Style{gap = f32(3)},
 			),
 			st = ui.Style{gap = f32(10)},
@@ -1784,19 +1812,19 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 		ui.row(
 			ui.col(
 				ui.text("Equity / Other", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-				ui.input(st.offer_equity_draft, on_change = ui.String_Binding{on_change = on_offer_equity_change, user = st}, width = half_w, height = 32, key = "offer-equity-input"),
+				ui.input(st.offer_equity_draft, on_change = ui.String_Binding{on_change = on_offer_equity_change, user = st}, width = half_w, height = 32, key = "offer-equity-input", a11y_label = "Equity or other compensation"),
 				st = ui.Style{gap = f32(3)},
 			),
 			ui.col(
 				ui.text("Decision Deadline", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-				ui.input(st.offer_deadline_draft, on_change = ui.String_Binding{on_change = on_offer_deadline_change, user = st}, width = half_w, height = 32, key = "offer-deadline-input"),
+				ui.input(st.offer_deadline_draft, on_change = ui.String_Binding{on_change = on_offer_deadline_change, user = st}, width = half_w, height = 32, key = "offer-deadline-input", a11y_label = "Decision deadline"),
 				st = ui.Style{gap = f32(3)},
 			),
 			st = ui.Style{gap = f32(10)},
 		),
 		ui.col(
 			ui.text("Benefits & Perks", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-			ui.input(st.offer_benefits_draft, on_change = ui.String_Binding{on_change = on_offer_benefits_change, user = st}, width = ta_w, height = 32, key = "offer-benefits-input"),
+			ui.input(st.offer_benefits_draft, on_change = ui.String_Binding{on_change = on_offer_benefits_change, user = st}, width = ta_w, height = 32, key = "offer-benefits-input", a11y_label = "Benefits and perks"),
 			st = ui.Style{gap = f32(3)},
 		),
 		ui.col(
@@ -1806,7 +1834,7 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 		),
 		ui.row(
 			ui.flex_spacer(),
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "save-offer-btn",
 				label    = "Save Offer Details",
 				icon     = .Check,
@@ -1824,36 +1852,46 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 		}
 	}
 
-	vault_nodes := make([dynamic]ui.Node, 0, len(st.vault_items) + 2, context.temp_allocator)
+	vault_nodes := make([dynamic]ui.Node, 0, len(st.vault_items) * 2 + 2, context.temp_allocator)
 	if st.vault_paste_open {
 		register_text_area_id(st, fc, "vault-body-area")
 		append(&vault_nodes, scene.col(
 			ui.row(
-				ui.input(st.vault_title_draft, on_change = ui.String_Binding{on_change = on_vault_title_change, user = st}, placeholder = "Title (e.g. Recruiter Comp Email)", width = half_w, height = 32, key = "vault-title-input"),
-				ui.input(st.vault_category_draft, on_change = ui.String_Binding{on_change = on_vault_cat_change, user = st}, placeholder = "Category (e.g. Offer letter)", width = max(f32(140), half_w - 20), height = 32, key = "vault-cat-input"),
+				ui.col(
+					ui.text("Document Title", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+					ui.input(st.vault_title_draft, on_change = ui.String_Binding{on_change = on_vault_title_change, user = st}, placeholder = "e.g. Recruiter Comp Email", width = half_w, height = 32, key = "vault-title-input", a11y_label = "Vault item title"),
+					st = ui.Style{gap = f32(3)},
+				),
+				ui.col(
+					ui.text("Category", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+					ui.input(st.vault_category_draft, on_change = ui.String_Binding{on_change = on_vault_cat_change, user = st}, placeholder = "e.g. Offer letter", width = max(f32(140), half_w - 20), height = 32, key = "vault-cat-input", a11y_label = "Vault item category"),
+					st = ui.Style{gap = f32(3)},
+				),
 				st = ui.Style{gap = f32(8)},
 			),
-			ui.text_area(st.vault_body_draft, on_change = ui.String_Binding{on_change = on_vault_body_change, user = st}, placeholder = "Paste offer letter excerpt, benefits summary, or recruiter email...", width = ta_w - 20, height = 84, key = "vault-body-area"),
+			ui.col(
+				ui.text("Excerpt or Details", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+				ui.text_area(st.vault_body_draft, on_change = ui.String_Binding{on_change = on_vault_body_change, user = st}, placeholder = "Paste offer letter excerpt, benefits summary, or recruiter email...", width = ta_w - 20, height = 84, key = "vault-body-area"),
+				st = ui.Style{gap = f32(3)},
+			),
 			ui.row(
 				ui.text("Saved with AI learning OFF by default.", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
 				ui.flex_spacer(),
-				cav.button(cav.Button_Props{key = "vault-paste-save-btn", label = "Save to Vault", icon = .Check, variant = .Primary, size = .Compact, on_click = ui.call(on_save_vault_paste, st)}),
+				wa_button(cav.Button_Props{key = "vault-paste-save-btn", label = "Save to Vault", icon = .Check, variant = .Primary, size = .Compact, on_click = ui.call(on_save_vault_paste, st)}),
 				st = ui.Style{align_items = .Center},
 			),
-			spacing      = 8,
-			padding      = scene.pad(10),
-			bg           = p.bg_subtle,
-			radius       = 10,
-			border_width = 1,
-			border_color = p.line,
-			cross_align  = .Stretch,
+			spacing     = 8,
+			padding     = scene.pad(10),
+			bg          = p.bg_subtle,
+			radius      = 8,
+			cross_align = .Stretch,
 		))
 	}
 
 	if len(st.vault_items) == 0 {
 		append(&vault_nodes, ui.text("No documents or excerpts stored in this Offer Vault yet.", st = ui.Style{font_size = 12.5, color = p.fg_mute}))
 	} else {
-		for item in st.vault_items {
+		for item, v_idx in st.vault_items {
 			vctx := new(Vault_Item_Ctx, context.temp_allocator)
 			vctx^ = Vault_Item_Ctx{st = st, item_id = item.id}
 			is_exp := st.expanded_vault_id == item.id
@@ -1864,7 +1902,10 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 			del_key := fmt.tprintf("vault-del-%d", item.id)
 			unf_key := fmt.tprintf("vault-unfurl-%d", item.id)
 
-			append(&vault_nodes, scene.col(
+			if v_idx > 0 {
+				append(&vault_nodes, scene.rect({0, 1}, p.line))
+			}
+			append(&vault_nodes, ui.col(
 				ui.row(
 					ui.col(
 						ui.row(
@@ -1876,9 +1917,9 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 						st = ui.Style{gap = f32(2)},
 					),
 					ui.flex_spacer(),
-					cav.button(cav.Button_Props{key = view_key, label = "Hide" if is_exp else "View", variant = .Ghost, size = .Compact, on_click = ui.call(on_vault_toggle_expand, vctx)}),
-					cav.button(cav.Button_Props{key = copy_key, label = "Copy", variant = .Ghost, size = .Compact, on_click = ui.call(on_vault_copy, vctx)}),
-					cav.button(cav.Button_Props{key = del_key, label = "Remove", variant = .Danger, size = .Compact, on_click = ui.call(on_vault_delete, vctx)}),
+					wa_button(cav.Button_Props{key = view_key, label = "Hide" if is_exp else "View", variant = .Ghost, size = .Compact, on_click = ui.call(on_vault_toggle_expand, vctx)}),
+					wa_button(cav.Button_Props{key = copy_key, label = "Copy", variant = .Ghost, size = .Compact, on_click = ui.call(on_vault_copy, vctx)}),
+					wa_button(cav.Button_Props{key = del_key, label = "Remove", variant = .Danger, size = .Compact, on_click = ui.call(on_vault_delete, vctx)}),
 					st = ui.Style{gap = f32(4), align_items = .Center},
 				),
 				cav.unfurl(
@@ -1886,12 +1927,10 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 					96,
 					scene.col(
 						ui.text(item.content, wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
-						padding      = scene.pad(10),
-						bg           = p.bg_subtle,
-						radius       = 8,
-						border_width = 1,
-						border_color = p.line,
-						cross_align  = .Stretch,
+						padding     = scene.pad(10),
+						bg          = p.bg_subtle,
+						radius      = 8,
+						cross_align = .Stretch,
 					),
 					key = unf_key,
 				),
@@ -1911,13 +1950,7 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 					}),
 					st = ui.Style{align_items = .Center},
 				),
-				spacing      = 8,
-				padding      = scene.pad(12),
-				bg           = p.surface,
-				radius       = 12,
-				border_width = 1,
-				border_color = p.line,
-				cross_align  = .Stretch,
+				st = ui.Style{gap = f32(8), padding_y = f32(6), align_items = .Stretch},
 			))
 		}
 	}
@@ -1932,7 +1965,7 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 				st = ui.Style{gap = f32(2)},
 			),
 			ui.flex_spacer(),
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "vault-attach-btn",
 				label    = "Attach file",
 				icon     = .Folder,
@@ -1940,7 +1973,7 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 				size     = .Compact,
 				on_click = ui.call(on_vault_attach_file, st),
 			}),
-			cav.button(cav.Button_Props{
+			wa_button(cav.Button_Props{
 				key      = "vault-paste-toggle-btn",
 				label    = "Close paste" if st.vault_paste_open else "Paste text",
 				icon     = .Plus,
@@ -1969,7 +2002,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 	secondary_items := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
 	switch role.stage {
 	case .Up_Next:
-		primary_btn = cav.button(cav.Button_Props{
+		primary_btn = wa_button(cav.Button_Props{
 			key      = "dock-primary-btn",
 			label    = fmt.tprintf("Apply at %s", role.company),
 			icon     = .External_Link,
@@ -1984,7 +2017,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 			key       = "dock-resume-folder-chk",
 		))
 	case .Applied:
-		primary_btn = cav.button(cav.Button_Props{
+		primary_btn = wa_button(cav.Button_Props{
 			key      = "dock-primary-btn",
 			label    = fmt.tprintf("Open %s", role.company) if compact else fmt.tprintf("Open %s Posting", role.company),
 			icon     = .External_Link,
@@ -1996,7 +2029,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 			append(&secondary_items, ui.text(role.stage_note, st = ui.Style{font_size = 12.0, color = p.fg_mute}))
 		}
 	case .Interviewing:
-		primary_btn = cav.button(cav.Button_Props{
+		primary_btn = wa_button(cav.Button_Props{
 			key      = "dock-primary-btn",
 			label    = fmt.tprintf("Open %s", role.company) if compact else fmt.tprintf("Open %s Posting", role.company),
 			icon     = .External_Link,
@@ -2004,7 +2037,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 			size     = .Compact,
 			on_click = ui.call(on_dock_primary, st),
 		})
-		append(&secondary_items, cav.button(cav.Button_Props{
+		append(&secondary_items, wa_button(cav.Button_Props{
 			key      = "dock-jump-prep-btn",
 			label    = "Prep" if compact else "Jump to Prep",
 			icon     = .Book_Open,
@@ -2013,7 +2046,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 			on_click = ui.call(on_dock_jump_prep, st),
 		}))
 	case .Offer:
-		primary_btn = cav.button(cav.Button_Props{
+		primary_btn = wa_button(cav.Button_Props{
 			key      = "dock-primary-btn",
 			label    = "Review Offer & Vault",
 			icon     = .Star,
@@ -2027,7 +2060,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 	}
 
 	if role.stage != .Offer && len(st.cover_letter_draft) > 0 {
-		append(&secondary_items, cav.button(cav.Button_Props{
+		append(&secondary_items, wa_button(cav.Button_Props{
 			key      = "dock-copy-letter-btn",
 			label    = "Copy" if compact else "Copy letter",
 			icon     = .Copy,
@@ -2040,7 +2073,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 	stage_lbl := model.stage_label(role.stage) if compact else fmt.tprintf("Stage: %s", model.stage_label(role.stage))
 	stage_bg := p.bg_muted if p.is_dark else p.surface
 	stage_hover := render.color_tint(p.bg_muted, 0.06) if p.is_dark else p.bg_subtle
-	stage_bdr := render.rgb(0x4A4A4A) if p.is_dark else render.rgb(0xB8B8B8)
+	stage_bdr := control_border_color(p.is_dark)
 	stage_btn := ui.pressable(
 		ui.text(stage_lbl, st = ui.Style{font_size = ty.compact_button_label, font_id = fnt_semi, color = p.fg}),
 		ui.icon_view(&fc.sctx, .Chevron_Down, size = 13, color = p.fg2),
@@ -2136,12 +2169,12 @@ build_dock_stage_popover :: proc(st: ^App_State) -> ui.Node {
 
 	stages := [4]model.Stage{.Up_Next, .Applied, .Interviewing, .Offer}
 	items := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
-	append(&items, ui.text("WHERE THINGS STAND", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}))
+	append(&items, ui.text("WHERE THINGS STAND", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}))
 	for stg in stages {
 		sctx := new(Dock_Stage_Choice_Ctx, context.temp_allocator)
 		sctx^ = Dock_Stage_Choice_Ctx{st = st, stage = stg}
 		key := fmt.tprintf("dock-stage-opt-%d", int(stg))
-		append(&items, cav.button(cav.Button_Props{
+		append(&items, wa_button(cav.Button_Props{
 			key      = key,
 			label    = model.stage_label(stg),
 			icon     = .Check if role.stage == stg else .None,
@@ -2202,7 +2235,7 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 	sheet_hdr := ui.row(
 		ui.col(
 			ui.text(eyebrow, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg_mute}),
-			ui.text(role.title, wrap = true, st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
+			wa_prose_text(role.title, ty.screen_title, 1.20, p.fg, fnt_bold, max(f32(180), inner_w - 76), false),
 			ui.row(
 				ui.text(fmt.tprintf("%s · %s", role.comp_display, role.location), st = ui.Style{font_size = 13.0, color = p.fg2}),
 				cav.pill(cav.Pill_Props{

@@ -44,7 +44,7 @@ build_desk_search_banner :: proc(st: ^App_State, avail_w: f32) -> (ui.Node, bool
 		cav.pill(cav.Pill_Props{label = "Live Search", tone = .Yellow, compact = true}),
 		ui.text(banner_txt, max_width = txt_max_w, overflow = .Ellipsis, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg}),
 		ui.flex_spacer(),
-		cav.button(cav.Button_Props{
+		wa_button(cav.Button_Props{
 			key      = "desk-search-stop-btn",
 			label    = "Stop",
 			icon     = .Close,
@@ -192,6 +192,6 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 }
 
 workbench_view :: proc(st: ^App_State) -> ui.Node {
-	th := cav.theme_resolve(st.settings.dark_theme)
+	th := resolve_app_theme(st.settings.dark_theme, st.settings.desk_vibe)
 	return cav.theme_scope_data(th, st, build_workbench_inner)
 }

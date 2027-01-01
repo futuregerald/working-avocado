@@ -71,7 +71,7 @@ test_onboarding_and_hidden_single_profile_switcher :: proc(t: ^testing.T) {
 	}, viewport = {1440, 900}))
 	defer jatelo.test_app_destroy(&ta)
 
-	jatelo.test_app_expect_text(t, &ta, "Welcome to Working Avocado")
+	jatelo.test_app_expect_text(t, &ta, "Set up your job-search desk")
 
 	testing.expect(t, jatelo.test_app_click(&ta, "onboard-name-input"))
 	jatelo.test_app_type_text(&ta, "Jordan Rivera")
@@ -470,6 +470,9 @@ test_keyboard_navigation_overlays_theme_and_reduced_motion :: proc(t: ^testing.T
 	testing.expect(t, click_segment_index(&ta, "settings-theme-seg", 1, 2))
 	scroll_key_into_view(&ta, "settings-reduced-sw")
 	testing.expect(t, jatelo.test_app_click(&ta, "settings-reduced-sw"))
+	scroll_key_into_view(&ta, "settings-under-the-hood-hdr")
+	testing.expect(t, jatelo.test_app_click(&ta, "settings-under-the-hood-hdr"))
+	advance_frames(&ta, 4)
 	scroll_key_into_view(&ta, "settings-cap-60hz-sw")
 	testing.expect_value(t, jatelo.test_app_max_fps(&ta), 0)
 	testing.expect(t, jatelo.test_app_click(&ta, "settings-cap-60hz-sw"))

@@ -262,19 +262,21 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		ui.text("Ask Avocado", st = ui.Style{font_size = 15.0, font_id = fnt_bold, color = p.fg}),
 		cav.pill(cav.Pill_Props{label = ai.provider_display_name(prov), tone = .Neutral, compact = true}),
 		ui.flex_spacer(),
-		cav.button(cav.Button_Props{
-			key      = "ask-settings-btn",
-			icon     = .Settings,
-			variant  = .Ghost,
-			size     = .Compact,
-			on_click = ui.call(on_ask_open_settings, st),
+		wa_button(cav.Button_Props{
+			key        = "ask-settings-btn",
+			icon       = .Settings,
+			variant    = .Ghost,
+			size       = .Compact,
+			a11y_label = "AI and privacy settings",
+			on_click   = ui.call(on_ask_open_settings, st),
 		}),
-		cav.button(cav.Button_Props{
-			key      = "ask-close-btn",
-			icon     = .Close,
-			variant  = .Ghost,
-			size     = .Compact,
-			on_click = ui.call(on_ask_close, st),
+		wa_button(cav.Button_Props{
+			key        = "ask-close-btn",
+			icon       = .Close,
+			variant    = .Ghost,
+			size       = .Compact,
+			a11y_label = "Close Ask Avocado",
+			on_click   = ui.call(on_ask_close, st),
 		}),
 		st = ui.Style{gap = f32(8), align_items = .Center},
 	)
@@ -304,13 +306,13 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		trust_row = ui.row(
 			cav.pill(cav.Pill_Props{label = "Only opted-in notes & vault items shared", tone = .Green, compact = true}),
 			ui.flex_spacer(),
-			ui.text(count_txt, st = ui.Style{font_size = 10.5, color = p.fg_mute}),
+			ui.text(count_txt, st = ui.Style{font_size = 11.0, color = p.fg_mute}),
 			st = ui.Style{gap = f32(6), align_items = .Center},
 		)
 	} else {
 		trust_row = ui.col(
 			cav.pill(cav.Pill_Props{label = "Only opted-in notes & vault items shared", tone = .Green, compact = true}),
-			ui.text(count_txt, st = ui.Style{font_size = 10.5, color = p.fg_mute}),
+			ui.text(count_txt, st = ui.Style{font_size = 11.0, color = p.fg_mute}),
 			st = ui.Style{gap = f32(4), align_items = .Start},
 		)
 	}
@@ -332,7 +334,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	model_sel_w := max(f32(130), inner_w - 116)
 	routing_bar := ui.row(
 		ui.col(
-			ui.text("Model", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+			ui.text("Model", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
 			ui.select(
 				model_display_value(st.settings.ai_model),
 				model_opts,
@@ -344,7 +346,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 			st = ui.Style{gap = f32(3), align_items = .Stretch},
 		),
 		ui.col(
-			ui.text("Thinking", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+			ui.text("Thinking", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
 			ui.select(
 				thinking_label_from_value(st.settings.ai_thinking_level),
 				think_opts,
@@ -367,28 +369,28 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		starter_chips: ui.Node
 		if has_role {
 			starter_chips = ui.col(
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "ask-chip-fit",
 					label    = "Summarize fit & risks",
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_ask_quick_fit, st),
 				}),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "ask-chip-prep",
 					label    = "Prep 3 interview questions",
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_ask_quick_prep, st),
 				}),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "ask-chip-outreach",
 					label    = "Draft outreach note",
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_ask_quick_outreach, st),
 				}),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "ask-chip-research",
 					label    = "Research & find similar roles",
 					variant  = .Secondary,
@@ -399,28 +401,28 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 			)
 		} else {
 			starter_chips = ui.col(
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "ask-chip-onboard-prefs",
 					label    = "Set my target role & search prefs",
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_ask_quick_onboard_prefs, st),
 				}),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "ask-chip-onboard-search",
 					label    = "Search for matching roles now",
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_ask_quick_onboard_search, st),
 				}),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "ask-chip-onboard-import",
 					label    = "Import a job tracker spreadsheet",
 					variant  = .Secondary,
 					size     = .Compact,
 					on_click = ui.call(on_ask_quick_onboard_import, st),
 				}),
-				cav.button(cav.Button_Props{
+				wa_button(cav.Button_Props{
 					key      = "ask-chip-schedule",
 					label    = "Schedule a daily hunt",
 					variant  = .Secondary,
@@ -451,7 +453,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 				body_node = render_ask_markdown(st, m.content, md_max_w, md_key)
 			}
 			append(&msg_nodes, scene.col(
-				ui.text(lbl, st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+				ui.text(lbl, st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
 				body_node,
 				spacing      = 4,
 				padding      = scene.pad(10),
@@ -469,7 +471,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 			phase_lbl := st.ask_tool_status if len(st.ask_tool_status) > 0 else (st.ask_phase_text if len(st.ask_phase_text) > 0 else "Thinking...")
 
 			act_children := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
-			hdr_items := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+			hdr_items := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
 			append(&hdr_items, cav.pill(cav.Pill_Props{label = "Working", tone = .Yellow, compact = true}))
 			append(&hdr_items, ui.text(elapsed_txt, st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}))
 			if st.ask_roles_saved_this_turn > 0 {
@@ -477,20 +479,12 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 				append(&hdr_items, cav.pill(cav.Pill_Props{label = saved_lbl, tone = .Green, compact = true}))
 			}
 			append(&hdr_items, ui.flex_spacer())
-			append(&hdr_items, cav.button(cav.Button_Props{
-				key      = "ask-activity-stop-btn",
-				label    = "Stop",
-				icon     = .Close,
-				variant  = .Danger,
-				size     = .Compact,
-				on_click = ui.call(on_ask_cancel_click, st),
-			}))
 			append(&act_children, ui.row(..hdr_items[:], st = ui.Style{gap = f32(6), align_items = .Center}))
 			append(&act_children, ui.text(phase_lbl, wrap = true, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg}))
 
 			if len(strings.trim_space(st.ask_thought_preview)) > 0 {
 				append(&act_children, ui.row(
-					cav.button(cav.Button_Props{
+					wa_button(cav.Button_Props{
 						key      = "ask-thought-toggle-btn",
 						label    = "Hide thoughts" if st.ask_thought_expanded else "Show thoughts",
 						icon     = .Chevron_Down if st.ask_thought_expanded else .Chevron_Right,
@@ -521,7 +515,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 			norm_md := normalize_streaming_markdown(st.ask_streaming_reply, context.temp_allocator)
 			append(&msg_nodes, scene.col(
 				ui.row(
-					ui.text("Avocado", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute}),
+					ui.text("Avocado", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
 					cav.pill(cav.Pill_Props{label = "Streaming", tone = .Yellow, compact = true}),
 					st = ui.Style{gap = f32(6), align_items = .Center},
 				),
@@ -539,34 +533,28 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 
 	if len(st.ask_action_pills) > 0 {
 		pill_nodes := make([dynamic]ui.Node, 0, len(st.ask_action_pills) + 1, context.temp_allocator)
-		append(&pill_nodes, ui.text("AI ACTIONS APPLIED", st = ui.Style{font_size = 10.0, font_id = fnt_bold, color = p.fg_mute}))
+		append(&pill_nodes, ui.text("AI ACTIONS APPLIED", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}))
 		action_pill_max_w := max(f32(120), inner_w - 44)
 		for pill_txt in st.ask_action_pills {
 			append(&pill_nodes, scene.row(
+				ui.icon_view(&fc.sctx, .Check, size = 12, color = p.green_text),
 				ui.text(
 					pill_txt,
 					max_width = action_pill_max_w,
 					overflow  = .Ellipsis,
-					st        = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.green_text},
+					st        = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.green_text},
 				),
-				padding      = scene.pad_xy(8, 3),
-				min_height   = 20,
-				bg           = p.green_tint,
-				radius       = 999,
-				border_width = 1,
-				border_color = p.green,
-				cross_align  = .Center,
+				spacing     = 6,
+				cross_align = .Center,
 			))
 		}
 		append(&msg_nodes, scene.col(
 			..pill_nodes[:],
-			spacing      = 5,
-			padding      = scene.pad(10),
-			bg           = p.bg_subtle,
-			radius       = 10,
-			border_width = 1,
-			border_color = p.line,
-			cross_align  = .Start,
+			spacing     = 5,
+			padding     = scene.pad_xy(10, 8),
+			bg          = p.green_tint,
+			radius      = 8,
+			cross_align = .Stretch,
 		))
 	}
 
@@ -595,7 +583,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 
 	send_or_cancel: ui.Node
 	if st.ask_busy {
-		send_or_cancel = cav.button(cav.Button_Props{
+		send_or_cancel = wa_button(cav.Button_Props{
 			key      = "ask-cancel-btn",
 			label    = "Stop",
 			icon     = .Close,
@@ -605,7 +593,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 		})
 	} else {
 		has_prompt := len(strings.trim_space(st.ask_prompt_draft)) > 0
-		send_or_cancel = cav.button(cav.Button_Props{
+		send_or_cancel = wa_button(cav.Button_Props{
 			key      = "ask-send-btn",
 			label    = "Send",
 			icon     = .Chevron_Right,
@@ -619,7 +607,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	has_clearable := len(st.ask_messages) > 0 || len(st.ask_streaming_reply) > 0 || len(st.ask_error_text) > 0
 	composer_actions := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
 	if has_clearable {
-		append(&composer_actions, cav.button(cav.Button_Props{
+		append(&composer_actions, wa_button(cav.Button_Props{
 			key      = "ask-clear-btn",
 			label    = "Clear",
 			variant  = .Ghost,
@@ -644,6 +632,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 				width       = ask_input_w,
 				height      = 34,
 				key         = "ask-prompt-input",
+				a11y_label  = "Ask Avocado prompt",
 			),
 			voice_mic_button(st, .Ask_Composer, "ask-voice-btn", compact = true),
 			st = ui.Style{gap = f32(8), align_items = .Center},

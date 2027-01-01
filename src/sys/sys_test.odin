@@ -267,3 +267,27 @@ test_embedded_app_icon_png_decode_and_headless_noop :: proc(t: ^testing.T) {
 	testing.expect_value(t, portable_basename("/tmp/dir/Resume.pdf"), "Resume.pdf")
 	testing.expect_value(t, portable_basename("plain.pdf"), "plain.pdf")
 }
+
+@(test)
+test_shortcut_labels_and_local_timezone_info :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mod_k := shortcut_mod_k()
+	mod_shift_v := shortcut_mod_shift_v()
+	testing.expect(t, len(mod_k) > 0)
+	testing.expect(t, len(mod_shift_v) > 0)
+	testing.expect(t, !strings.contains(mod_k, "macOS"))
+	testing.expect(t, !strings.contains(mod_shift_v, "macOS"))
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, mod_k, "⌘K")
+		testing.expect_value(t, mod_shift_v, "⌘⇧V")
+	} else {
+		testing.expect_value(t, mod_k, "Ctrl+K")
+		testing.expect_value(t, mod_shift_v, "Ctrl+Shift+V")
+	}
+
+	offset_min, tz_lbl := local_timezone_info(context.allocator)
+	defer delete(tz_lbl)
+	testing.expect(t, offset_min >= -720 && offset_min <= 840)
+	testing.expect(t, len(tz_lbl) > 0)
+}
