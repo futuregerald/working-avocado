@@ -232,75 +232,46 @@ avocado_stale_counter :: proc(size: f32 = 24) -> ui.Node {
 }
 
 @(private="file")
-Simple_Glyph_Payload :: struct {
-	kind:  u8,
+Voice_Lock_Payload :: struct {
 	color: render.Color,
 }
 
 @(private="file")
-draw_simple_glyph :: proc(p: ^Simple_Glyph_Payload, painter: scene.Canvas_Painter) {
+draw_voice_lock_glyph :: proc(p: ^Voice_Lock_Payload, painter: scene.Canvas_Painter) {
 	r := painter.r
 	b := painter.bounds
 	if r == nil || b.w <= 0 || b.h <= 0 {
 		return
 	}
-	switch p.kind {
-	case 0:
-		s := min(b.w, b.h) / 16.0
-		sw := max(f32(1.4), 1.8 * s)
-		pts := [3][2]f32{
-			scale_pt(b, 10.5, 3.2, 16, 16),
-			scale_pt(b, 5.5, 8.0, 16, 16),
-			scale_pt(b, 10.5, 12.8, 16, 16),
-		}
-		render.draw_polyline(r, pts[:], sw, p.color, aa = true)
-	case 1:
-		s := min(b.w, b.h) / 16.0
-		sw := max(f32(1.2), 1.5 * s)
-		cx := b.x + b.w * 0.5
-		shackle_r := 3.1 * s
-		shackle_cy := b.y + 6.4 * s
-		render.draw_arc(r, {cx, shackle_cy}, shackle_r, f32(math.PI), f32(2.0 * math.PI), sw, p.color, aa = true)
-		render.draw_line(r, {cx - shackle_r, shackle_cy}, {cx - shackle_r, b.y + 8.0 * s}, sw, p.color, aa = true)
-		render.draw_line(r, {cx + shackle_r, shackle_cy}, {cx + shackle_r, b.y + 8.0 * s}, sw, p.color, aa = true)
-		body_w := 9.2 * s
-		body_h := 6.2 * s
-		body_rect := render.Rect{cx - body_w * 0.5, b.y + 7.6 * s, body_w, body_h}
-		render.draw_rect(r, body_rect, p.color, max(f32(1.2), 1.8 * s))
-	}
-}
-
-chevron_left_glyph :: proc(size: f32 = 13, color: render.Color) -> ui.Node {
-	fc := ui.current_ctx()
-	assert(fc != nil, "chevron_left_glyph requires an active Frame_Ctx")
-	payload := new(Simple_Glyph_Payload, context.temp_allocator)
-	payload^ = Simple_Glyph_Payload{kind = 0, color = color}
-	return scene.canvas(
-		&fc.sctx,
-		payload,
-		draw_simple_glyph,
-		width  = size,
-		height = size,
-		min_w  = size,
-		min_h  = size,
-		clip   = false,
-	)
+	s := min(b.w, b.h) / 16.0
+	sw := max(f32(1.2), 1.5 * s)
+	cx := b.x + b.w * 0.5
+	shackle_r := 3.1 * s
+	shackle_cy := b.y + 6.4 * s
+	render.draw_arc(r, {cx, shackle_cy}, shackle_r, f32(math.PI), f32(2.0 * math.PI), sw, p.color, aa = true)
+	render.draw_line(r, {cx - shackle_r, shackle_cy}, {cx - shackle_r, b.y + 8.0 * s}, sw, p.color, aa = true)
+	render.draw_line(r, {cx + shackle_r, shackle_cy}, {cx + shackle_r, b.y + 8.0 * s}, sw, p.color, aa = true)
+	body_w := 9.2 * s
+	body_h := 6.2 * s
+	body_rect := render.Rect{cx - body_w * 0.5, b.y + 7.6 * s, body_w, body_h}
+	render.draw_rect(r, body_rect, p.color, max(f32(1.2), 1.8 * s))
 }
 
 voice_lock_glyph :: proc(size: f32 = 11, color: render.Color) -> ui.Node {
 	fc := ui.current_ctx()
 	assert(fc != nil, "voice_lock_glyph requires an active Frame_Ctx")
-	payload := new(Simple_Glyph_Payload, context.temp_allocator)
-	payload^ = Simple_Glyph_Payload{kind = 1, color = color}
+	payload := new(Voice_Lock_Payload, context.temp_allocator)
+	payload^ = Voice_Lock_Payload{color = color}
 	return scene.canvas(
 		&fc.sctx,
 		payload,
-		draw_simple_glyph,
-		width  = size,
-		height = size,
-		min_w  = size,
-		min_h  = size,
-		clip   = false,
+		draw_voice_lock_glyph,
+		width           = size,
+		height          = size,
+		min_w           = size,
+		min_h           = size,
+		clip            = false,
+		non_interactive = true,
 	)
 }
 

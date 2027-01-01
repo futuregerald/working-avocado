@@ -544,11 +544,12 @@ wa_tabular_text :: proc(
 		&fc.sctx,
 		payload,
 		draw_wa_tabular_text,
-		id     = rid,
-		width  = calc_w,
-		height = calc_h,
-		min_w  = calc_w,
-		min_h  = calc_h,
-		clip   = false,
+		id              = rid,
+		width           = calc_w,
+		height          = calc_h,
+		min_w           = calc_w,
+		min_h           = calc_h,
+		clip            = false,
+		non_interactive = true,
 	)
 }

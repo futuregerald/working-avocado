@@ -334,7 +334,7 @@ build_offer_cutting_board :: proc(st: ^App_State) -> ui.Node {
 		bonus_vals[i] = model.format_usd(sum.annual_bonus)
 		yr1_vals[i] = model.format_usd(model.offer_first_year_cash(off))
 		eq_yr, has_eq := model.parse_annualized_equity_usd(sum.equity)
-		eq_vals[i] = fmt.tprintf("%s/yr", model.format_usd(eq_yr)) if has_eq else "Unparsed"
+		eq_vals[i] = fmt.tprintf("%s/yr", model.format_usd(eq_yr)) if has_eq else ("—" if len(strings.trim_space(sum.equity)) == 0 else "Unparsed")
 		ann_total := model.offer_total_annual_cash(off) + (eq_yr if has_eq else 0)
 		ann_vals[i] = model.format_usd(ann_total)
 
@@ -379,7 +379,14 @@ build_offer_cutting_board :: proc(st: ^App_State) -> ui.Node {
 	append(&rows, ui.row(..delta_cells[:], st = ui.Style{gap = f32(8), padding_top = f32(6), align_items = .Center}))
 
 	table_col := ui.col(..rows[:], st = ui.Style{gap = f32(2), align_items = .Stretch})
-	table_body := ui.scroll(table_col, horizontal = true, key = "offer-cutting-board-hscroll") if needs_hscroll else table_col
+	table_body := table_col
+	if needs_hscroll {
+		table_w := label_w + (col_w + 8) * f32(n_offers)
+		measured := scene.measure_node(fc.sctx.renderer, table_col, {table_w, 10_000})
+		scroll_w := max(f32(280), avail_w - 32)
+		scroll_h := max(f32(220), measured.y + 14)
+		table_body = ui.scroll(table_col, horizontal = true, size = {scroll_w, scroll_h}, key = "offer-cutting-board-hscroll")
+	}
 
 	sub_copy := fmt.tprintf("Like-for-like annualized comparison against your %s target floor.", model.format_usd(floor_usd)) if (has_floor && floor_usd > 0) else "Like-for-like annualized comparison. Sign-on bonuses stay separate in Year 1 Cash."
 
@@ -1340,20 +1347,22 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			),
 			st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
 		))
-		append(&under_hood_items, ui.col(
-			ui.text("Optional .wabak Backup Passphrase (blank uses System Keychain)", st = ui.Style{font_size = 12.0, color = p.fg2}),
-			ui.input(
-				st.settings_backup_passphrase_draft,
-				on_change   = ui.String_Binding{on_change = on_settings_backup_pass_change, user = st},
-				placeholder = "Optional passphrase to restore on another device",
-				password    = true,
-				width       = field_w,
-				height      = 32,
-				key         = "settings-backup-pass-input",
-				a11y_label  = "Backup encryption passphrase",
-			),
-			st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Stretch},
-		))
+		if len(st.pending_restore_backup_path) == 0 {
+			append(&under_hood_items, ui.col(
+				ui.text("Optional .wabak Backup Passphrase (blank uses System Keychain)", st = ui.Style{font_size = 12.0, color = p.fg2}),
+				ui.input(
+					st.settings_backup_passphrase_draft,
+					on_change   = ui.String_Binding{on_change = on_settings_backup_pass_change, user = st},
+					placeholder = "Optional passphrase to restore on another device",
+					password    = true,
+					width       = field_w,
+					height      = 32,
+					key         = "settings-backup-pass-input",
+					a11y_label  = "Backup encryption passphrase",
+				),
+				st = ui.Style{gap = f32(6), padding_top = f32(6), align_items = .Stretch},
+			))
+		}
 	}
 
 	under_hood_card := cav.card(
@@ -1520,18 +1529,44 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 					}),
 					st = ui.Style{gap = f32(8), align_items = .Center},
 				),
-				ui.row(
-					ui.text(fmt.tprintf("Pending restore: %s", os.base(st.pending_restore_backup_path)), max_width = 250, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, color = p.fg2}),
-					ui.flex_spacer(),
-					wa_button(cav.Button_Props{
-						key      = "settings-complete-restore-btn",
-						label    = "Complete passphrase restore",
-						icon     = .Check,
-						variant  = .Primary,
-						size     = .Compact,
-						on_click = ui.call(on_settings_complete_pending_restore, st),
-					}),
-					st = ui.Style{gap = f32(8), align_items = .Center, padding_top = f32(4)},
+				scene.col(
+					ui.text(fmt.tprintf("Passphrase required for %s", os.base(st.pending_restore_backup_path)), max_width = field_w, overflow = .Ellipsis, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg}),
+					ui.text("Backup Passphrase", st = ui.Style{font_size = 11.5, color = p.fg2}),
+					ui.input(
+						st.settings_backup_passphrase_draft,
+						on_change   = ui.String_Binding{on_change = on_settings_backup_pass_change, user = st},
+						placeholder = "Enter backup passphrase",
+						password    = true,
+						width       = max(f32(240), field_w - 20),
+						height      = 32,
+						key         = "settings-backup-pass-input",
+						a11y_label  = "Backup encryption passphrase",
+					),
+					ui.row(
+						wa_button(cav.Button_Props{
+							key      = "settings-complete-restore-btn",
+							label    = "Complete passphrase restore",
+							icon     = .Check,
+							variant  = .Primary,
+							size     = .Compact,
+							on_click = ui.call(on_settings_complete_pending_restore, st),
+						}),
+						wa_button(cav.Button_Props{
+							key      = "settings-cancel-pending-restore-btn",
+							label    = "Cancel",
+							variant  = .Secondary,
+							size     = .Compact,
+							on_click = ui.call(on_settings_cancel_staged_restore, st),
+						}),
+						st = ui.Style{gap = f32(8), align_items = .Center},
+					),
+					spacing      = 6,
+					padding      = scene.pad(10),
+					bg           = p.bg_subtle,
+					radius       = 10,
+					border_width = 1,
+					border_color = p.line,
+					cross_align  = .Stretch,
 				) if len(st.pending_restore_backup_path) > 0 else ui.box(),
 				scene.col(
 					ui.row(
@@ -1611,9 +1646,10 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 			),
 			st = ui.Style{gap = f32(12), align_items = .Stretch},
 		),
-		on_dismiss = ui.call(on_close_settings, st),
-		width      = 600,
-		key        = "settings-modal",
+		on_dismiss          = ui.call(on_close_settings, st),
+		width               = 600,
+		key                 = "settings-modal",
+		dismiss_on_backdrop = !(st.toast_visible && st.undo.active),
 	)
 }
 

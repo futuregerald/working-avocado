@@ -1,6 +1,7 @@
 package model
 
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:strings"
 import "core:unicode/utf8"
@@ -689,11 +690,15 @@ parse_first_usd_amount :: proc(raw: string, allow_plain_large: bool) -> (i64, bo
 
 		frac_part: f64 = 0
 		frac_scale: f64 = 1
+		frac_digits := 0
 		if i < n && raw[i] == '.' && i + 1 < n && raw[i + 1] >= '0' && raw[i + 1] <= '9' {
 			i += 1
 			for i < n && raw[i] >= '0' && raw[i] <= '9' {
-				frac_part = frac_part * 10 + f64(raw[i] - '0')
-				frac_scale *= 10
+				if frac_digits < 9 {
+					frac_part = frac_part * 10 + f64(raw[i] - '0')
+					frac_scale *= 10
+					frac_digits += 1
+				}
 				i += 1
 			}
 		}
@@ -726,6 +731,9 @@ parse_first_usd_amount :: proc(raw: string, allow_plain_large: bool) -> (i64, bo
 			}
 		}
 
+		if math.is_nan(val) || math.is_inf(val, 0) || val <= 0 || val > 1e12 {
+			continue
+		}
 		amt := i64(val + 0.5)
 		if amt <= 0 {
 			continue
@@ -737,6 +745,15 @@ parse_first_usd_amount :: proc(raw: string, allow_plain_large: bool) -> (i64, bo
 	return 0, false
 }
 
+equity_string_is_annual :: proc(raw: string) -> bool {
+	lower := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	return strings.contains(lower, "/yr") ||
+		strings.contains(lower, "/year") ||
+		strings.contains(lower, "/ yr") ||
+		strings.contains(lower, "per year") ||
+		strings.contains(lower, "annually")
+}
+
 parse_annualized_equity_usd :: proc(raw: string) -> (annual_usd: i64, ok: bool) {
 	trimmed := strings.trim_space(raw)
 	if len(trimmed) == 0 {
@@ -746,13 +763,7 @@ parse_annualized_equity_usd :: proc(raw: string) -> (annual_usd: i64, ok: bool) 
 	if !found || amt <= 0 {
 		return 0, false
 	}
-	lower := strings.to_lower(trimmed, context.temp_allocator)
-	is_annual := strings.contains(lower, "/yr") ||
-		strings.contains(lower, "/year") ||
-		strings.contains(lower, "/ yr") ||
-		strings.contains(lower, "per year") ||
-		strings.contains(lower, "annually")
-	if is_annual {
+	if equity_string_is_annual(trimmed) {
 		return amt, true
 	}
 	return amt / 4, true

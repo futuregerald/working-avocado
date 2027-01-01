@@ -1230,8 +1230,13 @@ trigger_primary_dock_action :: proc(st: ^App_State) {
 		show_toast(st, "Reviewing Offer & Vault", role.company, .Info)
 		return
 	}
-	if st.plat.open_url != nil && len(role.apply_url) > 0 {
-		_ = st.plat.open_url(st.plat.user, role.apply_url)
+	if !sys.validate_external_url(role.apply_url) || st.plat.open_url == nil {
+		show_toast(st, "No valid application link saved", "Add a public https:// posting URL first.", .Warning)
+		return
+	}
+	if !st.plat.open_url(st.plat.user, role.apply_url) {
+		show_toast(st, fmt.tprintf("Could not open %s posting", role.company), "", .Warning)
+		return
 	}
 	if role.stage == .Up_Next {
 		st.pending_apply_checkin_role_id = role.id
@@ -1662,7 +1667,12 @@ app_state_clear_api_key :: proc(st: ^App_State) -> (bool, string) {
 			has_prev = true
 		}
 	}
-	_ = st.secrets.del(st.secrets.user, sec.SERVICE_NAME, acct)
+	derr := st.secrets.del(st.secrets.user, sec.SERVICE_NAME, acct)
+	if derr != .None && derr != .Not_Found {
+		sec.wipe_string(&prev_secret, st.allocator)
+		app_state_refresh_saved_key_status(st)
+		return false, "Could not remove key from System Keychain"
+	}
 	st.settings_has_saved_key = false
 	if has_prev {
 		prof, pok := active_profile(st)

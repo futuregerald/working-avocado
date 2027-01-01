@@ -273,9 +273,10 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 			}),
 			st = ui.Style{align_items = .Center},
 		),
-		on_dismiss = ui.call(on_close_add_role_modal, st),
-		width      = 580,
-		key        = "add-role-modal",
+		on_dismiss          = ui.call(on_close_add_role_modal, st),
+		width               = 580,
+		key                 = "add-role-modal",
+		dismiss_on_backdrop = !(st.toast_visible && st.undo.active),
 	)
 }
 
@@ -1045,8 +1046,9 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 				on_click = ui.call(on_close_find_roles_modal, st),
 			}),
 		),
-		on_dismiss = ui.call(on_close_find_roles_modal, st),
-		width      = 608,
-		key        = "find-roles-modal",
+		on_dismiss          = ui.call(on_close_find_roles_modal, st),
+		width               = 608,
+		key                 = "find-roles-modal",
+		dismiss_on_backdrop = !(st.toast_visible && st.undo.active),
 	)
 }

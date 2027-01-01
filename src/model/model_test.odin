@@ -221,6 +221,21 @@ test_equity_and_target_floor_parsing_and_twelve_quotes :: proc(t: ^testing.T) {
 	testing.expect(t, !ok7)
 	testing.expect_value(t, eq7, i64(0))
 
+	eq8, ok8 := parse_annualized_equity_usd("$999999999999999999M")
+	testing.expect(t, !ok8)
+	testing.expect_value(t, eq8, i64(0))
+
+	eq9, ok9 := parse_annualized_equity_usd("999999999999999999999999999999")
+	testing.expect(t, !ok9)
+	testing.expect_value(t, eq9, i64(0))
+
+	eq10, ok10 := parse_annualized_equity_usd("$1.12345678912345k")
+	testing.expect(t, ok10)
+	testing.expect_value(t, eq10, i64(280))
+
+	testing.expect(t, equity_string_is_annual("0.18% (~$110k/yr est.)"))
+	testing.expect(t, !equity_string_is_annual("$400k over 4 yr"))
+
 	f1, fok1 := parse_target_floor_usd("$260k+")
 	testing.expect(t, fok1)
 	testing.expect_value(t, f1, i64(260_000))

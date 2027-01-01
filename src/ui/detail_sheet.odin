@@ -1990,7 +1990,12 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 	ta_w := max(f32(220), inner_w - 30)
 
 	eq_ann_usd, has_eq_ann := model.parse_annualized_equity_usd(st.offer_equity_draft)
-	eq_hint_txt := fmt.tprintf("Annualized: %s/yr (÷4)", model.format_usd(eq_ann_usd)) if has_eq_ann else "Enter 4-yr grant (e.g. $400k) for automatic /yr calc"
+	eq_hint_txt: string
+	if has_eq_ann {
+		eq_hint_txt = fmt.tprintf("Annualized: %s/yr", model.format_usd(eq_ann_usd)) if model.equity_string_is_annual(st.offer_equity_draft) else fmt.tprintf("Annualized: %s/yr (÷4)", model.format_usd(eq_ann_usd))
+	} else {
+		eq_hint_txt = "Enter 4-yr grant (e.g. $400k) for automatic /yr calc"
+	}
 
 	register_text_area_id(st, fc, "offer-notes-area")
 	terms_card := cav.card(

@@ -165,10 +165,12 @@ test_undo_toast_all_seven_deletes :: proc(t: ^testing.T) {
 	wave_b_advance(&ta)
 	testing.expect(t, jatelo.test_app_click(&ta, fmt.tprintf("find-src-del-%d", src_id)))
 	wave_b_advance(&ta)
-	st.find_roles_modal_open = false
-	wave_b_advance(&ta)
+	testing.expect(t, st.find_roles_modal_open)
 	testing.expect(t, st.undo.active && st.undo.kind == .Job_Source)
 	testing.expect(t, jatelo.test_app_click(&ta, "toast-undo-btn"))
+	wave_b_advance(&ta)
+	testing.expect(t, st.find_roles_modal_open)
+	st.find_roles_modal_open = false
 	wave_b_advance(&ta)
 	found_src := false
 	for js in st.job_sources {
@@ -213,19 +215,37 @@ test_undo_toast_all_seven_deletes :: proc(t: ^testing.T) {
 	app_state_refresh_saved_key_status(&st)
 	testing.expect(t, st.settings_has_saved_key)
 
+	st.settings_modal_open = true
+	wave_b_advance(&ta)
 	ok_clr, _ := app_state_clear_api_key(&st)
 	testing.expect(t, ok_clr)
 	wave_b_advance(&ta)
+	testing.expect(t, st.settings_modal_open)
 	testing.expect(t, st.undo.active && st.undo.kind == .API_Key)
 	testing.expect(t, !st.settings_has_saved_key)
 	testing.expect(t, jatelo.test_app_click(&ta, "toast-undo-btn"))
 	wave_b_advance(&ta)
+	testing.expect(t, st.settings_modal_open)
 	testing.expect(t, st.settings_has_saved_key)
 	testing.expect(t, !st.undo.active)
 	testing.expect_value(t, len(st.undo.api_key_secret), 0)
 	got_key, gerr := st.secrets.get(st.secrets.user, sec.SERVICE_NAME, acct, context.temp_allocator)
 	testing.expect_value(t, gerr, sec.Sec_Error.None)
 	testing.expect_value(t, got_key, "sk-test-undo-key-999")
+	close_settings_modal(&st)
+	wave_b_advance(&ta)
+
+	orig_del := st.secrets.del
+	st.secrets.del = proc(user: rawptr, service: string, account: string) -> sec.Sec_Error {
+		_ = user; _ = service; _ = account
+		return .Access_Denied
+	}
+	ok_fail, _ := app_state_clear_api_key(&st)
+	st.secrets.del = orig_del
+	testing.expect(t, !ok_fail)
+	testing.expect(t, !st.undo.active)
+	testing.expect_value(t, len(st.undo.api_key_secret), 0)
+	testing.expect(t, st.settings_has_saved_key)
 
 	ok_clr2, _ := app_state_clear_api_key(&st)
 	testing.expect(t, ok_clr2)
@@ -342,6 +362,13 @@ test_backup_restore_preview_confirm_and_cancel :: proc(t: ^testing.T) {
 	app_state_cancel_staged_restore(&st)
 	testing.expect(t, !st.pending_restore_preview.active)
 	testing.expect_value(t, len(st.roles), 1)
+
+	st.settings_under_hood_open = false
+	testing.expect(t, !app_state_stage_restore_preview(&st, pass_path))
+	testing.expect_value(t, st.pending_restore_backup_path, pass_path)
+	wave_b_advance(&ta)
+	_, has_inline_pass := jatelo.test_app_find_by_key(&ta, "settings-backup-pass-input")
+	testing.expect(t, has_inline_pass)
 
 	set_owned_str(&st.settings_backup_passphrase_draft, "wrong-passphrase", st.allocator)
 	testing.expect(t, !app_state_stage_restore_preview(&st, pass_path))
@@ -619,6 +646,8 @@ test_offer_cutting_board_and_unit_parity :: proc(t: ^testing.T) {
 
 	r1, _ := store.create_role(s, pid, model.Role{company = "AlphaCloud", title = "Director", work_mode = .Remote, stage = .Offer, fit_score = 92})
 	r2, _ := store.create_role(s, pid, model.Role{company = "BetaSystems", title = "VP Eng", work_mode = .Hybrid, stage = .Offer, fit_score = 88})
+	r3, _ := store.create_role(s, pid, model.Role{company = "GammaData", title = "Principal Eng", work_mode = .Remote, stage = .Offer, fit_score = 85})
+	r4, _ := store.create_role(s, pid, model.Role{company = "DeltaInfra", title = "Head of Platform", work_mode = .Onsite, stage = .Offer, fit_score = 84})
 	testing.expect(t, db.error_ok(store.upsert_offer(s, pid, r1, model.Offer_Details{
 		base_salary  = 250_000,
 		annual_bonus = 30_000,
@@ -631,6 +660,20 @@ test_offer_cutting_board_and_unit_parity :: proc(t: ^testing.T) {
 		annual_bonus = 20_000,
 		sign_on      = 10_000,
 		equity       = "Cash-focused",
+		benefits     = "4 weeks PTO",
+	})))
+	testing.expect(t, db.error_ok(store.upsert_offer(s, pid, r3, model.Offer_Details{
+		base_salary  = 230_000,
+		annual_bonus = 15_000,
+		sign_on      = 0,
+		equity       = "",
+		benefits     = "3 weeks PTO",
+	})))
+	testing.expect(t, db.error_ok(store.upsert_offer(s, pid, r4, model.Offer_Details{
+		base_salary  = 240_000,
+		annual_bonus = 20_000,
+		sign_on      = 15_000,
+		equity       = "0.18% (~$110k/yr est.)",
 		benefits     = "4 weeks PTO",
 	})))
 
@@ -664,6 +707,11 @@ test_offer_cutting_board_and_unit_parity :: proc(t: ^testing.T) {
 	jatelo.test_app_expect_text(t, &ta, "Equity · 4-yr grant")
 	jatelo.test_app_expect_text(t, &ta, "Annualized: $100,000/yr (÷4)")
 
+	app_state_select_role(&st, r4)
+	wave_b_advance(&ta)
+	jatelo.test_app_expect_text(t, &ta, "Annualized: $110,000/yr")
+	app_state_select_role(&st, r1)
+
 	st.view = .Offers
 	wave_b_advance(&ta)
 	jatelo.test_app_expect_text(t, &ta, "Offer Cutting Board")
@@ -671,6 +719,7 @@ test_offer_cutting_board_and_unit_parity :: proc(t: ^testing.T) {
 	jatelo.test_app_expect_text(t, &ta, "BetaSystems")
 	jatelo.test_app_expect_text(t, &ta, "$100,000/yr")
 	jatelo.test_app_expect_text(t, &ta, "Unparsed")
+	jatelo.test_app_expect_text(t, &ta, "—")
 	jatelo.test_app_expect_text(t, &ta, "+$120k vs. target")
 	jatelo.test_app_expect_text(t, &ta, "-$30k vs. target")
 
@@ -684,6 +733,10 @@ test_offer_cutting_board_and_unit_parity :: proc(t: ^testing.T) {
 	ta_narrow.bundle.anim.reduced_motion = true
 	wave_b_advance(&ta_narrow)
 	jatelo.test_app_expect_text(t, &ta_narrow, "Offer Cutting Board")
+	hs_id, hs_ok := jatelo.test_app_find_by_key(&ta_narrow, "offer-cutting-board-hscroll")
+	testing.expect(t, hs_ok)
+	hs_rect, hs_rok := jatelo.test_app_rect_for_id(&ta_narrow, hs_id)
+	testing.expect(t, hs_rok && hs_rect.h > 120)
 }
 
 @(test)
@@ -754,6 +807,16 @@ test_return_from_apply_checkin_and_whimsy :: proc(t: ^testing.T) {
 	jatelo.test_app_expect_text(t, &ta, "SENT")
 
 	prof, _ := active_profile(&st)
+	r_bad, _ := store.create_role(s, prof.id, model.Role{company = "NoUrlCo", title = "Staff Eng", apply_url = "javascript:alert(1)", stage = .Up_Next})
+	app_state_reload_roles(&st)
+	app_state_select_role(&st, r_bad)
+	prev_opened := len(mock.opened_urls)
+	prev_revealed := len(mock.revealed_paths)
+	trigger_primary_dock_action(&st)
+	testing.expect_value(t, len(mock.opened_urls), prev_opened)
+	testing.expect_value(t, len(mock.revealed_paths), prev_revealed)
+	testing.expect_value(t, st.pending_apply_checkin_role_id, i64(0))
+
 	r_ai, _ := store.create_role(s, prof.id, model.Role{company = "AiStageCo", title = "Staff Eng", apply_url = "https://example.com/aistage", stage = .Up_Next, age_days = 16})
 	app_state_reload_roles(&st)
 	app_state_select_role(&st, r_ai)
