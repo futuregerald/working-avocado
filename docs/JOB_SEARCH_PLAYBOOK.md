@@ -66,7 +66,7 @@ When drafting external outreach or cover letters:
 
 ## Mode 6: Scheduled Hunts and Weekly Deep Sweep
 
-For recurring searches configured in **Trends & Schedules** (or via `configure_schedule`):
+For recurring searches configured in **Insights** (or via `configure_schedule`):
 
 - Support daily, weekday, weekly, and interval cadences with automatic catch-up on app launch.
 - Combine optional Tracked Sources (across all 7 ATS providers, HN, careers URLs, and RSS/blogs), custom HN queries, active discovery-memory suppression, and optional ATS-aware Stale-Link Audits.

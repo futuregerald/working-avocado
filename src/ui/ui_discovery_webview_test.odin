@@ -912,6 +912,8 @@ test_wave2_discovery_modals_7ats_layout_and_url_import_feedback :: proc(t: ^test
 			st.find_roles_tab_idx = 0
 			st.find_roles_channel_idx = 4
 			step_frames(&ta, 3)
+			jatelo.test_app_expect_text(t, &ta, "AI-Guided Search")
+			testing.expect(t, !jatelo.test_app_has_text(&ta, "AI-Guided Multi-Channel Search"))
 			jatelo.test_app_expect_text(t, &ta, "SmartRecruiters")
 			if card_id, cok := jatelo.test_app_find_by_key(&ta, "find-roles-native-card"); cok {
 				if card_r, crok := jatelo.test_app_rect_for_id(&ta, card_id); crok {
@@ -965,7 +967,7 @@ test_wave2_discovery_modals_7ats_layout_and_url_import_feedback :: proc(t: ^test
 				testing.expect(t, app_state_start_url_import(&st, st.add_role_url_draft))
 				step_until_hunt_idle(&ta, &st)
 				testing.expect(t, st.add_role_fetch_error)
-				testing.expect(t, strings.contains(st.add_role_fetch_status, "closed"))
+				testing.expect_value(t, st.add_role_fetch_status, "This posting appears closed; confirm on the company site or enter details manually.")
 				testing.expect_value(t, st.add_role_company_draft, "Keep Manual Co")
 
 				set_owned_str(&st.add_role_url_draft, "https://hybrid.example.com/jobs/ok", st.allocator)
@@ -974,6 +976,7 @@ test_wave2_discovery_modals_7ats_layout_and_url_import_feedback :: proc(t: ^test
 				testing.expect(t, !st.add_role_fetch_error)
 				testing.expect_value(t, st.add_role_company_draft, "Cedarline")
 				testing.expect_value(t, st.add_role_title_draft, "Staff Platform Lead")
+				testing.expect(t, strings.contains(st.add_role_fetch_status, "Prefilled from URL — check work-mode wording ("))
 				testing.expect(t, strings.contains(st.add_role_fetch_status, "days per week in"))
 			} else {
 				step_frames(&ta, 3)
@@ -991,4 +994,38 @@ test_wave2_discovery_modals_7ats_layout_and_url_import_feedback :: proc(t: ^test
 			jatelo.test_app_destroy(&ta)
 		}
 	}
+}
+
+@(test)
+test_editor_pass_status_colors_placeholders_and_validation_copy :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	for dark in ([2]bool{false, true}) {
+		for vibe in ([2]model.Desk_Vibe{.Sunshine, .Quiet_Linen}) {
+			p := resolve_app_palette(dark, vibe)
+			testing.expect_value(t, add_role_fetch_status_color(p, true, false, "Fetching posting details..."), p.fg2)
+			testing.expect_value(t, add_role_fetch_status_color(p, false, true, "This posting appears closed; confirm on the company site or enter details manually."), p.coral_text)
+			testing.expect_value(t, add_role_fetch_status_color(p, false, false, "Prefilled from URL — check work-mode wording (3 days per week in office)."), p.ochre)
+			testing.expect_value(t, add_role_fetch_status_color(p, false, false, "Prefilled from URL. Review fields and click Save Role."), p.green_text)
+		}
+	}
+
+	testing.expect_value(t, job_source_input_placeholder(.HN_Algolia), "e.g. remote staff")
+	testing.expect_value(t, job_source_input_placeholder(.Ashby), "Board name, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Greenhouse), "Board name, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Lever), "Board name, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.SmartRecruiters), "Board name, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Workable), "Board name, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Recruitee), "Subdomain, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Pinpoint), "Subdomain, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Careers_URL), "https://company.com/careers")
+	testing.expect_value(t, job_source_input_placeholder(.RSS_Blog), "https://company.com/feed.xml")
+
+	sub_msg, sub_ok := validate_job_source_input(.Pinpoint, "bad.slug")
+	testing.expect(t, !sub_ok)
+	testing.expect_value(t, sub_msg, "Enter just the company subdomain (letters, numbers, hyphens — e.g. acme)")
+
+	ats_msg, ats_ok := validate_job_source_input(.Ashby, "bad/slug")
+	testing.expect(t, !ats_ok)
+	testing.expect_value(t, ats_msg, "Enter just the board name (letters, numbers, hyphens — e.g. acme)")
 }

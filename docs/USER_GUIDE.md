@@ -17,8 +17,8 @@ Once roles appear on your desk, filters and search narrow the queue; if a filter
 You never need to configure tracked sources before searching. Click **Search for Roles** in the Get Started desk, queue header, or Command Palette (`Ctrl+K`) to open the **Search for Roles** modal.
 
 - **Pre-Filled Target Role and Per-Activity Routing:** The search focus input pre-fills from your saved Target Role, and dedicated **Search Model** and **Thinking** selectors let you tune job search reasoning independently from everyday chat.
-- **Live Incremental Role Saving:** During both **AI-Guided Search** (via MCP tools) and **Quick Native Search** (Hacker News, Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, Pinpoint, or public HTTPS careers pages), qualifying roles save and post to your desk immediately as they are verified rather than waiting for the entire sweep to finish. A live progress banner at the top of the desk displays `"Searching for ... · N roles saved"` with a **Stop** button.
-- **No AI Provider Yet:** If no AI provider is configured, the modal shows a 1-click **Connect AI in Settings** button while still letting you run a **Quick Native Search (No AI)** or jump directly into **Scheduled Searches**.
+- **Live Incremental Role Saving:** During both **AI-Guided Search** and **Direct Search (No AI Required)** (Hacker News, Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, Pinpoint, public HTTPS careers pages, or RSS / Blog feeds), qualifying roles save and post to your desk immediately as they are verified rather than waiting for the entire sweep to finish. A live progress banner at the top of the desk displays `"Searching for ... · N roles saved"` with a **Stop** button.
+- **No AI Provider Yet:** If no AI provider is configured, the modal shows a 1-click **Connect AI in Settings** button while still letting you run a **Direct Search (No AI Required)** or jump directly into **Scheduled Searches**.
 - **Six Built-in Agent Workflows:** Ask Avocado follows the embedded playbook across six modes:
   1. **Hunt** (multi-channel discovery across ATS boards, engineering blogs, HN threads, and direct URLs)
   2. **Review** (honest 1-100 fit scoring, career commonality mapping, and gap analysis)
@@ -57,10 +57,10 @@ Use the **Wildcard Blocklist** (**Search for Roles -> Instructions & Blocklist**
 Tracked Sources are completely optional. Open **Search for Roles -> Tracked Sources** (or **Private & Local -> Discovery & Taste -> Manage Search, Blocklist & Sources**) to add recurring boards:
 
 - **Ashby**, **Greenhouse**, **Lever**, **SmartRecruiters**, **Workable**, **Recruitee**, **Pinpoint** (by board or subdomain slug)
-- **HN Algolia** (by search query)
+- **Hacker News** (by search query)
 - **Careers URL** or **RSS / Blog** (by public HTTPS URL)
 
-You can toggle individual sources on or off, delete them, or click **Run All Saved Sources** to sweep every enabled source in one background pass. Each successful sweep records `last_posting_count` per source and automatically skips roles under active rejection or closed cooldown in your profile's discovery memory.
+You can toggle individual sources on or off, delete them, or click **Run All Saved Sources** to sweep every enabled source in one background pass. Each successful sweep records the posting count per source and automatically skips roles under active rejection or closed cooldown in your profile's discovery memory.
 
 ## 6. Adding and Importing Roles by URL
 
@@ -75,7 +75,7 @@ Click **+ Add Role** in the top header (or **Add / Import URL** on the Get Start
 
 Working Avocado imports trackers from `.csv`, `.tsv`, `.xlsx`, and `.json` files without burning per-row LLM tokens:
 
-- **UI Import:** Click **Import CSV / XLSX** (Get Started desk, Private & Local -> Portability & Sync, or `Ctrl+K`) and select your file. Standard CSVs parse natively; `.tsv`, `.xlsx`, and arbitrary column layouts use the bundled Python 3 stdlib converter (`scripts/import_spreadsheet.py`) with automatic header detection.
+- **UI Import:** Click **Import CSV / XLSX** (Get Started desk, Private & Local -> Portability & Backups, or `Ctrl+K`) and select your file. Standard CSVs parse natively; `.tsv`, `.xlsx`, and arbitrary column layouts use the bundled Python 3 stdlib converter (`scripts/import_spreadsheet.py`) with automatic header detection.
 - **AI Two-Step Import:** Tell Ask Avocado the path to a spreadsheet and it runs:
   1. `inspect_import_file(path, sheet_name?)` — returns only headers, sheet names, row count, up to 5 sample rows, and a suggested column map.
   2. `import_spreadsheet_file(path, column_map_json, sheet_name?)` — converts all rows locally in Python and bulk-inserts them into SQLite with canonical URL deduplication, Wildcard Blocklist filtering, and private notes set to `ai_learn = false`.

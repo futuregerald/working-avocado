@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 import cav "jatelo:cavendish"
 import "jatelo:db"
+import "jatelo:render"
 import "jatelo:scene"
 import "jatelo:ui"
 import "../ai"
@@ -86,6 +87,20 @@ on_add_role_save_click :: proc(user: rawptr) {
 	_ = app_state_save_add_role_modal(st)
 }
 
+@(private="package")
+add_role_fetch_status_color :: proc(p: cav.Palette, fetching: bool, is_error: bool, status: string) -> render.Color {
+	if fetching {
+		return p.fg2
+	}
+	if is_error {
+		return p.coral_text
+	}
+	if strings.contains(status, "work-mode wording") {
+		return p.ochre
+	}
+	return p.green_text
+}
+
 build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 	fc := ui.current_ctx()
 	th := cav.use_theme()
@@ -106,10 +121,11 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 
 	status_node: ui.Node
 	if len(st.add_role_fetch_status) > 0 {
+		status_color := add_role_fetch_status_color(p, fetching, st.add_role_fetch_error, st.add_role_fetch_status)
 		status_node = ui.text(
 			st.add_role_fetch_status,
 			wrap = true,
-			st   = ui.Style{font_size = 12.0, color = p.coral_text if st.add_role_fetch_error else p.green_text},
+			st   = ui.Style{font_size = 12.0, color = status_color},
 		)
 	} else {
 		status_node = ui.box()
@@ -149,7 +165,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 				ui.input(
 					st.add_role_company_draft,
 					on_change   = ui.String_Binding{on_change = on_add_role_company_change, user = st},
-					placeholder = "Northstar Cloud",
+					placeholder = "e.g. Acme Health",
 					width       = 254,
 					height      = 32,
 					key         = "add-role-company-input",
@@ -163,7 +179,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 				ui.input(
 					st.add_role_title_draft,
 					on_change   = ui.String_Binding{on_change = on_add_role_title_change, user = st},
-					placeholder = "Director of Engineering",
+					placeholder = "e.g. Senior Operations Manager",
 					width       = 254,
 					height      = 32,
 					key         = "add-role-title-input",
@@ -180,7 +196,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 				ui.input(
 					st.add_role_comp_draft,
 					on_change   = ui.String_Binding{on_change = on_add_role_comp_change, user = st},
-					placeholder = "$280k - $320k",
+					placeholder = "e.g. $110k - $135k",
 					width       = 254,
 					height      = 32,
 					key         = "add-role-comp-input",
@@ -193,7 +209,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 				ui.input(
 					st.add_role_location_draft,
 					on_change   = ui.String_Binding{on_change = on_add_role_location_change, user = st},
-					placeholder = "Remote (US)",
+					placeholder = "e.g. Remote or Austin, TX",
 					width       = 254,
 					height      = 32,
 					key         = "add-role-location-input",
@@ -490,19 +506,68 @@ on_find_src_label_change :: proc(val: string, user: rawptr) {
 }
 
 @(private="package")
+find_roles_channel_kind :: proc(idx: int) -> model.Job_Source_Kind {
+	switch idx {
+	case 1: return .Ashby
+	case 2: return .Greenhouse
+	case 3: return .Lever
+	case 4: return .SmartRecruiters
+	case 5: return .Workable
+	case 6: return .Recruitee
+	case 7: return .Pinpoint
+	case 8: return .Careers_URL
+	case 9: return .RSS_Blog
+	}
+	return .HN_Algolia
+}
+
+@(private="package")
+find_src_kind_from_idx :: proc(idx: int) -> model.Job_Source_Kind {
+	switch idx {
+	case 1: return .Greenhouse
+	case 2: return .Lever
+	case 3: return .SmartRecruiters
+	case 4: return .Workable
+	case 5: return .Recruitee
+	case 6: return .Pinpoint
+	case 7: return .HN_Algolia
+	case 8: return .Careers_URL
+	case 9: return .RSS_Blog
+	}
+	return .Ashby
+}
+
+@(private="package")
+job_source_input_placeholder :: proc(kind: model.Job_Source_Kind) -> string {
+	switch kind {
+	case .HN_Algolia:
+		return "e.g. remote staff"
+	case .Ashby, .Greenhouse, .Lever, .SmartRecruiters, .Workable:
+		return "Board name, e.g. acme"
+	case .Recruitee, .Pinpoint:
+		return "Subdomain, e.g. acme"
+	case .Careers_URL:
+		return "https://company.com/careers"
+	case .RSS_Blog:
+		return "https://company.com/feed.xml"
+	}
+	return "Board name, e.g. acme"
+}
+
+@(private="package")
 validate_job_source_input :: proc(kind: model.Job_Source_Kind, raw: string) -> (string, bool) {
 	trimmed := strings.trim_space(raw)
 	if len(trimmed) == 0 {
-		return "Enter a board slug, query, or HTTPS URL", false
+		return "Enter a board name, search term, or HTTPS URL", false
 	}
 	#partial switch kind {
 	case .Recruitee, .Pinpoint:
 		if !hunt.validate_subdomain_slug(trimmed) {
-			return "Enter a valid subdomain slug (letters, numbers, hyphens)", false
+			return "Enter just the company subdomain (letters, numbers, hyphens — e.g. acme)", false
 		}
 	case .Ashby, .Greenhouse, .Lever, .SmartRecruiters, .Workable:
 		if !hunt.validate_board_slug(trimmed) {
-			return "Enter a valid ATS board slug", false
+			return "Enter just the board name (letters, numbers, hyphens — e.g. acme)", false
 		}
 	case .Careers_URL, .RSS_Blog:
 		gerr, gmsg, _, _ := ai.validate_web_fetch_url_static(trimmed)
@@ -538,21 +603,10 @@ on_find_src_add_click :: proc(user: rawptr) {
 	if !pok { return }
 	slug := strings.trim_space(st.find_src_slug_draft)
 	if len(slug) == 0 {
-		show_toast(st, "Enter a board slug, query, or HTTPS URL", "", .Info)
+		show_toast(st, "Enter a board name, search term, or HTTPS URL", "", .Info)
 		return
 	}
-	kind := model.Job_Source_Kind.Ashby
-	switch st.find_src_kind_idx {
-	case 1: kind = .Greenhouse
-	case 2: kind = .Lever
-	case 3: kind = .SmartRecruiters
-	case 4: kind = .Workable
-	case 5: kind = .Recruitee
-	case 6: kind = .Pinpoint
-	case 7: kind = .HN_Algolia
-	case 8: kind = .Careers_URL
-	case 9: kind = .RSS_Blog
-	}
+	kind := find_src_kind_from_idx(st.find_src_kind_idx)
 	if vmsg, vok := validate_job_source_input(kind, slug); !vok {
 		show_toast(st, vmsg, "", .Warning)
 		return
@@ -710,7 +764,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 		search_t_opts := thinking_options_for_state(st, st.settings.search_thinking_level, context.temp_allocator)
 
 		agent_hdr_items := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
-		append(&agent_hdr_items, ui.text("AI-Guided Multi-Channel Search", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}))
+		append(&agent_hdr_items, ui.text("AI-Guided Search", st = ui.Style{font_size = 13.5, font_id = fnt_bold, color = p.fg}))
 		append(&agent_hdr_items, ui.flex_spacer())
 		if len(saved_target) > 0 {
 			capped_target := saved_target
@@ -795,7 +849,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 						ui.input(
 							st.find_roles_target_draft,
 							on_change   = ui.String_Binding{on_change = on_find_roles_target_change, user = st},
-							placeholder = "Search term, board name, or https:// careers link",
+							placeholder = job_source_input_placeholder(find_roles_channel_kind(st.find_roles_channel_idx)),
 							width       = 242,
 							height      = 32,
 							key         = "find-roles-target-input",
@@ -1017,7 +1071,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 						ui.input(
 							st.find_src_slug_draft,
 							on_change   = ui.String_Binding{on_change = on_find_src_slug_change, user = st},
-							placeholder = "Board name, search term, or https:// link",
+							placeholder = job_source_input_placeholder(find_src_kind_from_idx(st.find_src_kind_idx)),
 							width       = 170,
 							height      = 32,
 							key         = "find-src-slug-input",

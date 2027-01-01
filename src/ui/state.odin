@@ -2483,21 +2483,10 @@ app_state_run_adhoc_native_search :: proc(st: ^App_State) -> bool {
 	}
 	target := strings.trim_space(st.find_roles_target_draft)
 	if len(target) == 0 {
-		show_toast(st, "Enter a query, board slug, or HTTPS URL", "", .Info)
+		show_toast(st, "Enter a search term, board name, or HTTPS URL", "", .Info)
 		return false
 	}
-	kind := model.Job_Source_Kind.HN_Algolia
-	switch st.find_roles_channel_idx {
-	case 1: kind = .Ashby
-	case 2: kind = .Greenhouse
-	case 3: kind = .Lever
-	case 4: kind = .SmartRecruiters
-	case 5: kind = .Workable
-	case 6: kind = .Recruitee
-	case 7: kind = .Pinpoint
-	case 8: kind = .Careers_URL
-	case 9: kind = .RSS_Blog
-	}
+	kind := find_roles_channel_kind(st.find_roles_channel_idx)
 	if vmsg, vok := validate_job_source_input(kind, target); !vok {
 		show_toast(st, vmsg, "", .Warning)
 		return false
@@ -3769,7 +3758,7 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				set_owned_str(&st.add_role_fetch_status, "This site showed a verification gate; enter fields manually below.", st.allocator)
 			} else if outcome.role.is_closed {
 				st.add_role_fetch_error = true
-				set_owned_str(&st.add_role_fetch_status, "This posting appears closed; review before saving.", st.allocator)
+				set_owned_str(&st.add_role_fetch_status, "This posting appears closed; confirm on the company site or enter details manually.", st.allocator)
 			} else if outcome.role.needs_browser {
 				st.add_role_fetch_error = true
 				set_owned_str(&st.add_role_fetch_status, "This page requires a browser to load; enter fields manually below.", st.allocator)
@@ -3789,7 +3778,7 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				}
 				if len(strings.trim_space(outcome.role.hybrid_warnings)) > 0 {
 					st.add_role_fetch_error = false
-					set_owned_str(&st.add_role_fetch_status, fmt.tprintf("Prefilled from URL. Note: %s", outcome.role.hybrid_warnings), st.allocator)
+					set_owned_str(&st.add_role_fetch_status, fmt.tprintf("Prefilled from URL — check work-mode wording (%s).", outcome.role.hybrid_warnings), st.allocator)
 				} else {
 					st.add_role_fetch_error = false
 					set_owned_str(&st.add_role_fetch_status, "Prefilled from URL. Review fields and click Save Role.", st.allocator)
