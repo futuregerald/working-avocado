@@ -346,7 +346,7 @@ test_new_native_tools_url_import_spreadsheet_and_stale_audit :: proc(t: ^testing
 	jnet.mock_on(
 		&mock_http,
 		.Get,
-		"https://boards-api.greenhouse.io/v1/boards/sequoia-cloud/jobs/8812?content=true",
+		"https://boards-api.greenhouse.io/v1/boards/sequoia-cloud/jobs/8812?content=true&pay_transparency=true",
 		200,
 		`{"id":8812,"title":"Director of Platform Engineering","absolute_url":"https://boards.greenhouse.io/sequoia-cloud/jobs/8812","location":{"name":"Remote (US)"},"content":"<p>Lead platform engineering. Salary $290,000 - $340,000.</p><h2>Requirements</h2><ul><li>10+ years distributed systems</li></ul>"}`,
 	)

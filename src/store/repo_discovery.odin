@@ -1,5 +1,6 @@
 package wa_store
 
+import "core:fmt"
 import "core:mem"
 import "core:strings"
 import "jatelo:db"
@@ -8,16 +9,44 @@ import "../sys"
 
 @(private="file")
 Job_Source_Row :: struct {
-	id:              i64,
-	profile_id:      i64,
-	kind:            string,
-	slug_or_url:     string,
-	label:           string,
-	enabled:         bool,
-	auto_discovered: bool,
-	last_checked_at: string,
-	last_error:      string,
-	created_at:      string,
+	id:                 i64,
+	profile_id:         i64,
+	kind:               string,
+	slug_or_url:        string,
+	label:              string,
+	enabled:            bool,
+	auto_discovered:    bool,
+	last_checked_at:    string,
+	last_error:         string,
+	last_posting_count: int,
+	created_at:         string,
+}
+
+@(private="file")
+job_sources_from_rows :: proc(rows: []Job_Source_Row, allocator: mem.Allocator) -> []model.Job_Source {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]model.Job_Source, len(rows), allocator)
+	for r, i in rows {
+		k := model.job_source_kind_from_label(r.kind)
+		if len(r.kind) > 0 { delete(r.kind, allocator) }
+		out[i] = model.Job_Source{
+			id                 = r.id,
+			profile_id         = r.profile_id,
+			kind               = k,
+			slug_or_url        = r.slug_or_url,
+			label              = r.label,
+			enabled            = r.enabled,
+			auto_discovered    = r.auto_discovered,
+			last_checked_at    = r.last_checked_at,
+			last_error         = r.last_error,
+			last_posting_count = r.last_posting_count,
+			created_at         = r.created_at,
+		}
+	}
+	delete(rows, allocator)
+	return out
 }
 
 list_job_sources :: proc(
@@ -29,35 +58,17 @@ list_job_sources :: proc(
 	if s == nil || s.conn == nil {
 		return nil, db.make_error(.Closed, "store is closed")
 	}
-	sql := `SELECT id, profile_id, kind, slug_or_url, label, enabled, auto_discovered, last_checked_at, last_error, created_at
+	sql := `SELECT id, profile_id, kind, slug_or_url, label, enabled, auto_discovered, last_checked_at, last_error, last_posting_count, created_at
 		FROM job_sources WHERE profile_id = ? ORDER BY enabled DESC, id ASC`
 	if enabled_only {
-		sql = `SELECT id, profile_id, kind, slug_or_url, label, enabled, auto_discovered, last_checked_at, last_error, created_at
+		sql = `SELECT id, profile_id, kind, slug_or_url, label, enabled, auto_discovered, last_checked_at, last_error, last_posting_count, created_at
 			FROM job_sources WHERE profile_id = ? AND enabled = 1 ORDER BY id ASC`
 	}
 	rows, err := db.query(Job_Source_Row, s.conn, sql, db.arg(profile_id), allocator = allocator)
 	if !db.error_ok(err) || len(rows) == 0 {
 		return nil, err
 	}
-	out := make([]model.Job_Source, len(rows), allocator)
-	for r, i in rows {
-		k := model.job_source_kind_from_label(r.kind)
-		if len(r.kind) > 0 { delete(r.kind, allocator) }
-		out[i] = model.Job_Source{
-			id              = r.id,
-			profile_id      = r.profile_id,
-			kind            = k,
-			slug_or_url     = r.slug_or_url,
-			label           = r.label,
-			enabled         = r.enabled,
-			auto_discovered = r.auto_discovered,
-			last_checked_at = r.last_checked_at,
-			last_error      = r.last_error,
-			created_at      = r.created_at,
-		}
-	}
-	delete(rows, allocator)
-	return out, {}
+	return job_sources_from_rows(rows, allocator), {}
 }
 
 @(private="package")
@@ -158,8 +169,9 @@ upsert_job_source :: proc(
 }
 
 Source_Status_Update :: struct {
-	source_id:  i64,
-	last_error: string,
+	source_id:     i64,
+	last_error:    string,
+	posting_count: int,
 }
 
 @(private="file")
@@ -196,15 +208,28 @@ apply_hunt_batch :: proc(
 			if su.source_id <= 0 {
 				continue
 			}
-			_, uerr := db.exec(
-				c,
-				"UPDATE job_sources SET last_checked_at = datetime('now'), last_error = ? WHERE id = ? AND profile_id = ?",
-				db.arg(su.last_error),
-				db.arg(su.source_id),
-				db.arg(p.profile_id),
-			)
-			if !db.error_ok(uerr) {
-				return uerr
+			if len(su.last_error) == 0 {
+				_, uerr := db.exec(
+					c,
+					"UPDATE job_sources SET last_checked_at = datetime('now'), last_error = '', last_posting_count = ? WHERE id = ? AND profile_id = ?",
+					db.arg(max(0, su.posting_count)),
+					db.arg(su.source_id),
+					db.arg(p.profile_id),
+				)
+				if !db.error_ok(uerr) {
+					return uerr
+				}
+			} else {
+				_, uerr := db.exec(
+					c,
+					"UPDATE job_sources SET last_checked_at = datetime('now'), last_error = ? WHERE id = ? AND profile_id = ?",
+					db.arg(su.last_error),
+					db.arg(su.source_id),
+					db.arg(p.profile_id),
+				)
+				if !db.error_ok(uerr) {
+					return uerr
+				}
 			}
 		}
 		for ns in p.discovered_sources {
@@ -773,4 +798,743 @@ delete_blocklist_rule :: proc(s: ^Store, profile_id: i64, rule_id: i64) -> db.Er
 		return db.make_error(.Not_Found, "blocklist rule not found in profile")
 	}
 	return {}
+}
+
+@(private="file")
+Discovery_Lead_Row :: struct {
+	id:                  i64,
+	profile_id:          i64,
+	lead_key:            string,
+	channel:             string,
+	source:              string,
+	title:               string,
+	url:                 string,
+	summary:             string,
+	companies_mentioned: string,
+	checked_at:          string,
+}
+
+@(private="file")
+Discovery_Memory_Row :: struct {
+	id:            i64,
+	profile_id:    i64,
+	canonical_key: string,
+	company:       string,
+	title:         string,
+	url:           string,
+	status:        string,
+	reason:        string,
+	recheck_after: string,
+	evaluated_at:  string,
+	created_at:    string,
+}
+
+Discovery_Memory_Search_Result :: struct {
+	leads:         []model.Discovery_Lead,
+	memory_roles:  []model.Discovery_Memory_Entry,
+	tracked_roles: []model.Role,
+}
+
+destroy_discovery_memory_search_result :: proc(r: ^Discovery_Memory_Search_Result, alloc := context.allocator) {
+	if r == nil {
+		return
+	}
+	for i in 0 ..< len(r.leads) {
+		model.destroy_discovery_lead(&r.leads[i], alloc)
+	}
+	if len(r.leads) > 0 { delete(r.leads, alloc) }
+	r.leads = nil
+	for i in 0 ..< len(r.memory_roles) {
+		model.destroy_discovery_memory_entry(&r.memory_roles[i], alloc)
+	}
+	if len(r.memory_roles) > 0 { delete(r.memory_roles, alloc) }
+	r.memory_roles = nil
+	for i in 0 ..< len(r.tracked_roles) {
+		model.destroy_role(&r.tracked_roles[i], alloc)
+	}
+	if len(r.tracked_roles) > 0 { delete(r.tracked_roles, alloc) }
+	r.tracked_roles = nil
+}
+
+@(private="package")
+upsert_discovery_lead_locked :: proc(
+	c: ^db.DB,
+	profile_id: i64,
+	lead: model.Discovery_Lead,
+	preserve_timestamps := false,
+) -> (i64, bool, db.Error) {
+	raw_url := strings.trim_space(lead.url)
+	canon_url := ""
+	if len(raw_url) > 0 {
+		if !sys.validate_external_url(raw_url) {
+			return 0, false, db.make_error(.Invalid_Arg, "discovery lead url must be valid http(s) url")
+		}
+		canon_url = model.canonicalize_job_url(raw_url, context.temp_allocator)
+	}
+	channel := strings.trim_space(lead.channel)
+	source := strings.trim_space(lead.source)
+	title := strings.trim_space(lead.title)
+	summary := strings.trim_space(lead.summary)
+	companies := strings.trim_space(lead.companies_mentioned)
+	lead_key := strings.to_lower(strings.trim_space(lead.lead_key), context.temp_allocator)
+	if len(lead_key) == 0 {
+		if len(canon_url) > 0 {
+			lead_key = strings.to_lower(canon_url, context.temp_allocator)
+		} else if len(title) > 0 {
+			lead_key = strings.to_lower(fmt.tprintf("%s|%s", channel, title), context.temp_allocator)
+		}
+	}
+	if len(lead_key) == 0 || len(lead_key) > 1024 || sys.has_control_bytes(lead_key) || sys.has_control_bytes(channel) || sys.has_control_bytes(source) {
+		return 0, false, db.make_error(.Invalid_Arg, "discovery lead key or metadata invalid")
+	}
+
+	existing_id, found, qerr := db.query_one(
+		i64,
+		c,
+		"SELECT id FROM discovery_leads WHERE profile_id = ? AND lead_key = ? LIMIT 1",
+		db.arg(profile_id),
+		db.arg(lead_key),
+	)
+	if !db.error_ok(qerr) {
+		return 0, false, qerr
+	}
+
+	ts_checked := strings.trim_space(lead.checked_at) if preserve_timestamps else ""
+	if found {
+		if len(ts_checked) > 0 {
+			_, uerr := db.exec(
+				c,
+				`UPDATE discovery_leads
+				 SET channel = ?, source = ?, title = ?, url = ?, summary = ?, companies_mentioned = ?, checked_at = ?
+				 WHERE id = ? AND profile_id = ?`,
+				db.arg(channel),
+				db.arg(source),
+				db.arg(title),
+				db.arg(canon_url),
+				db.arg(summary),
+				db.arg(companies),
+				db.arg(ts_checked),
+				db.arg(existing_id),
+				db.arg(profile_id),
+			)
+			if !db.error_ok(uerr) {
+				return 0, false, uerr
+			}
+		} else {
+			_, uerr := db.exec(
+				c,
+				`UPDATE discovery_leads
+				 SET channel = ?, source = ?, title = ?, url = ?, summary = ?, companies_mentioned = ?, checked_at = datetime('now')
+				 WHERE id = ? AND profile_id = ?`,
+				db.arg(channel),
+				db.arg(source),
+				db.arg(title),
+				db.arg(canon_url),
+				db.arg(summary),
+				db.arg(companies),
+				db.arg(existing_id),
+				db.arg(profile_id),
+			)
+			if !db.error_ok(uerr) {
+				return 0, false, uerr
+			}
+		}
+		return existing_id, false, {}
+	}
+
+	if len(ts_checked) > 0 {
+		res, ierr := db.exec(
+			c,
+			`INSERT INTO discovery_leads(profile_id, lead_key, channel, source, title, url, summary, companies_mentioned, checked_at)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			db.arg(profile_id),
+			db.arg(lead_key),
+			db.arg(channel),
+			db.arg(source),
+			db.arg(title),
+			db.arg(canon_url),
+			db.arg(summary),
+			db.arg(companies),
+			db.arg(ts_checked),
+		)
+		if !db.error_ok(ierr) {
+			return 0, false, ierr
+		}
+		return res.last_insert_rowid, true, {}
+	}
+	res, ierr := db.exec(
+		c,
+		`INSERT INTO discovery_leads(profile_id, lead_key, channel, source, title, url, summary, companies_mentioned, checked_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+		db.arg(profile_id),
+		db.arg(lead_key),
+		db.arg(channel),
+		db.arg(source),
+		db.arg(title),
+		db.arg(canon_url),
+		db.arg(summary),
+		db.arg(companies),
+	)
+	if !db.error_ok(ierr) {
+		return 0, false, ierr
+	}
+	return res.last_insert_rowid, true, {}
+}
+
+@(private="file")
+Upsert_Discovery_Lead_Ctx :: struct {
+	profile_id:   i64,
+	lead:         model.Discovery_Lead,
+	out_id:       i64,
+	inserted_new: bool,
+}
+
+upsert_discovery_lead :: proc(
+	s: ^Store,
+	profile_id: i64,
+	lead: model.Discovery_Lead,
+) -> (i64, bool, db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, false, db.make_error(.Closed, "store is closed")
+	}
+	ctx := Upsert_Discovery_Lead_Ctx{
+		profile_id = profile_id,
+		lead       = lead,
+	}
+	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Upsert_Discovery_Lead_Ctx)u
+		oid, ins, uerr := upsert_discovery_lead_locked(c, p.profile_id, p.lead, false)
+		p.out_id = oid
+		p.inserted_new = ins
+		return uerr
+	})
+	return ctx.out_id, ctx.inserted_new, err
+}
+
+@(private="package")
+upsert_discovery_memory_locked :: proc(
+	c: ^db.DB,
+	profile_id: i64,
+	entry: model.Discovery_Memory_Entry,
+	recheck_days: int = 0,
+	preserve_timestamps := false,
+) -> (i64, bool, db.Error) {
+	company := strings.trim_space(entry.company)
+	title := strings.trim_space(entry.title)
+	reason := strings.trim_space(entry.reason)
+	raw_url := strings.trim_space(entry.url)
+	canon_url := ""
+	if len(raw_url) > 0 {
+		if !sys.validate_external_url(raw_url) {
+			return 0, false, db.make_error(.Invalid_Arg, "discovery memory url must be valid http(s) url")
+		}
+		canon_url = model.canonicalize_job_url(raw_url, context.temp_allocator)
+	}
+
+	canon_key := ""
+	if len(canon_url) > 0 {
+		canon_key = canon_url
+	} else if len(company) > 0 && len(title) > 0 {
+		canon_key = strings.to_lower(fmt.tprintf("%s|%s", company, title), context.temp_allocator)
+	} else if len(strings.trim_space(entry.canonical_key)) > 0 {
+		canon_key = strings.to_lower(strings.trim_space(entry.canonical_key), context.temp_allocator)
+	}
+	if len(canon_key) == 0 || len(canon_key) > 1024 || sys.has_control_bytes(canon_key) || sys.has_control_bytes(company) || sys.has_control_bytes(title) {
+		return 0, false, db.make_error(.Invalid_Arg, "discovery memory requires valid url or company and title")
+	}
+
+	status_lbl := model.discovery_memory_status_label(entry.status)
+	existing_id, found, qerr := db.query_one(
+		i64,
+		c,
+		"SELECT id FROM discovery_memory WHERE profile_id = ? AND canonical_key = ? LIMIT 1",
+		db.arg(profile_id),
+		db.arg(canon_key),
+	)
+	if !db.error_ok(qerr) {
+		return 0, false, qerr
+	}
+
+	if preserve_timestamps {
+		ts_recheck := "" if entry.status == .Closed else strings.trim_space(entry.recheck_after)
+		ts_eval := strings.trim_space(entry.evaluated_at)
+		ts_created := strings.trim_space(entry.created_at)
+		if found {
+			_, uerr := db.exec(
+				c,
+				`UPDATE discovery_memory
+				 SET company = ?, title = ?, url = ?, status = ?, reason = ?,
+				     recheck_after = ?,
+				     evaluated_at = CASE WHEN ? != '' THEN ? ELSE datetime('now') END
+				 WHERE id = ? AND profile_id = ?`,
+				db.arg(company),
+				db.arg(title),
+				db.arg(canon_url),
+				db.arg(status_lbl),
+				db.arg(reason),
+				db.arg(ts_recheck),
+				db.arg(ts_eval),
+				db.arg(ts_eval),
+				db.arg(existing_id),
+				db.arg(profile_id),
+			)
+			if !db.error_ok(uerr) {
+				return 0, false, uerr
+			}
+			return existing_id, false, {}
+		}
+		res, ierr := db.exec(
+			c,
+			`INSERT INTO discovery_memory(profile_id, canonical_key, company, title, url, status, reason, recheck_after, evaluated_at, created_at)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?,
+			        CASE WHEN ? != '' THEN ? ELSE datetime('now') END,
+			        CASE WHEN ? != '' THEN ? ELSE datetime('now') END)`,
+			db.arg(profile_id),
+			db.arg(canon_key),
+			db.arg(company),
+			db.arg(title),
+			db.arg(canon_url),
+			db.arg(status_lbl),
+			db.arg(reason),
+			db.arg(ts_recheck),
+			db.arg(ts_eval),
+			db.arg(ts_eval),
+			db.arg(ts_created),
+			db.arg(ts_created),
+		)
+		if !db.error_ok(ierr) {
+			return 0, false, ierr
+		}
+		return res.last_insert_rowid, true, {}
+	}
+
+	eff_days := 0
+	if entry.status != .Closed {
+		if recheck_days <= 0 {
+			eff_days = 30 if entry.status == .Rejected else 14
+		} else {
+			eff_days = clamp(recheck_days, 1, 365)
+		}
+	}
+
+	if found {
+		if entry.status == .Closed {
+			_, uerr := db.exec(
+				c,
+				`UPDATE discovery_memory
+				 SET company = ?, title = ?, url = ?, status = ?, reason = ?, recheck_after = '', evaluated_at = datetime('now')
+				 WHERE id = ? AND profile_id = ?`,
+				db.arg(company),
+				db.arg(title),
+				db.arg(canon_url),
+				db.arg(status_lbl),
+				db.arg(reason),
+				db.arg(existing_id),
+				db.arg(profile_id),
+			)
+			if !db.error_ok(uerr) {
+				return 0, false, uerr
+			}
+		} else {
+			_, uerr := db.exec(
+				c,
+				`UPDATE discovery_memory
+				 SET company = ?, title = ?, url = ?, status = ?, reason = ?,
+				     recheck_after = datetime('now', '+' || ? || ' days'),
+				     evaluated_at = datetime('now')
+				 WHERE id = ? AND profile_id = ?`,
+				db.arg(company),
+				db.arg(title),
+				db.arg(canon_url),
+				db.arg(status_lbl),
+				db.arg(reason),
+				db.arg(eff_days),
+				db.arg(existing_id),
+				db.arg(profile_id),
+			)
+			if !db.error_ok(uerr) {
+				return 0, false, uerr
+			}
+		}
+		return existing_id, false, {}
+	}
+
+	if entry.status == .Closed {
+		res, ierr := db.exec(
+			c,
+			`INSERT INTO discovery_memory(profile_id, canonical_key, company, title, url, status, reason, recheck_after, evaluated_at, created_at)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, '', datetime('now'), datetime('now'))`,
+			db.arg(profile_id),
+			db.arg(canon_key),
+			db.arg(company),
+			db.arg(title),
+			db.arg(canon_url),
+			db.arg(status_lbl),
+			db.arg(reason),
+		)
+		if !db.error_ok(ierr) {
+			return 0, false, ierr
+		}
+		return res.last_insert_rowid, true, {}
+	}
+
+	res, ierr := db.exec(
+		c,
+		`INSERT INTO discovery_memory(profile_id, canonical_key, company, title, url, status, reason, recheck_after, evaluated_at, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, datetime('now', '+' || ? || ' days'), datetime('now'), datetime('now'))`,
+		db.arg(profile_id),
+		db.arg(canon_key),
+		db.arg(company),
+		db.arg(title),
+		db.arg(canon_url),
+		db.arg(status_lbl),
+		db.arg(reason),
+		db.arg(eff_days),
+	)
+	if !db.error_ok(ierr) {
+		return 0, false, ierr
+	}
+	return res.last_insert_rowid, true, {}
+}
+
+@(private="file")
+Upsert_Discovery_Memory_Ctx :: struct {
+	profile_id:   i64,
+	entry:        model.Discovery_Memory_Entry,
+	recheck_days: int,
+	out_id:       i64,
+	inserted_new: bool,
+}
+
+upsert_discovery_memory :: proc(
+	s: ^Store,
+	profile_id: i64,
+	entry: model.Discovery_Memory_Entry,
+	recheck_days: int = 0,
+) -> (i64, bool, db.Error) {
+	if s == nil || s.conn == nil {
+		return 0, false, db.make_error(.Closed, "store is closed")
+	}
+	ctx := Upsert_Discovery_Memory_Ctx{
+		profile_id   = profile_id,
+		entry        = entry,
+		recheck_days = recheck_days,
+	}
+	err := db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Upsert_Discovery_Memory_Ctx)u
+		oid, ins, uerr := upsert_discovery_memory_locked(c, p.profile_id, p.entry, p.recheck_days, false)
+		p.out_id = oid
+		p.inserted_new = ins
+		return uerr
+	})
+	return ctx.out_id, ctx.inserted_new, err
+}
+
+@(private="file")
+discovery_memory_entries_from_rows :: proc(rows: []Discovery_Memory_Row, allocator: mem.Allocator) -> []model.Discovery_Memory_Entry {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]model.Discovery_Memory_Entry, len(rows), allocator)
+	for r, i in rows {
+		st, _ := model.discovery_memory_status_from_label(r.status)
+		if len(r.status) > 0 { delete(r.status, allocator) }
+		out[i] = model.Discovery_Memory_Entry{
+			id            = r.id,
+			profile_id    = r.profile_id,
+			canonical_key = r.canonical_key,
+			company       = r.company,
+			title         = r.title,
+			url           = r.url,
+			status        = st,
+			reason        = r.reason,
+			recheck_after = r.recheck_after,
+			evaluated_at  = r.evaluated_at,
+			created_at    = r.created_at,
+		}
+	}
+	delete(rows, allocator)
+	return out
+}
+
+search_discovery_memory :: proc(
+	s: ^Store,
+	profile_id: i64,
+	query: string,
+	limit: int = 25,
+	allocator := context.allocator,
+) -> (Discovery_Memory_Search_Result, db.Error) {
+	if s == nil || s.conn == nil {
+		return {}, db.make_error(.Closed, "store is closed")
+	}
+	eff_limit := clamp(limit, 1, 100) if limit > 0 else 25
+	q := strings.trim_space(query)
+	out: Discovery_Memory_Search_Result
+
+	lead_rows: []Discovery_Lead_Row
+	lerr: db.Error
+	if len(q) == 0 {
+		lead_rows, lerr = db.query(
+			Discovery_Lead_Row,
+			s.conn,
+			`SELECT id, profile_id, lead_key, channel, source, title, url, summary, companies_mentioned, checked_at
+			 FROM discovery_leads WHERE profile_id = ? ORDER BY checked_at DESC, id DESC LIMIT ?`,
+			db.arg(profile_id),
+			db.arg(eff_limit),
+			allocator = allocator,
+		)
+	} else {
+		lead_rows, lerr = db.query(
+			Discovery_Lead_Row,
+			s.conn,
+			`SELECT id, profile_id, lead_key, channel, source, title, url, summary, companies_mentioned, checked_at
+			 FROM discovery_leads
+			 WHERE profile_id = ?
+			   AND (INSTR(LOWER(lead_key), LOWER(?)) > 0
+			     OR INSTR(LOWER(channel), LOWER(?)) > 0
+			     OR INSTR(LOWER(source), LOWER(?)) > 0
+			     OR INSTR(LOWER(title), LOWER(?)) > 0
+			     OR INSTR(LOWER(url), LOWER(?)) > 0
+			     OR INSTR(LOWER(summary), LOWER(?)) > 0
+			     OR INSTR(LOWER(companies_mentioned), LOWER(?)) > 0)
+			 ORDER BY checked_at DESC, id DESC LIMIT ?`,
+			db.arg(profile_id),
+			db.arg(q),
+			db.arg(q),
+			db.arg(q),
+			db.arg(q),
+			db.arg(q),
+			db.arg(q),
+			db.arg(q),
+			db.arg(eff_limit),
+			allocator = allocator,
+		)
+	}
+	if !db.error_ok(lerr) {
+		return {}, lerr
+	}
+	if len(lead_rows) > 0 {
+		leads := make([]model.Discovery_Lead, len(lead_rows), allocator)
+		for r, i in lead_rows {
+			leads[i] = model.Discovery_Lead{
+				id                  = r.id,
+				profile_id          = r.profile_id,
+				lead_key            = r.lead_key,
+				channel             = r.channel,
+				source              = r.source,
+				title               = r.title,
+				url                 = r.url,
+				summary             = r.summary,
+				companies_mentioned = r.companies_mentioned,
+				checked_at          = r.checked_at,
+			}
+		}
+		delete(lead_rows, allocator)
+		out.leads = leads
+	}
+
+	mem_rows: []Discovery_Memory_Row
+	merr: db.Error
+	if len(q) == 0 {
+		mem_rows, merr = db.query(
+			Discovery_Memory_Row,
+			s.conn,
+			`SELECT id, profile_id, canonical_key, company, title, url, status, reason, recheck_after, evaluated_at, created_at
+			 FROM discovery_memory WHERE profile_id = ? ORDER BY evaluated_at DESC, id DESC LIMIT ?`,
+			db.arg(profile_id),
+			db.arg(eff_limit),
+			allocator = allocator,
+		)
+	} else {
+		mem_rows, merr = db.query(
+			Discovery_Memory_Row,
+			s.conn,
+			`SELECT id, profile_id, canonical_key, company, title, url, status, reason, recheck_after, evaluated_at, created_at
+			 FROM discovery_memory
+			 WHERE profile_id = ?
+			   AND (INSTR(LOWER(canonical_key), LOWER(?)) > 0
+			     OR INSTR(LOWER(company), LOWER(?)) > 0
+			     OR INSTR(LOWER(title), LOWER(?)) > 0
+			     OR INSTR(LOWER(url), LOWER(?)) > 0
+			     OR INSTR(LOWER(reason), LOWER(?)) > 0
+			     OR INSTR(LOWER(status), LOWER(?)) > 0)
+			 ORDER BY evaluated_at DESC, id DESC LIMIT ?`,
+			db.arg(profile_id),
+			db.arg(q),
+			db.arg(q),
+			db.arg(q),
+			db.arg(q),
+			db.arg(q),
+			db.arg(q),
+			db.arg(eff_limit),
+			allocator = allocator,
+		)
+	}
+	if !db.error_ok(merr) {
+		destroy_discovery_memory_search_result(&out, allocator)
+		return {}, merr
+	}
+	out.memory_roles = discovery_memory_entries_from_rows(mem_rows, allocator)
+
+	role_rows: []Role_Row
+	rerr: db.Error
+	if len(q) == 0 {
+		role_rows, rerr = db.query(
+			Role_Row,
+			s.conn,
+			"SELECT " + ROLE_SELECT_COLS + " FROM roles r WHERE r.profile_id = ? ORDER BY r.id DESC LIMIT ?",
+			db.arg(profile_id),
+			db.arg(eff_limit),
+			allocator = allocator,
+		)
+	} else {
+		role_rows, rerr = db.query(
+			Role_Row,
+			s.conn,
+			"SELECT " + ROLE_SELECT_COLS + ` FROM roles r
+			 WHERE r.profile_id = ?
+			   AND (INSTR(LOWER(r.company), LOWER(?)) > 0
+			     OR INSTR(LOWER(r.title), LOWER(?)) > 0
+			     OR INSTR(LOWER(r.apply_url), LOWER(?)) > 0
+			     OR INSTR(LOWER(r.source), LOWER(?)) > 0)
+			 ORDER BY r.id DESC LIMIT ?`,
+			db.arg(profile_id),
+			db.arg(q),
+			db.arg(q),
+			db.arg(q),
+			db.arg(q),
+			db.arg(eff_limit),
+			allocator = allocator,
+		)
+	}
+	if !db.error_ok(rerr) {
+		destroy_discovery_memory_search_result(&out, allocator)
+		return {}, rerr
+	}
+	if len(role_rows) > 0 {
+		roles := make([]model.Role, len(role_rows), allocator)
+		for &rr, i in role_rows {
+			roles[i] = role_from_row(&rr, allocator)
+		}
+		delete(role_rows, allocator)
+		out.tracked_roles = roles
+	}
+
+	return out, {}
+}
+
+@(private="file")
+Suppressed_Memory_Row :: struct {
+	canonical_key: string,
+	company:       string,
+	title:         string,
+	url:           string,
+}
+
+list_active_suppressed_memory :: proc(
+	s: ^Store,
+	profile_id: i64,
+	allocator := context.allocator,
+) -> (urls: []string, keys: []string, err: db.Error) {
+	if s == nil || s.conn == nil {
+		return nil, nil, db.make_error(.Closed, "store is closed")
+	}
+	rows, qerr := db.query(
+		Suppressed_Memory_Row,
+		s.conn,
+		`SELECT canonical_key, company, title, url
+		 FROM discovery_memory
+		 WHERE profile_id = ?
+		   AND (status = 'closed' OR (status = 'rejected' AND (recheck_after = '' OR recheck_after > datetime('now'))))`,
+		db.arg(profile_id),
+		allocator = context.temp_allocator,
+	)
+	if !db.error_ok(qerr) || len(rows) == 0 {
+		return nil, nil, qerr
+	}
+	defer db.free_rows(Suppressed_Memory_Row, rows, context.temp_allocator)
+
+	u_list := make([dynamic]string, 0, len(rows), allocator)
+	k_list := make([dynamic]string, 0, len(rows), allocator)
+	for r in rows {
+		cu := model.canonicalize_job_url(r.url, context.temp_allocator)
+		if len(cu) > 0 {
+			append(&u_list, strings.clone(cu, allocator))
+		}
+		comp := strings.trim_space(r.company)
+		tit := strings.trim_space(r.title)
+		if len(comp) > 0 && len(tit) > 0 {
+			append(&k_list, strings.to_lower(fmt.tprintf("%s|%s", comp, tit), allocator))
+		} else if len(r.canonical_key) > 0 && !strings.contains(r.canonical_key, "://") {
+			append(&k_list, strings.to_lower(strings.trim_space(r.canonical_key), allocator))
+		}
+	}
+	if len(u_list) == 0 { delete(u_list) }
+	if len(k_list) == 0 { delete(k_list) }
+	return u_list[:] if len(u_list) > 0 else nil, k_list[:] if len(k_list) > 0 else nil, {}
+}
+
+list_due_held_memory :: proc(
+	s: ^Store,
+	profile_id: i64,
+	limit: int = 25,
+	allocator := context.allocator,
+) -> ([]model.Discovery_Memory_Entry, db.Error) {
+	if s == nil || s.conn == nil {
+		return nil, db.make_error(.Closed, "store is closed")
+	}
+	eff_limit := clamp(limit, 1, 100) if limit > 0 else 25
+	rows, err := db.query(
+		Discovery_Memory_Row,
+		s.conn,
+		`SELECT id, profile_id, canonical_key, company, title, url, status, reason, recheck_after, evaluated_at, created_at
+		 FROM discovery_memory
+		 WHERE profile_id = ?
+		   AND status IN ('held_reach', 'held_runner_up')
+		   AND recheck_after != ''
+		   AND recheck_after <= datetime('now')
+		 ORDER BY recheck_after ASC, id ASC
+		 LIMIT ?`,
+		db.arg(profile_id),
+		db.arg(eff_limit),
+		allocator = allocator,
+	)
+	if !db.error_ok(err) {
+		return nil, err
+	}
+	return discovery_memory_entries_from_rows(rows, allocator), {}
+}
+
+list_due_careers_sources :: proc(
+	s: ^Store,
+	profile_id: i64,
+	days: int = 7,
+	limit: int = 25,
+	allocator := context.allocator,
+) -> ([]model.Job_Source, db.Error) {
+	if s == nil || s.conn == nil {
+		return nil, db.make_error(.Closed, "store is closed")
+	}
+	eff_days := clamp(days, 1, 365) if days > 0 else 7
+	eff_limit := clamp(limit, 1, 100) if limit > 0 else 25
+	rows, err := db.query(
+		Job_Source_Row,
+		s.conn,
+		`SELECT id, profile_id, kind, slug_or_url, label, enabled, auto_discovered, last_checked_at, last_error, last_posting_count, created_at
+		 FROM job_sources
+		 WHERE profile_id = ?
+		   AND kind = 'careers_url'
+		   AND enabled = 1
+		   AND (last_checked_at = '' OR last_checked_at < datetime('now', '-' || ? || ' days'))
+		 ORDER BY last_checked_at ASC, id ASC
+		 LIMIT ?`,
+		db.arg(profile_id),
+		db.arg(eff_days),
+		db.arg(eff_limit),
+		allocator = allocator,
+	)
+	if !db.error_ok(err) || len(rows) == 0 {
+		return nil, err
+	}
+	return job_sources_from_rows(rows, allocator), {}
 }

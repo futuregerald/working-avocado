@@ -41,12 +41,25 @@ make_canary_snapshot :: proc() -> model.Workspace_Snapshot {
 	}
 	resumes := make([]model.Resume_Record, 1, context.temp_allocator)
 	resumes[0] = model.Resume_Record{label = "Primary", mode = .Paste, body_text = "CANARY_RESUME_9981 Go Kubernetes", is_primary = true}
+	leads := make([]model.Discovery_Lead, 1, context.temp_allocator)
+	leads[0] = model.Discovery_Lead{lead_key = "lead-1", channel = "hn", title = "CANARY_LEAD_8811", checked_at = "2027-01-01 08:00:00"}
+	mem_entries := make([]model.Discovery_Memory_Entry, 1, context.temp_allocator)
+	mem_entries[0] = model.Discovery_Memory_Entry{
+		canonical_key = "northstar|vp eng",
+		company       = "Northstar",
+		title         = "VP Eng",
+		status        = .Held_Reach,
+		reason        = "CANARY_MEM_8822",
+		recheck_after = "2027-01-15 08:00:00",
+	}
 	return model.Workspace_Snapshot{
-		schema_version = 3,
-		exported_at    = "2026-12-29T10:30:00Z",
-		profile        = model.Profile{slug = "devon", display_name = "Devon Park", first_name = "Devon"},
-		resumes        = resumes,
-		roles          = roles,
+		schema_version   = 7,
+		exported_at      = "2026-12-29T10:30:00Z",
+		profile          = model.Profile{slug = "devon", display_name = "Devon Park", first_name = "Devon"},
+		resumes          = resumes,
+		roles            = roles,
+		discovery_leads  = leads,
+		discovery_memory = mem_entries,
 	}
 }
 
@@ -87,6 +100,8 @@ test_wabak_keychain_roundtrip_zero_plaintext_canary_and_perms :: proc(t: ^testin
 	testing.expect(t, !strings.contains(raw_str, "CANARY_RESUME_9981"))
 	testing.expect(t, !strings.contains(raw_str, "CANARY_PRIVATE_NOTE_7742"))
 	testing.expect(t, !strings.contains(raw_str, "CANARY_LETTER_5519"))
+	testing.expect(t, !strings.contains(raw_str, "CANARY_LEAD_8811"))
+	testing.expect(t, !strings.contains(raw_str, "CANARY_MEM_8822"))
 	testing.expect(t, !strings.contains(raw_str, "345678"))
 
 	mode, mok := backup_bundle_key_mode(raw)
@@ -100,6 +115,10 @@ test_wabak_keychain_roundtrip_zero_plaintext_canary_and_perms :: proc(t: ^testin
 	testing.expect_value(t, len(restored.roles), 1)
 	testing.expect_value(t, restored.roles[0].offer.base_salary, i64(345678))
 	testing.expect_value(t, restored.resumes[0].body_text, "CANARY_RESUME_9981 Go Kubernetes")
+	testing.expect_value(t, len(restored.discovery_leads), 1)
+	testing.expect_value(t, restored.discovery_leads[0].title, "CANARY_LEAD_8811")
+	testing.expect_value(t, len(restored.discovery_memory), 1)
+	testing.expect_value(t, restored.discovery_memory[0].reason, "CANARY_MEM_8822")
 
 	bad_snap, bad_err, bad_ok := restore_encrypted_backup_from_file(written_path, &c_wrong, "", context.allocator)
 	defer model.destroy_workspace_snapshot(&bad_snap)

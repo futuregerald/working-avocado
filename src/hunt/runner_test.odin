@@ -439,3 +439,83 @@ test_runner_incremental_streamed_roles_and_stale_generation_drop :: proc(t: ^tes
 	testing.expect_value(t, dropped_n, 0)
 	testing.expect_value(t, len(stale_out), 0)
 }
+
+@(test)
+test_runner_7ats_dispatch_posting_count_suppressed_memory_and_manual_check :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	jnet.mock_on(&mt, .Get, "https://api.smartrecruiters.com/v1/companies/sr-co/postings?limit=100&offset=0", 200, `{"totalFound":2,"content":[{"id":"100","name":"Suppressed URL Role","company":{"name":"SR Co"},"location":{"remote":true}},{"id":"101","name":"Keep Role","company":{"name":"SR Co"},"location":{"remote":true}}]}`)
+	jnet.mock_on(&mt, .Get, "https://apply.workable.com/api/v1/widget/accounts/wk-co", 200, `{"jobs":[{"title":"Suppressed Key Role","shortcode":"W1","url":"https://apply.workable.com/wk-co/j/W1","telecommuting":true}]}`)
+	jnet.mock_on(&mt, .Get, "https://rc-co.recruitee.com/api/offers/", 200, `{"offers":[{"title":"Recruitee Director","slug":"rec-dir","remote":true,"careers_url":"https://rc-co.recruitee.com/o/rec-dir"}]}`)
+	jnet.mock_on(&mt, .Get, "https://pp-co.pinpointhq.com/postings.json", 200, `{"data":[{"id":"77","title":"Pinpoint VP","url":"https://pp-co.pinpointhq.com/postings/77","workplace_type":"remote"}]}`)
+
+	jnet.mock_on(&mt, .Head, "https://jobs.example.com/bot-403", 403, "")
+
+	opts := Fetch_Options{
+		transport    = jnet.mock_transport_as_transport(&mt),
+		dns_resolver = runner_test_dns,
+	}
+
+	sources := [4]model.Job_Source{
+		{id = 11, profile_id = 10, kind = .SmartRecruiters, slug_or_url = "sr-co", label = "SR Co", enabled = true},
+		{id = 12, profile_id = 10, kind = .Workable, slug_or_url = "wk-co", label = "WK Co", enabled = true},
+		{id = 13, profile_id = 10, kind = .Recruitee, slug_or_url = "rc-co", label = "RC Co", enabled = true},
+		{id = 14, profile_id = 10, kind = .Pinpoint, slug_or_url = "pp-co", label = "PP Co", enabled = true},
+	}
+	sup_urls := [1]string{"https://jobs.smartrecruiters.com/sr-co/100"}
+	sup_keys := [1]string{"wk co|suppressed key role"}
+
+	batch := run_hunt_sync(
+		10,
+		"Director",
+		"Distributed systems",
+		model.Profile_Taste{},
+		sources[:],
+		nil,
+		nil,
+		nil,
+		opts,
+		0,
+		context.allocator,
+		nil,
+		nil,
+		nil,
+		sup_urls[:],
+		sup_keys[:],
+	)
+	defer destroy_hunt_batch_result(&batch)
+
+	testing.expect_value(t, batch.checked_count, 4)
+	testing.expect_value(t, len(batch.source_outcomes), 4)
+	testing.expect_value(t, batch.source_outcomes[0].posting_count, 2)
+	testing.expect_value(t, batch.source_outcomes[1].posting_count, 1)
+	testing.expect_value(t, len(batch.roles), 3)
+	for role in batch.roles {
+		testing.expect(t, role.title != "Suppressed URL Role")
+		testing.expect(t, role.title != "Suppressed Key Role")
+	}
+
+	r: Async_Runner
+	runner_init(&r)
+	defer runner_destroy(&r)
+
+	audit_roles := [1]model.Role{{id = 5, apply_url = "https://jobs.example.com/bot-403"}}
+	testing.expect(t, runner_start_stale_audit(&r, 10, audit_roles[:], opts))
+	got_audit := false
+	audit_out: Stale_Audit_Outcome
+	for _ in 0 ..< 200 {
+		if o, ok := runner_poll_stale_audit(&r); ok {
+			audit_out = o
+			got_audit = true
+			break
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, got_audit)
+	defer destroy_stale_audit_outcome(&audit_out)
+	testing.expect_value(t, audit_out.manual_check_count, 1)
+}

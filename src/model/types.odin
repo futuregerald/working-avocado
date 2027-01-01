@@ -221,22 +221,61 @@ Job_Source_Kind :: enum u8 {
 	Ashby,
 	Greenhouse,
 	Lever,
+	SmartRecruiters,
+	Workable,
+	Recruitee,
+	Pinpoint,
 	HN_Algolia,
 	Careers_URL,
 	RSS_Blog,
 }
 
 Job_Source :: struct {
-	id:              i64,
-	profile_id:      i64,
-	kind:            Job_Source_Kind,
-	slug_or_url:     string,
-	label:           string,
-	enabled:         bool,
-	auto_discovered: bool,
-	last_checked_at: string,
-	last_error:      string,
-	created_at:      string,
+	id:                 i64,
+	profile_id:         i64,
+	kind:               Job_Source_Kind,
+	slug_or_url:        string,
+	label:              string,
+	enabled:            bool,
+	auto_discovered:    bool,
+	last_checked_at:    string,
+	last_error:         string,
+	last_posting_count: int,
+	created_at:         string,
+}
+
+Discovery_Memory_Status :: enum u8 {
+	Rejected,
+	Held_Reach,
+	Held_Runner_Up,
+	Closed,
+}
+
+Discovery_Lead :: struct {
+	id:                  i64,
+	profile_id:          i64,
+	lead_key:            string,
+	channel:             string,
+	source:              string,
+	title:               string,
+	url:                 string,
+	summary:             string,
+	companies_mentioned: string,
+	checked_at:          string,
+}
+
+Discovery_Memory_Entry :: struct {
+	id:            i64,
+	profile_id:    i64,
+	canonical_key: string,
+	company:       string,
+	title:         string,
+	url:           string,
+	status:        Discovery_Memory_Status,
+	reason:        string,
+	recheck_after: string,
+	evaluated_at:  string,
+	created_at:    string,
 }
 
 Blocklist_Scope :: enum u8 {
@@ -442,15 +481,17 @@ Role_Snapshot_Entry :: struct {
 }
 
 Workspace_Snapshot :: struct {
-	schema_version:  int,
-	exported_at:     string,
-	profile:         Profile,
-	resumes:         []Resume_Record,
-	job_sources:     []Job_Source,
-	blocklist_rules: []Blocklist_Rule,
-	taste:           Profile_Taste,
-	has_taste:       bool,
-	roles:           []Role_Snapshot_Entry,
+	schema_version:   int,
+	exported_at:      string,
+	profile:          Profile,
+	resumes:          []Resume_Record,
+	job_sources:      []Job_Source,
+	blocklist_rules:  []Blocklist_Rule,
+	taste:            Profile_Taste,
+	has_taste:        bool,
+	roles:            []Role_Snapshot_Entry,
+	discovery_leads:  []Discovery_Lead,
+	discovery_memory: []Discovery_Memory_Entry,
 }
 
 Stage_Counts :: struct {
@@ -1095,6 +1136,16 @@ destroy_workspace_snapshot :: proc(snap: ^Workspace_Snapshot, alloc := context.a
 	}
 	if len(snap.roles) > 0 { delete(snap.roles, alloc) }
 	snap.roles = nil
+	for i in 0 ..< len(snap.discovery_leads) {
+		destroy_discovery_lead(&snap.discovery_leads[i], alloc)
+	}
+	if len(snap.discovery_leads) > 0 { delete(snap.discovery_leads, alloc) }
+	snap.discovery_leads = nil
+	for i in 0 ..< len(snap.discovery_memory) {
+		destroy_discovery_memory_entry(&snap.discovery_memory[i], alloc)
+	}
+	if len(snap.discovery_memory) > 0 { delete(snap.discovery_memory, alloc) }
+	snap.discovery_memory = nil
 }
 
 destroy_offer_summary :: proc(s: ^Offer_Summary, alloc := context.allocator) {
@@ -1108,12 +1159,16 @@ destroy_offer_summary :: proc(s: ^Offer_Summary, alloc := context.allocator) {
 
 job_source_kind_label :: proc(k: Job_Source_Kind) -> string {
 	switch k {
-	case .Ashby:       return "ashby"
-	case .Greenhouse:  return "greenhouse"
-	case .Lever:       return "lever"
-	case .HN_Algolia:  return "hn_algolia"
-	case .Careers_URL: return "careers_url"
-	case .RSS_Blog:    return "rss_blog"
+	case .Ashby:           return "ashby"
+	case .Greenhouse:      return "greenhouse"
+	case .Lever:           return "lever"
+	case .SmartRecruiters: return "smartrecruiters"
+	case .Workable:        return "workable"
+	case .Recruitee:       return "recruitee"
+	case .Pinpoint:        return "pinpoint"
+	case .HN_Algolia:      return "hn_algolia"
+	case .Careers_URL:     return "careers_url"
+	case .RSS_Blog:        return "rss_blog"
 	}
 	return "ashby"
 }
@@ -1121,13 +1176,62 @@ job_source_kind_label :: proc(k: Job_Source_Kind) -> string {
 job_source_kind_from_label :: proc(label: string) -> Job_Source_Kind {
 	t := strings.to_lower(strings.trim_space(label), context.temp_allocator)
 	switch t {
-	case "greenhouse":            return .Greenhouse
-	case "lever":                 return .Lever
-	case "hn_algolia", "hn":      return .HN_Algolia
-	case "careers_url", "careers": return .Careers_URL
+	case "greenhouse":              return .Greenhouse
+	case "lever":                   return .Lever
+	case "smartrecruiters":         return .SmartRecruiters
+	case "workable":                return .Workable
+	case "recruitee":               return .Recruitee
+	case "pinpoint":                return .Pinpoint
+	case "hn_algolia", "hn":        return .HN_Algolia
+	case "careers_url", "careers":  return .Careers_URL
 	case "rss_blog", "rss", "blog": return .RSS_Blog
-	case:                         return .Ashby
+	case:                           return .Ashby
 	}
+}
+
+discovery_memory_status_label :: proc(st: Discovery_Memory_Status) -> string {
+	switch st {
+	case .Rejected:       return "rejected"
+	case .Held_Reach:     return "held_reach"
+	case .Held_Runner_Up: return "held_runner_up"
+	case .Closed:         return "closed"
+	}
+	return "rejected"
+}
+
+discovery_memory_status_from_label :: proc(label: string) -> (Discovery_Memory_Status, bool) {
+	t := strings.to_lower(strings.trim_space(label), context.temp_allocator)
+	switch t {
+	case "rejected":       return .Rejected, true
+	case "held_reach":     return .Held_Reach, true
+	case "held_runner_up": return .Held_Runner_Up, true
+	case "closed":         return .Closed, true
+	}
+	return .Rejected, false
+}
+
+destroy_discovery_lead :: proc(l: ^Discovery_Lead, alloc := context.allocator) {
+	if l == nil { return }
+	free_str(&l.lead_key, alloc)
+	free_str(&l.channel, alloc)
+	free_str(&l.source, alloc)
+	free_str(&l.title, alloc)
+	free_str(&l.url, alloc)
+	free_str(&l.summary, alloc)
+	free_str(&l.companies_mentioned, alloc)
+	free_str(&l.checked_at, alloc)
+}
+
+destroy_discovery_memory_entry :: proc(e: ^Discovery_Memory_Entry, alloc := context.allocator) {
+	if e == nil { return }
+	free_str(&e.canonical_key, alloc)
+	free_str(&e.company, alloc)
+	free_str(&e.title, alloc)
+	free_str(&e.url, alloc)
+	free_str(&e.reason, alloc)
+	free_str(&e.recheck_after, alloc)
+	free_str(&e.evaluated_at, alloc)
+	free_str(&e.created_at, alloc)
 }
 
 destroy_job_source :: proc(js: ^Job_Source, alloc := context.allocator) {

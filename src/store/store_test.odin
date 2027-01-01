@@ -450,7 +450,7 @@ test_v6_profile_search_prefs_taste_sync_and_snapshot_roundtrip :: proc(t: ^testi
 	snap, serr := export_profile_snapshot(s, pid)
 	testing.expect(t, db.error_ok(serr))
 	defer model.destroy_workspace_snapshot(&snap)
-	testing.expect_value(t, snap.schema_version, 6)
+	testing.expect_value(t, snap.schema_version, 7)
 	testing.expect_value(t, snap.profile.target_role, "Director of Engineering")
 	testing.expect_value(t, snap.profile.target_location, "Remote (US East)")
 	testing.expect_value(t, snap.profile.target_min_comp, "$260k+")

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:mem"
 import "core:strings"
 import "core:sync"
+import "core:unicode/utf8"
 import jnet "jatelo:net"
 import "../ai"
 import "../model"
@@ -78,6 +79,132 @@ validate_board_slug :: proc(slug: string) -> bool {
 		}
 	}
 	return true
+}
+
+validate_subdomain_slug :: proc(slug: string) -> bool {
+	trimmed := strings.trim_space(slug)
+	if len(trimmed) == 0 || len(trimmed) > 63 {
+		return false
+	}
+	for i in 0 ..< len(trimmed) {
+		ch := trimmed[i]
+		is_alnum := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+		if i == 0 || i == len(trimmed) - 1 {
+			if !is_alnum {
+				return false
+			}
+		} else {
+			if !is_alnum && ch != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+@(private="file")
+is_bidi_or_spoof_rune :: proc(r: rune) -> bool {
+	if (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
+		return true
+	}
+	if r == 0x200E || r == 0x200F || r == 0x061C || r == 0xFEFF {
+		return true
+	}
+	return false
+}
+
+sanitize_untrusted_text :: proc(
+	raw: string,
+	max_len: int = 0,
+	multiline: bool = false,
+	allocator := context.allocator,
+) -> string {
+	if len(raw) == 0 {
+		return ""
+	}
+	sb: strings.Builder
+	cap_hint := min(len(raw), max_len) if max_len > 0 else len(raw)
+	strings.builder_init_len_cap(&sb, 0, cap_hint + 8, context.temp_allocator)
+
+	i := 0
+	n := len(raw)
+	last_space := false
+	for i < n {
+		b := raw[i]
+		if b == 0x1B {
+			if i + 1 < n && raw[i + 1] == '[' {
+				i += 2
+				for i < n {
+					c := raw[i]
+					i += 1
+					if c >= 0x40 && c <= 0x7E {
+						break
+					}
+				}
+				continue
+			}
+			if i + 1 < n && raw[i + 1] == ']' {
+				i += 2
+				for i < n {
+					if raw[i] == 0x07 {
+						i += 1
+						break
+					}
+					if raw[i] == 0x1B && i + 1 < n && raw[i + 1] == '\\' {
+						i += 2
+						break
+					}
+					i += 1
+				}
+				continue
+			}
+			i += 1
+			continue
+		}
+		if b < 0x20 || b == 0x7F {
+			if multiline && b == '\n' {
+				strings.write_byte(&sb, '\n')
+				last_space = false
+			} else if b == '\t' || (!multiline && (b == '\n' || b == '\r')) {
+				if !last_space && strings.builder_len(sb) > 0 {
+					strings.write_byte(&sb, ' ')
+					last_space = true
+				}
+			}
+			i += 1
+			continue
+		}
+		if b < 0x80 {
+			if b == ' ' {
+				if !last_space && strings.builder_len(sb) > 0 {
+					strings.write_byte(&sb, ' ')
+					last_space = true
+				}
+			} else {
+				strings.write_byte(&sb, b)
+				last_space = false
+			}
+			i += 1
+			continue
+		}
+		r, sz := utf8.decode_rune_in_string(raw[i:])
+		if sz <= 0 {
+			i += 1
+			continue
+		}
+		i += sz
+		if is_bidi_or_spoof_rune(r) {
+			continue
+		}
+		strings.write_rune(&sb, r)
+		last_space = false
+	}
+
+	cleaned := strings.trim_space(strings.to_string(sb))
+	if max_len > 0 {
+		return truncate_utf8(cleaned, max_len, allocator)
+	}
+	return strings.clone(cleaned, allocator) if len(cleaned) > 0 else ""
 }
 
 url_encode_query_component :: proc(s: string, allocator := context.temp_allocator) -> string {

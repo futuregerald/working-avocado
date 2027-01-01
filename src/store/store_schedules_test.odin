@@ -78,6 +78,19 @@ test_schema_v4_fresh_and_v3_upgrade :: proc(t: ^testing.T) {
 			enc_version INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL DEFAULT ''
 		);
+		CREATE TABLE job_sources (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL DEFAULT 'ashby',
+			slug_or_url TEXT NOT NULL,
+			label TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+			auto_discovered INTEGER NOT NULL DEFAULT 0 CHECK (auto_discovered IN (0, 1)),
+			last_checked_at TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			UNIQUE(profile_id, kind, slug_or_url)
+		);
 		INSERT INTO schema_migrations(version, applied_at) VALUES(3, datetime('now'));
 		INSERT INTO profiles(slug, display_name, first_name) VALUES('v3-user', 'V3 User', 'V3');
 	`)))
@@ -159,6 +172,19 @@ test_schema_v5_fresh_and_v4_upgrade :: proc(t: ^testing.T) {
 			enc_version INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL DEFAULT ''
 		);
+		CREATE TABLE job_sources (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL DEFAULT 'ashby',
+			slug_or_url TEXT NOT NULL,
+			label TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+			auto_discovered INTEGER NOT NULL DEFAULT 0 CHECK (auto_discovered IN (0, 1)),
+			last_checked_at TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			UNIQUE(profile_id, kind, slug_or_url)
+		);
 		INSERT INTO schema_migrations(version, applied_at) VALUES(4, datetime('now'));
 		INSERT INTO profiles(slug, display_name, first_name) VALUES('v4-user', 'V4 User', 'V4');
 		INSERT INTO roles(profile_id, company, title) VALUES(1, 'ExistingCo', 'Director');
@@ -232,6 +258,19 @@ test_schema_v5_to_v6_upgrade :: proc(t: ^testing.T) {
 			enc_version INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL DEFAULT ''
 		);
+		CREATE TABLE job_sources (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL DEFAULT 'ashby',
+			slug_or_url TEXT NOT NULL,
+			label TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+			auto_discovered INTEGER NOT NULL DEFAULT 0 CHECK (auto_discovered IN (0, 1)),
+			last_checked_at TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			UNIQUE(profile_id, kind, slug_or_url)
+		);
 		INSERT INTO schema_migrations(version, applied_at) VALUES(5, datetime('now'));
 		INSERT INTO profiles(slug, display_name, first_name, agent_instructions) VALUES('v5-user', 'V5 User', 'V5', 'Prefer Rust');
 	`)))
@@ -243,7 +282,7 @@ test_schema_v5_to_v6_upgrade :: proc(t: ^testing.T) {
 
 	ver, verr := schema_version(s_up.conn)
 	testing.expect(t, db.error_ok(verr))
-	testing.expect_value(t, ver, 6)
+	testing.expect_value(t, ver, CURRENT_SCHEMA_VERSION)
 
 	testing.expect(t, db.error_ok(update_profile_search_prefs(s_up, 1, "Staff Engineer", "Hybrid NYC", "$250k")))
 	testing.expect(t, db.error_ok(set_profile_base_cover_letter_path(s_up, 1, "~/Documents/Base.pdf")))

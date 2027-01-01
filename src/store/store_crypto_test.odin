@@ -540,7 +540,7 @@ test_v6_dual_column_profile_aead_migration_and_settings_guards :: proc(t: ^testi
 	testing.expect(t, db.error_ok(err0))
 	ver, verr := schema_version(s_plain.conn)
 	testing.expect(t, db.error_ok(verr))
-	testing.expect_value(t, ver, 6)
+	testing.expect_value(t, ver, CURRENT_SCHEMA_VERSION)
 
 	pid, perr := create_profile(s_plain, "Jordan Lee", "Director")
 	testing.expect(t, db.error_ok(perr))

@@ -222,9 +222,31 @@ test_phase4_trends_stale_link_audit_and_archive_preserves_notes_e2e :: proc(t: ^
 	testing.expect(t, db.error_ok(nerr))
 
 	jnet.mock_on(&mt, .Head, stale_url, 404, "")
+	if stale_ats := hunt.parse_ats_posting_url(stale_url, context.temp_allocator); stale_ats.matched {
+		#partial switch stale_ats.kind {
+		case .Ashby:
+			jnet.mock_on(&mt, .Get, fmt.tprintf("https://api.ashbyhq.com/posting-api/job-board/%s", stale_ats.slug), 200, `{"jobs":[]}`)
+		case .Greenhouse:
+			jnet.mock_on(&mt, .Get, fmt.tprintf("https://boards-api.greenhouse.io/v1/boards/%s/jobs/%s", stale_ats.slug, stale_ats.posting_id), 404, `{}`)
+		case .Lever:
+			jnet.mock_on(&mt, .Get, fmt.tprintf("https://api.lever.co/v0/postings/%s/%s?mode=json", stale_ats.slug, stale_ats.posting_id), 404, `{}`)
+		}
+	}
 	for i in 1 ..< len(st.roles) {
-		jnet.mock_on(&mt, .Head, st.roles[i].apply_url, 200, "")
-		jnet.mock_on(&mt, .Get, st.roles[i].apply_url, 200, `<html><body><h1>Open Role</h1><p>Actively hiring engineers.</p></body></html>`)
+		r_url := st.roles[i].apply_url
+		if ats := hunt.parse_ats_posting_url(r_url, context.temp_allocator); ats.matched {
+			#partial switch ats.kind {
+			case .Ashby:
+				jnet.mock_on(&mt, .Get, fmt.tprintf("https://api.ashbyhq.com/posting-api/job-board/%s", ats.slug), 200, fmt.tprintf(`{"jobs":[{"title":"Open Role","jobUrl":"%s"}]}`, r_url))
+			case .Greenhouse:
+				jnet.mock_on(&mt, .Get, fmt.tprintf("https://boards-api.greenhouse.io/v1/boards/%s/jobs/%s", ats.slug, ats.posting_id), 200, `{"title":"Open Role"}`)
+			case .Lever:
+				jnet.mock_on(&mt, .Get, fmt.tprintf("https://api.lever.co/v0/postings/%s/%s?mode=json", ats.slug, ats.posting_id), 200, `{"text":"Open Role"}`)
+			}
+		} else {
+			jnet.mock_on(&mt, .Head, r_url, 200, "")
+			jnet.mock_on(&mt, .Get, r_url, 200, `<html><body><h1>Open Role</h1><p>Actively hiring engineers.</p></body></html>`)
+		}
 	}
 
 	tl_p4_state = &st

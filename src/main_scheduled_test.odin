@@ -90,6 +90,8 @@ test_run_scheduled_cli_due_stale_force_and_profile_filter :: proc(t: ^testing.T)
 
 	ashby_body := `{"jobs":[{"title":"VP Platform","location":"Remote US","isRemote":true,"jobUrl":"https://jobs.ashbyhq.com/northstar/vp-1","descriptionHtml":"<p>Own platform reliability.</p>"}]}`
 	jnet.mock_on(&mt, .Get, "https://api.ashbyhq.com/posting-api/job-board/northstar?includeCompensation=true", 200, ashby_body)
+	jnet.mock_on(&mt, .Get, "https://api.ashbyhq.com/posting-api/job-board/northstar", 200, ashby_body)
+	jnet.mock_on(&mt, .Get, "https://api.ashbyhq.com/posting-api/job-board/oldco", 404, "{}")
 	jnet.mock_on(&mt, .Head, "https://jobs.ashbyhq.com/oldco/closed-1", 404, "")
 	jnet.mock_on(&mt, .Get, "https://jobs.ashbyhq.com/oldco/closed-1", 404, "not found")
 	jnet.mock_on(&mt, .Head, "https://jobs.ashbyhq.com/northstar/vp-1", 200, "")

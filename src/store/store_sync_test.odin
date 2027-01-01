@@ -105,10 +105,24 @@ test_schema_v2_to_v3_upgrade_preserves_data :: proc(t: ^testing.T) {
 			updated_at TEXT NOT NULL DEFAULT '',
 			FOREIGN KEY (role_id, profile_id) REFERENCES roles(id, profile_id) ON DELETE CASCADE
 		);
+		CREATE TABLE job_sources (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL DEFAULT 'ashby',
+			slug_or_url TEXT NOT NULL,
+			label TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+			auto_discovered INTEGER NOT NULL DEFAULT 0 CHECK (auto_discovered IN (0, 1)),
+			last_checked_at TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			UNIQUE(profile_id, kind, slug_or_url)
+		);
 		INSERT INTO schema_migrations(version, applied_at) VALUES(2, datetime('now'));
 		INSERT INTO profiles(slug, display_name, first_name) VALUES('v2-user', 'V2 User', 'V2');
 		INSERT INTO roles(profile_id, company, title) VALUES(1, 'Legacy Co', 'Director Eng');
 		INSERT INTO prep_items(profile_id, role_id, kind, prompt) VALUES(1, 1, 'question', 'Tell me about scaling?');
+		INSERT INTO job_sources(profile_id, kind, slug_or_url, label) VALUES(1, 'ashby', 'legacy-co', 'Legacy Co');
 	`)))
 	db.close(raw_conn)
 
@@ -472,4 +486,75 @@ test_backup_settings_persist_roundtrip :: proc(t: ^testing.T) {
 	defer model.destroy_settings(&loaded)
 	testing.expect_value(t, loaded.backup_dir, "/tmp/avocado-backups")
 	testing.expect_value(t, loaded.last_backup_at, "2026-12-29T10:30:00Z")
+}
+
+@(test)
+test_v7_snapshot_discovery_memory_roundtrip_preserves_timestamps_and_profile_binding :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s1, e1 := open_store(":memory:")
+	testing.expect(t, db.error_ok(e1))
+	defer close_store(s1)
+
+	pid1, _ := create_profile(s1, "Export User", "Director")
+	_, _, lerr := upsert_discovery_lead(s1, pid1, model.Discovery_Lead{
+		lead_key            = "web-lead-1",
+		channel             = "web",
+		source              = "Open Web",
+		title               = "Engineering Blog Hiring",
+		url                 = "https://blog.example.com/hiring?utm_source=x",
+		summary             = "Remote platform roles",
+		companies_mentioned = "Example Co",
+	})
+	testing.expect(t, db.error_ok(lerr))
+	_, _ = db.exec(s1.conn, "UPDATE discovery_leads SET checked_at = '2027-01-01 09:00:00' WHERE profile_id = ?", db.arg(pid1))
+
+	_, _, merr := upsert_discovery_memory(s1, pid1, model.Discovery_Memory_Entry{
+		company = "Example Co",
+		title   = "Director Platform",
+		url     = "https://example.pinpointhq.com/postings/42",
+		status  = .Held_Reach,
+		reason  = "Stretch match",
+	}, 14)
+	testing.expect(t, db.error_ok(merr))
+	_, _ = db.exec(
+		s1.conn,
+		"UPDATE discovery_memory SET recheck_after = '2027-01-15 10:00:00', evaluated_at = '2027-01-01 10:00:00', created_at = '2027-01-01 08:00:00' WHERE profile_id = ?",
+		db.arg(pid1),
+	)
+
+	snap, serr := export_profile_snapshot(s1, pid1)
+	testing.expect(t, db.error_ok(serr))
+	defer model.destroy_workspace_snapshot(&snap)
+	testing.expect_value(t, snap.schema_version, 7)
+	testing.expect_value(t, len(snap.discovery_leads), 1)
+	testing.expect_value(t, len(snap.discovery_memory), 1)
+	testing.expect_value(t, snap.discovery_leads[0].checked_at, "2027-01-01 09:00:00")
+	testing.expect_value(t, snap.discovery_memory[0].recheck_after, "2027-01-15 10:00:00")
+
+	s2, e2 := open_store(":memory:")
+	testing.expect(t, db.error_ok(e2))
+	defer close_store(s2)
+
+	_, _ = create_profile(s2, "First Profile", "Other")
+	pid2, _ := create_profile(s2, "Import Target", "Director")
+	_, _, ierr := import_profile_snapshot(s2, pid2, snap)
+	testing.expect(t, db.error_ok(ierr))
+
+	res2, rerr2 := search_discovery_memory(s2, pid2, "Example")
+	testing.expect(t, db.error_ok(rerr2))
+	defer destroy_discovery_memory_search_result(&res2)
+	testing.expect_value(t, len(res2.leads), 1)
+	testing.expect_value(t, res2.leads[0].profile_id, pid2)
+	testing.expect_value(t, res2.leads[0].checked_at, "2027-01-01 09:00:00")
+	testing.expect_value(t, len(res2.memory_roles), 1)
+	testing.expect_value(t, res2.memory_roles[0].profile_id, pid2)
+	testing.expect_value(t, res2.memory_roles[0].recheck_after, "2027-01-15 10:00:00")
+	testing.expect_value(t, res2.memory_roles[0].evaluated_at, "2027-01-01 10:00:00")
+	testing.expect_value(t, res2.memory_roles[0].created_at, "2027-01-01 08:00:00")
+
+	res_other, _ := search_discovery_memory(s2, 1, "Example")
+	defer destroy_discovery_memory_search_result(&res_other)
+	testing.expect_value(t, len(res_other.leads), 0)
+	testing.expect_value(t, len(res_other.memory_roles), 0)
 }

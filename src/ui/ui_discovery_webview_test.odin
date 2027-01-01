@@ -718,7 +718,7 @@ test_add_role_url_import_and_spreadsheet_import_ui_and_tools :: proc(t: ^testing
 	jnet.mock_on(
 		&mt,
 		.Get,
-		"https://boards-api.greenhouse.io/v1/boards/cedar-cloud/jobs/8899?content=true",
+		"https://boards-api.greenhouse.io/v1/boards/cedar-cloud/jobs/8899?content=true&pay_transparency=true",
 		200,
 		`{"title":"Director of Cloud","absolute_url":"https://boards.greenhouse.io/cedar-cloud/jobs/8899","location":{"name":"Remote US"},"content":"<p>Lead cloud platform ($310k - $350k).</p>"}`,
 	)

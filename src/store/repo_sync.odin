@@ -339,6 +339,66 @@ export_profile_snapshot :: proc(
 		}
 		p.snap.blocklist_rules = bl_rules
 
+		dl_rows, dlerr := db.query(
+			model.Discovery_Lead,
+			c,
+			`SELECT id, profile_id, lead_key, channel, source, title, url, summary, companies_mentioned, checked_at
+			 FROM discovery_leads WHERE profile_id = ? ORDER BY checked_at DESC, id DESC`,
+			db.arg(p.profile_id),
+			allocator = alloc,
+		)
+		if !db.error_ok(dlerr) {
+			return dlerr
+		}
+		p.snap.discovery_leads = dl_rows
+
+		Export_Discovery_Memory_Row :: struct {
+			id:            i64,
+			profile_id:    i64,
+			canonical_key: string,
+			company:       string,
+			title:         string,
+			url:           string,
+			status:        string,
+			reason:        string,
+			recheck_after: string,
+			evaluated_at:  string,
+			created_at:    string,
+		}
+		dm_rows, dmerr := db.query(
+			Export_Discovery_Memory_Row,
+			c,
+			`SELECT id, profile_id, canonical_key, company, title, url, status, reason, recheck_after, evaluated_at, created_at
+			 FROM discovery_memory WHERE profile_id = ? ORDER BY evaluated_at DESC, id DESC`,
+			db.arg(p.profile_id),
+			allocator = alloc,
+		)
+		if !db.error_ok(dmerr) {
+			return dmerr
+		}
+		if len(dm_rows) > 0 {
+			dm_out := make([]model.Discovery_Memory_Entry, len(dm_rows), alloc)
+			for row, i in dm_rows {
+				st, _ := model.discovery_memory_status_from_label(row.status)
+				if len(row.status) > 0 { delete(row.status, alloc) }
+				dm_out[i] = model.Discovery_Memory_Entry{
+					id            = row.id,
+					profile_id    = row.profile_id,
+					canonical_key = row.canonical_key,
+					company       = row.company,
+					title         = row.title,
+					url           = row.url,
+					status        = st,
+					reason        = row.reason,
+					recheck_after = row.recheck_after,
+					evaluated_at  = row.evaluated_at,
+					created_at    = row.created_at,
+				}
+			}
+			delete(dm_rows, alloc)
+			p.snap.discovery_memory = dm_out
+		}
+
 		role_rows, lerr := db.query(
 			Role_Row,
 			c,
@@ -715,6 +775,24 @@ import_profile_snapshot :: proc(
 			}
 			if _, _, blerr := upsert_blocklist_rule_locked(c, p.profile_id, rule); !db.error_ok(blerr) {
 				return blerr
+			}
+		}
+
+		for lead in p.snap.discovery_leads {
+			if len(strings.trim_space(lead.lead_key)) == 0 && len(strings.trim_space(lead.url)) == 0 && len(strings.trim_space(lead.title)) == 0 {
+				continue
+			}
+			if _, _, dlerr := upsert_discovery_lead_locked(c, p.profile_id, lead, true); !db.error_ok(dlerr) {
+				return dlerr
+			}
+		}
+
+		for mem_entry in p.snap.discovery_memory {
+			if len(strings.trim_space(mem_entry.canonical_key)) == 0 && len(strings.trim_space(mem_entry.url)) == 0 && (len(strings.trim_space(mem_entry.company)) == 0 || len(strings.trim_space(mem_entry.title)) == 0) {
+				continue
+			}
+			if _, _, dmerr := upsert_discovery_memory_locked(c, p.profile_id, mem_entry, 0, true); !db.error_ok(dmerr) {
+				return dmerr
 			}
 		}
 
