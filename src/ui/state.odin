@@ -1566,6 +1566,18 @@ parse_i64_loose :: proc(s: string) -> i64 {
 	return v if (ok && v > 0) else 0
 }
 
+ui_provider_display_name :: proc(p: ai.Provider_Kind) -> string {
+	switch p {
+	case .ACP_Claude:       return "Claude Code"
+	case .ACP_Antigravity:  return "Antigravity"
+	case .ACP_Custom:       return "Custom Local Tool"
+	case .Direct_Anthropic: return "Anthropic"
+	case .Direct_OpenAI:    return "OpenAI / Local"
+	case .Direct_Gemini:    return "Google Gemini"
+	}
+	return "Claude Code"
+}
+
 app_state_active_provider :: proc(st: ^App_State) -> ai.Provider_Kind {
 	if st == nil {
 		return .ACP_Claude
@@ -1574,11 +1586,11 @@ app_state_active_provider :: proc(st: ^App_State) -> ai.Provider_Kind {
 	mode := strings.trim_space(st.settings.provider_mode)
 
 	switch eng {
-	case "acp-claude", "Claude Code (local)", "Claude Code (ACP)":
+	case "acp-claude", "Claude Code", "Claude Code (local)", "Claude Code (ACP)":
 		if mode != "direct" { return .ACP_Claude }
-	case "acp-antigravity", "Antigravity (local)", "Antigravity (ACP)":
+	case "acp-antigravity", "Antigravity", "Antigravity (local)", "Antigravity (ACP)":
 		if mode != "direct" { return .ACP_Antigravity }
-	case "acp-custom", "Custom ACP":
+	case "acp-custom", "Custom Local Tool", "Custom ACP":
 		if mode != "direct" { return .ACP_Custom }
 	case "api-anthropic", "Anthropic":
 		return .Direct_Anthropic
@@ -1897,7 +1909,7 @@ app_state_resolve_ai_config_for_activity :: proc(
 		}
 		ai.destroy_inference_config(&cfg, allocator)
 		if gerr == .Not_Found {
-			return {}, .Not_Found, fmt.tprintf("Save your %s API key in Private & Local settings", ai.provider_display_name(prov))
+			return {}, .Not_Found, fmt.tprintf("Save your %s API key in Private & Local settings", ui_provider_display_name(prov))
 		}
 		return {}, gerr, "Unable to read API key from System Keychain"
 	}

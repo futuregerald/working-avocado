@@ -304,6 +304,38 @@ friendly_run_status :: proc(raw: string) -> string {
 }
 
 @(private="file")
+schedule_preset_chip :: proc(key, label: string, selected: bool, on_click: ui.Handler) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	ty := th.typography
+	r := fc.sctx.renderer
+	fnt := cav.resolve_font_bold(r, th.fonts) if selected else cav.resolve_font_semibold(r, th.fonts)
+	bg := p.yellow_soft if selected else (p.bg_muted if p.is_dark else p.surface)
+	hover_bg := bg if selected else (render.color_tint(p.bg_muted, 0.06) if p.is_dark else p.bg_subtle)
+	bdr := (p.yellow if p.is_dark else p.ink) if selected else control_border_color(p.is_dark)
+	return ui.pressable(
+		ui.text(label, st = ui.Style{font_size = ty.compact_button_label, font_id = fnt, color = p.fg}),
+		on_click       = on_click,
+		direction      = .Row,
+		st             = ui.Style{
+			height        = f32(30),
+			padding_x     = f32(11),
+			align_items   = .Center,
+			background    = bg,
+			border_radius = f32(9),
+			border_width  = f32(1.5),
+			border_color  = bdr,
+		},
+		hover_style    = ui.Style{background = hover_bg},
+		a11y_role      = .Button,
+		a11y_label     = label,
+		key            = key,
+		burst_on_click = true,
+	)
+}
+
+@(private="file")
 build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 	fc := ui.current_ctx()
 	th := cav.use_theme()
@@ -352,34 +384,10 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 	tz_lbl := tz_label_for_offset(tz_off, st.sched_tz_offset_min, st.sched_tz_label)
 
 	preset_row := ui.row(
-		wa_button(cav.Button_Props{
-			key      = "sched-preset-weekdays",
-			label    = "Weekdays 8:30 AM",
-			variant  = .Primary if st.sched_preset_idx == 0 else .Secondary,
-			size     = .Compact,
-			on_click = ui.call(on_sched_preset_weekdays, st),
-		}),
-		wa_button(cav.Button_Props{
-			key      = "sched-preset-daily",
-			label    = "Daily 9:00 AM",
-			variant  = .Primary if st.sched_preset_idx == 1 else .Secondary,
-			size     = .Compact,
-			on_click = ui.call(on_sched_preset_daily, st),
-		}),
-		wa_button(cav.Button_Props{
-			key      = "sched-preset-6h",
-			label    = "Every 6h",
-			variant  = .Primary if st.sched_preset_idx == 2 else .Secondary,
-			size     = .Compact,
-			on_click = ui.call(on_sched_preset_6h, st),
-		}),
-		wa_button(cav.Button_Props{
-			key      = "sched-preset-custom",
-			label    = "Custom",
-			variant  = .Primary if st.sched_preset_idx == 3 else .Secondary,
-			size     = .Compact,
-			on_click = ui.call(on_sched_preset_custom, st),
-		}),
+		schedule_preset_chip("sched-preset-weekdays", "Weekdays 8:30 AM", st.sched_preset_idx == 0, ui.call(on_sched_preset_weekdays, st)),
+		schedule_preset_chip("sched-preset-daily", "Daily 9:00 AM", st.sched_preset_idx == 1, ui.call(on_sched_preset_daily, st)),
+		schedule_preset_chip("sched-preset-6h", "Every 6h", st.sched_preset_idx == 2, ui.call(on_sched_preset_6h, st)),
+		schedule_preset_chip("sched-preset-custom", "Custom", st.sched_preset_idx == 3, ui.call(on_sched_preset_custom, st)),
 		ui.flex_spacer(),
 		ui.text(fmt.tprintf("Local time (%s)", tz_lbl), st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
 		st = ui.Style{gap = f32(6), align_items = .Center},
@@ -466,8 +474,9 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 				a11y_label = "Increase schedule hour",
 				on_click   = ui.call(on_sched_hour_inc, st),
 			}),
-			st = ui.Style{gap = f32(4), align_items = .Center},
+			st = ui.Style{gap = f32(5), align_items = .Center},
 		))
+		append(&time_items, scene.spacer(4))
 		append(&time_items, ui.row(
 			wa_button(cav.Button_Props{
 				key        = "sched-min-dec",
@@ -479,7 +488,7 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 				a11y_label = "Decrease schedule minutes",
 				on_click   = ui.call(on_sched_min_dec, st),
 			}),
-			ui.text(fmt.tprintf(":%02d", clamp(st.sched_minute_draft, 0, 59)), st = ui.Style{font_size = 12.0, color = p.fg2}),
+			ui.text(fmt.tprintf(":%02d", clamp(st.sched_minute_draft, 0, 59)), st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg}),
 			wa_button(cav.Button_Props{
 				key        = "sched-min-inc",
 				label      = "+",
@@ -490,7 +499,7 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 				a11y_label = "Increase schedule minutes",
 				on_click   = ui.call(on_sched_min_inc, st),
 			}),
-			st = ui.Style{gap = f32(4), align_items = .Center},
+			st = ui.Style{gap = f32(5), align_items = .Center},
 		))
 		append(&time_items, ui.text(tz_lbl, st = ui.Style{font_size = 11.5, color = p.fg_mute}))
 	}
@@ -559,13 +568,16 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 			),
 			st = ui.Style{gap = f32(3), align_items = .Start},
 		),
-		cav.toggle_switch(cav.Switch_Props{
-			key       = "sched-stale-sw",
-			on        = st.sched_stale_audit_draft,
-			label     = "Include stale-link audit",
-			compact   = true,
-			on_change = ui.Bool_Binding{on_change = on_sched_stale_sw, user = st},
-		}),
+		ui.row(
+			cav.toggle_switch(cav.Switch_Props{
+				key       = "sched-stale-sw",
+				on        = st.sched_stale_audit_draft,
+				label     = "Include stale-link audit",
+				compact   = true,
+				on_change = ui.Bool_Binding{on_change = on_sched_stale_sw, user = st},
+			}),
+			st = ui.Style{height = f32(32), align_items = .Center},
+		),
 		ui.flex_spacer(),
 		wa_button(cav.Button_Props{
 			key      = "sched-create-btn",

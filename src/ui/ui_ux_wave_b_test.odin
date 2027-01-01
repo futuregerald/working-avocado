@@ -527,8 +527,10 @@ test_onboarding_progress_home_collapse_and_readiness :: proc(t: ^testing.T) {
 	testing.expect_value(t, ns2, 0)
 
 	wave_b_advance(&ta)
-	jatelo.test_app_expect_text(t, &ta, "3 of 3 ready")
+	jatelo.test_app_expect_text(t, &ta, "4 of 4 ready")
+	jatelo.test_app_expect_text(t, &ta, "Desk setup ready")
 	jatelo.test_app_expect_text(t, &ta, "Edit desk setup")
+	testing.expect(t, !jatelo.test_app_has_text(&ta, "4 of 4 ready — Local desk created"))
 
 	testing.expect(t, jatelo.test_app_click(&ta, "home-setup-expand-btn"))
 	wave_b_advance(&ta)
@@ -780,7 +782,7 @@ test_return_from_apply_checkin_and_whimsy :: proc(t: ^testing.T) {
 	wave_b_advance(&ta)
 
 	jatelo.test_app_expect_text(t, &ta, "Opens employer page · Status stays Up Next until you confirm")
-	jatelo.test_app_expect_text(t, &ta, "Open my resume folder too (remembered)")
+	jatelo.test_app_expect_text(t, &ta, "Always open resume folder")
 
 	testing.expect(t, jatelo.test_app_click(&ta, "dock-primary-btn"))
 	wave_b_advance(&ta)

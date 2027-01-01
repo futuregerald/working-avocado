@@ -137,7 +137,7 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 	search_bdr := p.border if p.is_dark else p.ink
 	chip_bg := p.bg_muted if p.is_dark else p.bg_subtle
 	chip_bdr := p.border if p.is_dark else p.line
-	search_face := ui.pressable(
+	search_trigger := ui.pressable(
 		ui.icon_view(&fc.sctx, .Search, size = 14, color = p.fg_mute),
 		ui.text(search_lbl, st = ui.Style{font_size = ty.compact_button_label, color = p.fg_mute, font_id = fnt_semi}),
 		ui.flex_spacer(),
@@ -154,13 +154,13 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 		direction      = .Row,
 		st             = ui.Style{
 			width         = search_w,
-			height        = f32(32),
+			height        = f32(36),
 			padding_x     = f32(10),
 			gap           = f32(8),
 			align_items   = .Center,
 			background    = search_bg,
-			border_radius = f32(9),
-			border_width  = f32(1.5),
+			border_radius = f32(10),
+			border_width  = f32(1),
 			border_color  = search_bdr,
 		},
 		hover_style    = ui.Style{background = p.bg_subtle},
@@ -168,16 +168,6 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 		a11y_label     = "Quick Jump Command Palette",
 		key            = "hdr-cmd-trigger",
 		burst_on_click = true,
-	)
-	search_trigger := scene.col(
-		search_face,
-		scene.spacer(3),
-		width        = search_w,
-		bg           = p.lip,
-		radius       = 9,
-		border_width = 1 if p.is_dark else 0,
-		border_color = p.border if p.is_dark else render.Color{},
-		cross_align  = .Stretch,
 	)
 
 	view_opts := [2]cav.Segmented_Tab_Option{
@@ -192,7 +182,7 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 		label     = "Add Role",
 		icon      = .Plus,
 		variant   = .Secondary,
-		size      = .Compact,
+		size      = .Default,
 		on_header = true,
 		on_click  = ui.call(on_open_add_role, st),
 	}))
@@ -201,18 +191,24 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 		options   = view_opts[:],
 		active    = view_idx,
 		on_change = ui.Int_Binding{on_change = on_header_view_seg, user = st},
-		height    = 32,
+		height    = 36,
 		min_tab_w = 56,
-		on_header = true,
+		on_header = false,
+		st        = ui.Style{
+			border_width  = f32(1),
+			border_color  = search_bdr,
+			border_radius = f32(11),
+		},
 	}))
 	append(&trailing_controls, wa_button(cav.Button_Props{
-		key       = "hdr-ask-btn",
-		label     = "Ask Avocado",
-		icon      = .Sparkles,
-		variant   = .Ink,
-		size      = .Compact,
-		on_header = true,
-		on_click  = ui.call(on_toggle_ask_drawer, st),
+		key        = "hdr-ask-btn",
+		label      = "Ask Avocado",
+		icon       = .Sparkles,
+		variant    = .Ink,
+		size       = .Default,
+		lip_height = f32(0),
+		on_header  = true,
+		on_click   = ui.call(on_toggle_ask_drawer, st),
 	}))
 	trailing_group := [1]ui.Node{
 		ui.row(..trailing_controls[:], st = ui.Style{gap = f32(10), align_items = .Center}),

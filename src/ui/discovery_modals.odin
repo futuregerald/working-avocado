@@ -650,7 +650,7 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 			on_click = ui.call(on_find_roles_open_schedules, st),
 		}))
 
-		prov_lbl := ai.provider_display_name(app_state_active_provider(st))
+		prov_lbl := ui_provider_display_name(app_state_active_provider(st))
 		prof, has_prof := active_profile(st)
 		saved_target := strings.trim_space(prof.target_role) if has_prof else ""
 		search_m_opts := model_options_for_state(st, st.settings.search_model, context.temp_allocator)

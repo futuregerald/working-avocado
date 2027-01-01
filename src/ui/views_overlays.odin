@@ -541,7 +541,7 @@ on_settings_provider_mode_seg :: proc(idx: int, user: rawptr) {
 		set_owned_str(&st.settings.provider_mode, "acp", st.allocator)
 		cur_prov := app_state_active_provider(st)
 		if !ai.provider_is_acp(cur_prov) {
-			set_owned_str(&st.settings.ai_engine, "Claude Code (ACP)", st.allocator)
+			set_owned_str(&st.settings.ai_engine, "Claude Code", st.allocator)
 		}
 	}
 	st.settings_conn_ok = nil
@@ -837,13 +837,13 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	vibe_opts := [2]cav.Segmented_Tab_Option{{label = "Sunshine Desk"}, {label = "Quiet Linen"}}
 	theme_opts := [2]cav.Segmented_Tab_Option{{label = "Light"}, {label = "Dark"}}
 	vault_opts := [2]cav.Segmented_Tab_Option{{label = "System Keychain"}, {label = "1Password (op://)"}}
-	mode_opts := [2]cav.Segmented_Tab_Option{{label = "ACP Agent"}, {label = "Direct API"}}
-	acp_opts := [3]string{"Claude Code (ACP)", "Antigravity (ACP)", "Custom ACP"}
+	mode_opts := [2]cav.Segmented_Tab_Option{{label = "Local AI App"}, {label = "API Key"}}
+	acp_opts := [3]string{"Claude Code", "Antigravity", "Custom Local Tool"}
 	direct_opts := [3]string{"Anthropic", "OpenAI / Local", "Google Gemini"}
 
 	active_prov := app_state_active_provider(st)
 	is_direct := !ai.provider_is_acp(active_prov)
-	cur_engine := ai.provider_display_name(active_prov)
+	cur_engine := ui_provider_display_name(active_prov)
 	engine_opts := direct_opts[:] if is_direct else acp_opts[:]
 	field_w := f32(500)
 
@@ -851,22 +851,12 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	enc_label := "Encrypted (System Keychain)" if is_db_enc else "On-demand (locks when you save a secret)"
 	enc_tone := cav.Pill_Tone.Green if is_db_enc else cav.Pill_Tone.Neutral
 
-	priv_rows := make([dynamic]ui.Node, 0, 12, context.temp_allocator)
-	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
-		title          = "Local Vault Encryption",
-		subtitle       = "Resumes, cover letters, notes, and offer vault items stay private on this device.",
-		wrap_on_narrow = true,
-	}))
+	enc_trailing: ui.Node
 	if is_db_enc {
-		append(&priv_rows, ui.row(
-			cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
-			ui.flex_spacer(),
-			st = ui.Style{gap = f32(8), padding_bottom = f32(6), align_items = .Center},
-		))
+		enc_trailing = cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true})
 	} else {
-		append(&priv_rows, ui.row(
+		enc_trailing = ui.col(
 			cav.pill(cav.Pill_Props{label = enc_label, tone = enc_tone, compact = true}),
-			ui.flex_spacer(),
 			wa_button(cav.Button_Props{
 				key      = "settings-enable-encryption-btn",
 				label    = "Enable Local Encryption",
@@ -874,9 +864,17 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 				size     = .Compact,
 				on_click = ui.call(on_settings_enable_encryption, st),
 			}),
-			st = ui.Style{gap = f32(8), padding_bottom = f32(6), align_items = .Center},
-		))
+			st = ui.Style{gap = f32(6), align_items = .End},
+		)
 	}
+
+	priv_rows := make([dynamic]ui.Node, 0, 12, context.temp_allocator)
+	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
+		title          = "Local Vault Encryption",
+		subtitle       = "Resumes, cover letters, notes, and offer vault items stay private on this device.",
+		wrap_on_narrow = false,
+		trailing       = enc_trailing,
+	}))
 	append(&priv_rows, cav.settings_row(cav.Settings_Row_Props{
 		title            = "Connection Mode",
 		show_top_divider = true,
@@ -1165,7 +1163,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 		ui.col(
 			ui.text("UNDER THE HOOD", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
 			ui.text("Power Controls & Technical Details", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
-			ui.text("1Password op://, custom ACP commands, local HTTP endpoints, voice model files, 60 Hz display cap & backup folder.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
+			ui.text("Advanced AI connections, password manager, voice model, and performance options", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
 			st = ui.Style{flex = f32(1), gap = f32(2), align_items = .Stretch},
 		),
 		ui.icon_view(&fc.sctx, .Chevron_Down if st.settings_under_hood_open else .Chevron_Right, size = 15, color = p.fg2),
@@ -1623,7 +1621,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 	)
 
 	fb_h := fc.window_size.y if (fc != nil && fc.window_size.y > 0) else f32(900)
-	scroll_h := clamp(fb_h - 240, f32(300), f32(540))
+	scroll_h := clamp(fb_h - 210, f32(300), f32(590))
 	body := ui.scroll(body_inner, size = {548, scroll_h}, key = "settings-modal-scroll")
 
 	return cav.modal_sheet(
@@ -1657,7 +1655,7 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 on_voice_mode_seg :: proc(idx: int, user: rawptr) {
 	st := cast(^App_State)user
 	if idx == 1 && !st.settings.voice_cloud_opt_in {
-		show_toast(st, "Enable Cloud STT fallback switch first", "Local speech recognition is private on this device.", .Info)
+		show_toast(st, "Enable Cloud voice fallback switch first", "Local speech recognition is private on this device.", .Info)
 		return
 	}
 	st.settings.voice_stt_mode = .Cloud if idx == 1 else .Local

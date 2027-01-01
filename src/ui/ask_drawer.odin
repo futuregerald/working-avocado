@@ -186,7 +186,7 @@ on_ask_quick_research :: proc(user: rawptr) {
 @(private="file")
 on_ask_quick_onboard_prefs :: proc(user: rawptr) {
 	st := cast(^App_State)user
-	app_state_send_ask_prompt(st, "Help me set my target role, preferred location or work mode, and minimum compensation using update_profile_search_prefs.")
+	app_state_send_ask_prompt(st, "Help me set my target role, preferred location or work mode, and minimum compensation.")
 }
 
 @(private="file")
@@ -204,7 +204,7 @@ on_ask_quick_onboard_import :: proc(user: rawptr) {
 @(private="file")
 on_ask_quick_schedule :: proc(user: rawptr) {
 	st := cast(^App_State)user
-	app_state_send_ask_prompt(st, "Schedule a daily morning hunt at 8:00 UTC with stale-link auditing.")
+	app_state_send_ask_prompt(st, "Schedule a weekday morning job search with stale-link checks.")
 }
 
 ask_drawer_panel_width :: proc(win_w: f32) -> f32 {
@@ -260,7 +260,7 @@ build_ask_drawer :: proc(st: ^App_State) -> ui.Node {
 	header := ui.row(
 		avocado_emblem(22),
 		ui.text("Ask Avocado", st = ui.Style{font_size = 15.0, font_id = fnt_bold, color = p.fg}),
-		cav.pill(cav.Pill_Props{label = ai.provider_display_name(prov), tone = .Neutral, compact = true}),
+		cav.pill(cav.Pill_Props{label = ui_provider_display_name(prov), tone = .Neutral, compact = true}),
 		ui.flex_spacer(),
 		wa_button(cav.Button_Props{
 			key        = "ask-settings-btn",

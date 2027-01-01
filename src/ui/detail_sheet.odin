@@ -1436,7 +1436,7 @@ build_resume_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.
 		}))
 	}
 
-	prov_name := ai.provider_display_name(app_state_active_provider(st))
+	prov_name := ui_provider_display_name(app_state_active_provider(st))
 	letter_placeholder := fmt.tprintf("Drafting with %s...", prov_name) if is_drafting_this_role else "Write or draft a concise, tailored cover letter..."
 	letter_empty := len(strings.trim_space(st.cover_letter_draft)) == 0
 	has_letter_file := st.has_cover_letter && len(strings.trim_space(st.cover_letter.file_path)) > 0
@@ -1602,14 +1602,17 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 				on_change = ui.Bool_Binding{on_change = on_prep_done_change, user = pctx},
 				key       = chk_key,
 			))
-			append(&drawer_items, ui.text("Your Talking Points", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}))
-			append(&drawer_items, ui.text_area(
-				item.user_notes,
-				on_change   = ui.String_Binding{on_change = on_prep_note_change, user = pctx},
-				placeholder = "Jot down your story or metrics...",
-				width       = ta_w,
-				height      = 88,
-				key         = ta_key,
+			append(&drawer_items, ui.col(
+				ui.text("Your Talking Points", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+				ui.text_area(
+					item.user_notes,
+					on_change   = ui.String_Binding{on_change = on_prep_note_change, user = pctx},
+					placeholder = "Jot down your story or metrics...",
+					width       = ta_w,
+					height      = 88,
+					key         = ta_key,
+				),
+				st = ui.Style{gap = f32(4), align_items = .Stretch},
 			))
 
 			drawer := cav.unfurl(
@@ -1681,7 +1684,7 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 		key      = "prep-research-btn",
 		label    = "Researching..." if is_researching else "Research & Generate Prep",
 		icon     = .Sparkles,
-		variant  = .Primary,
+		variant  = .Primary if q_num == 0 else .Secondary,
 		size     = .Compact,
 		disabled = is_researching,
 		on_click = ui.call(on_research_prep_click, st),
@@ -2265,7 +2268,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 		})
 		append(&secondary_items, ui.checkbox(
 			st.settings.open_resume_folder,
-			"Resume folder" if compact else "Open my resume folder too (remembered)",
+			"Open resume folder" if compact else "Always open resume folder",
 			on_change = ui.Bool_Binding{on_change = on_dock_resume_chk, user = st},
 			key       = "dock-resume-folder-chk",
 		))
@@ -2354,7 +2357,11 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 	apply_helper: ui.Node
 	has_apply_helper := role.stage == .Up_Next
 	if has_apply_helper {
-		apply_helper = ui.text("Opens employer page · Status stays Up Next until you confirm", st = ui.Style{font_size = 11.0, color = p.fg_mute})
+		apply_helper = ui.text(
+			"Opens employer page · Status stays Up Next until you confirm",
+			wrap = true,
+			st   = ui.Style{font_size = 11.0, color = p.fg_mute},
+		)
 	}
 	if wrap_dock {
 		dock_rows := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
@@ -2380,7 +2387,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 			scene.col(
 				..dock_rows[:],
 				spacing     = 6,
-				padding     = [4]f32{10, pad_x, 10, pad_x},
+				padding     = [4]f32{11, pad_x, 16, pad_x},
 				bg          = p.surface,
 				cross_align = .Stretch,
 			),
@@ -2407,9 +2414,9 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 		scene.rect({0, 1}, p.line),
 		scene.col(
 			..dock_inner_rows[:],
-			spacing     = 5,
-			padding     = [4]f32{10, pad_x, 10, pad_x},
-			min_height  = 64,
+			spacing     = 6,
+			padding     = [4]f32{11, pad_x, 16, pad_x},
+			min_height  = 78 if has_apply_helper else 64,
 			bg          = p.surface,
 			cross_align = .Stretch,
 		),

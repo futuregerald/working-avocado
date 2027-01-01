@@ -456,39 +456,42 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	hero_title := "Your job search desk" if has_roles else "Build your private shortlist"
 	hero_sub := "Manage your target role, base documents, and searches, or jump back into your active pipeline." if has_roles else "Save what you are looking for, attach your base documents, and start discovering roles."
 
-	prog_bar_w := max(f32(160), content_w - 48)
-	prog_fill_w := prog_bar_w * (f32(prog_done) / f32(max(1, prog_total)))
-	prog_label := fmt.tprintf("%d of %d ready — Local desk created", prog_done, prog_total)
-	progress_strip := ui.col(
-		ui.row(
-			ui.text(prog_label, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg}),
-			ui.flex_spacer(),
-			ui.text(fmt.tprintf("%d%%", (prog_done * 100) / max(1, prog_total)), st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.green_text}),
-			st = ui.Style{align_items = .Center},
+	hero_items := make([dynamic]ui.Node, 0, 2, context.temp_allocator)
+	append(&hero_items, ui.row(
+		avocado_ripe_hero(40),
+		ui.col(
+			ui.text(hero_eyebrow, st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+			ui.text(hero_title, wrap = true, st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
+			ui.text(hero_sub, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
+			st = ui.Style{flex = f32(1), gap = f32(3), align_items = .Stretch},
 		),
-		scene.row(
-			scene.rect({prog_fill_w, 6}, p.green, radius = 3) if prog_fill_w > 0 else scene.spacer(0),
-			width       = prog_bar_w,
-			height      = 6,
-			bg          = p.bg_muted,
-			radius      = 3,
-			cross_align = .Center,
-		),
-		st = ui.Style{gap = f32(5), align_items = .Stretch},
-	)
-
-	hero := ui.col(
-		ui.row(
-			avocado_ripe_hero(40),
-			ui.col(
-				ui.text(hero_eyebrow, st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
-				ui.text(hero_title, wrap = true, st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
-				ui.text(hero_sub, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
-				st = ui.Style{flex = f32(1), gap = f32(3), align_items = .Stretch},
+		st = ui.Style{gap = f32(12), align_items = .Center},
+	))
+	if !setup_all_done {
+		prog_bar_w := max(f32(160), content_w - 48)
+		prog_fill_w := prog_bar_w * (f32(prog_done) / f32(max(1, prog_total)))
+		prog_label := fmt.tprintf("%d of %d ready — Local desk created", prog_done, prog_total)
+		progress_strip := ui.col(
+			ui.row(
+				ui.text(prog_label, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg}),
+				ui.flex_spacer(),
+				ui.text(fmt.tprintf("%d%%", (prog_done * 100) / max(1, prog_total)), st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.green_text}),
+				st = ui.Style{align_items = .Center},
 			),
-			st = ui.Style{gap = f32(12), align_items = .Center},
-		),
-		progress_strip,
+			scene.row(
+				scene.rect({prog_fill_w, 6}, p.green, radius = 3) if prog_fill_w > 0 else scene.spacer(0),
+				width       = prog_bar_w,
+				height      = 6,
+				bg          = p.bg_muted,
+				radius      = 3,
+				cross_align = .Center,
+			),
+			st = ui.Style{gap = f32(5), align_items = .Stretch},
+		)
+		append(&hero_items, progress_strip)
+	}
+	hero := ui.col(
+		..hero_items[:],
 		st = ui.Style{gap = f32(10), align_items = .Stretch},
 	)
 
@@ -814,8 +817,8 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 		ribbon_raw := cav.card(
 			cav.Card_Props{key = "home-setup-ribbon", tier = .Hairline, padding = 12, gap = 8},
 			ui.row(
-				cav.pill(cav.Pill_Props{label = "3 of 3 ready", tone = .Green, icon = .Check, compact = true}),
-				ui.text("Desk setup complete · target role & base documents saved", wrap = true, st = ui.Style{flex = f32(1), font_size = 12.5, color = p.fg2}),
+				cav.pill(cav.Pill_Props{label = "4 of 4 ready", tone = .Green, icon = .Check, compact = true}),
+				ui.text("Desk setup ready · target role & base documents saved", wrap = true, st = ui.Style{flex = f32(1), font_size = 12.5, color = p.fg2}),
 				wa_button(cav.Button_Props{
 					key      = "home-setup-expand-btn",
 					label    = "Hide desk setup" if st.home_setup_expanded else "Edit desk setup",
