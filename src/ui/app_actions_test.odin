@@ -508,6 +508,20 @@ test_discovery_memory_tools_7ats_sources_and_hybrid_url_stale_guards :: proc(t: 
 		200,
 		`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Principal Architect","hiringOrganization":{"name":"Glacier Corp"},"jobLocationType":"TELECOMMUTE","description":"<p>Own core systems. Must be in office 3 days per week in Seattle.</p>"}</script></head><body><h1>Principal Architect</h1></body></html>`,
 	)
+	jnet.mock_on(
+		&mock_http,
+		.Get,
+		"https://spa.example.com/jobs/4",
+		200,
+		`<html><head><title>Careers</title></head><body><noscript>Please enable JavaScript to view this page.</noscript></body></html>`,
+	)
+	jnet.mock_on(
+		&mock_http,
+		.Get,
+		"https://jobs.blocked-agency.example.com/jobs/5",
+		403,
+		`<html><head><title>403 Forbidden</title></head><body><p>Forbidden</p></body></html>`,
+	)
 
 	st: App_State
 	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false)
@@ -661,6 +675,30 @@ test_discovery_memory_tools_7ats_sources_and_hybrid_url_stale_guards :: proc(t: 
 	testing.expect(t, strings.contains(r_hyb.content, `"hybrid_warnings":`))
 	testing.expect(t, strings.contains(r_hyb.content, "days per week in"))
 	ai.destroy_tool_result(&r_hyb)
+
+	r_spa := run_hybrid_call_for_test(&st, hexec, ai.Tool_Call{
+		id             = "h_spa",
+		name           = "import_role_from_url",
+		arguments_json = `{"url":"https://spa.example.com/jobs/4"}`,
+	})
+	testing.expect(t, r_spa.is_error)
+	testing.expect(t, strings.contains(r_spa.content, "needs_browser=true"))
+	ai.destroy_tool_result(&r_spa)
+
+	_, _, _ = store.upsert_blocklist_rule(s, prof.id, model.Blocklist_Rule{
+		scope   = .Domain,
+		pattern = "*.blocked-agency.example.com",
+		enabled = true,
+	})
+	app_state_reload_roles(&st)
+	r_blk403 := run_hybrid_call_for_test(&st, hexec, ai.Tool_Call{
+		id             = "h_blk403",
+		name           = "import_role_from_url",
+		arguments_json = `{"url":"https://jobs.blocked-agency.example.com/jobs/5","company_override":"Clean Co","title_override":"Director"}`,
+	})
+	testing.expect(t, r_blk403.is_error)
+	testing.expect(t, strings.contains(r_blk403.content, "blocklist"))
+	ai.destroy_tool_result(&r_blk403)
 
 	cap_role_id, _ := store.create_role(s, prof.id, model.Role{
 		company   = "BlockedCo",

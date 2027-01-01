@@ -324,11 +324,11 @@ parse_greenhouse_json :: proc(
 			jd := extract_readable_jd(content, job_url, context.temp_allocator)
 			wm := infer_work_mode(location) if len(location) > 0 else jd.work_mode
 			append(&out, Discovered_Role{
-				company                  = strings.clone(company_label, allocator),
-				title                    = strings.clone(strings.trim_space(title), allocator),
-				location                 = strings.clone(location if len(location) > 0 else model.work_mode_label(wm), allocator),
+				company                  = sanitize_untrusted_text(company_label, 120, false, allocator),
+				title                    = sanitize_untrusted_text(title, 180, false, allocator),
+				location                 = sanitize_untrusted_text(location if len(location) > 0 else model.work_mode_label(wm), 120, false, allocator),
 				work_mode                = wm,
-				comp_display             = strings.clone(jd.comp_display, allocator),
+				comp_display             = sanitize_untrusted_text(jd.comp_display, 64, false, allocator),
 				pay_max_k                = jd.pay_max_k,
 				apply_url                = sanitize_discovered_https_url(job_url, allocator),
 				source_label             = strings.clone("Greenhouse", allocator),
@@ -337,6 +337,7 @@ parse_greenhouse_json :: proc(
 				full_jd_responsibilities = strings.clone(jd.responsibilities, allocator),
 				full_jd_requirements     = strings.clone(jd.requirements, allocator),
 				full_jd_benefits         = strings.clone(jd.benefits, allocator),
+				hybrid_warnings          = strings.clone(jd.hybrid_warnings, allocator) if len(jd.hybrid_warnings) > 0 else "",
 			})
 		}
 	}
@@ -746,12 +747,14 @@ parse_smartrecruiters_json :: proc(
 	company_label: string,
 	slug: string,
 	allocator := context.allocator,
+	out_raw_count: ^int = nil,
 ) -> (roles: []Discovered_Role, total_found: int, ok: bool) {
 	sc := jnet.json_scanner_init(body)
 	if !jnet.json_expect_byte(&sc, '{') {
 		return nil, 0, false
 	}
 	out := make([dynamic]Discovered_Role, 0, 16, allocator)
+	raw_items := 0
 	first := true
 	for k, has := jnet.json_object_next(&sc, &first, context.temp_allocator); has; k, has = jnet.json_object_next(&sc, &first, context.temp_allocator) {
 		if k == "totalFound" {
@@ -771,6 +774,7 @@ parse_smartrecruiters_json :: proc(
 			if !jnet.json_expect_byte(&sc, '{') {
 				break
 			}
+			raw_items += 1
 			pid := ""
 			title := ""
 			comp := company_label
@@ -849,6 +853,9 @@ parse_smartrecruiters_json :: proc(
 			})
 		}
 	}
+	if out_raw_count != nil {
+		out_raw_count^ = raw_items
+	}
 	return out[:], total_found, !sc.err
 }
 
@@ -878,7 +885,8 @@ fetch_smartrecruiters_board :: proc(
 			delete(err_s, allocator)
 			break
 		}
-		page_roles, total_found, ok := parse_smartrecruiters_json(res.body, comp, clean, allocator)
+		raw_count := 0
+		page_roles, total_found, ok := parse_smartrecruiters_json(res.body, comp, clean, allocator, &raw_count)
 		destroy_fetch_result(&res, context.temp_allocator)
 		if !ok {
 			destroy_discovered_roles(page_roles, allocator)
@@ -888,11 +896,13 @@ fetch_smartrecruiters_board :: proc(
 			}
 			break
 		}
+		n_page := len(page_roles)
 		for r in page_roles {
 			append(&all_roles, r)
 		}
 		delete(page_roles, allocator)
-		if len(page_roles) < 100 || (total_found > 0 && offset + 100 >= total_found) {
+		eff_count := max(raw_count, n_page)
+		if eff_count < 100 || (total_found > 0 && offset + 100 >= total_found) {
 			break
 		}
 	}
@@ -1015,6 +1025,7 @@ parse_recruitee_json :: proc(
 	body: string,
 	company_label: string,
 	allocator := context.allocator,
+	slug: string = "",
 ) -> ([]Discovered_Role, bool) {
 	sc := jnet.json_scanner_init(body)
 	if !jnet.json_expect_byte(&sc, '{') {
@@ -1058,7 +1069,9 @@ parse_recruitee_json :: proc(
 			if len(strings.trim_space(title)) == 0 {
 				continue
 			}
-			_ = offer_slug
+			if len(job_url) == 0 && len(slug) > 0 && len(offer_slug) > 0 {
+				job_url = fmt.tprintf("https://%s.recruitee.com/o/%s", slug, offer_slug)
+			}
 			combined := strings.concatenate([]string{desc, "\n<h3>Requirements</h3>\n", reqs}, context.temp_allocator) if len(reqs) > 0 else desc
 			jd := extract_readable_jd(combined, job_url, context.temp_allocator)
 			wm := model.Work_Mode.Remote
@@ -1111,7 +1124,7 @@ fetch_recruitee_board :: proc(
 		return nil, strings.clone(res.err_msg, allocator), false
 	}
 	comp := label if len(strings.trim_space(label)) > 0 else humanize_slug(clean, context.temp_allocator)
-	roles, ok := parse_recruitee_json(res.body, comp, allocator)
+	roles, ok := parse_recruitee_json(res.body, comp, allocator, clean)
 	if !ok {
 		destroy_discovered_roles(roles, allocator)
 		return nil, strings.clone("Invalid Recruitee JSON response", allocator), false

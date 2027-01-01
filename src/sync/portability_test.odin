@@ -449,4 +449,14 @@ test_json_v7_discovery_memory_and_7ats_validation :: proc(t: ^testing.T) {
 	defer model.destroy_workspace_snapshot(&bad_mem_url)
 	defer if len(bmu_err) > 0 { delete(bmu_err) }
 	testing.expect(t, !bmu_ok)
+
+	bad_ats, ba_err, ba_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":7,"job_sources":[{"kind":"ashby","slug_or_url":"acme?evil=1","label":"Bad","enabled":true,"auto_discovered":false}]}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_ats)
+	defer if len(ba_err) > 0 { delete(ba_err) }
+	testing.expect(t, !ba_ok)
+
+	bad_esc, be_err, be_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":7,"discovery_memory":[{"company":"A","title":"B","reason":"ansi \u001b[31m","status":"rejected"}]}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_esc)
+	defer if len(be_err) > 0 { delete(be_err) }
+	testing.expect(t, !be_ok)
 }

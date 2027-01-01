@@ -1949,20 +1949,38 @@ execute_app_tool_sync :: proc(
 			return tool_err(call, "Posting appears closed or no longer available; role was not saved.", allocator)
 		}
 
+		r_alloc := st.tool_bridge.allocator if from_bridge else context.allocator
+		if len(strings.trim_space(dr.apply_url)) == 0 {
+			if raw_u, has_raw_u := arg_str(&args, "url"); has_raw_u {
+				dr.apply_url = hunt.sanitize_discovered_https_url(raw_u, r_alloc)
+			}
+		}
+		if len(strings.trim_space(dr.apply_url)) == 0 {
+			return tool_err(call, "Invalid or non-HTTPS posting URL", allocator)
+		}
+
+		has_ov_c := false
 		if ov_c, ok := arg_str(&args, "company_override"); ok && len(strings.trim_space(ov_c)) > 0 {
-			r_alloc := st.tool_bridge.allocator if from_bridge else context.allocator
 			if len(dr.company) > 0 { delete(dr.company, r_alloc) }
 			dr.company = strings.clone(strings.trim_space(ov_c), r_alloc)
+			has_ov_c = true
 		}
+		has_ov_t := false
 		if ov_t, ok := arg_str(&args, "title_override"); ok && len(strings.trim_space(ov_t)) > 0 {
-			r_alloc := st.tool_bridge.allocator if from_bridge else context.allocator
 			if len(dr.title) > 0 { delete(dr.title, r_alloc) }
 			dr.title = strings.clone(strings.trim_space(ov_t), r_alloc)
+			has_ov_t = true
+		}
+		if dr.needs_browser {
+			if !has_ov_c || !has_ov_t {
+				return tool_err(call, "This page requires a browser to render job details (needs_browser=true); inspect in browser or pass both company_override and title_override.", allocator)
+			}
+			if len(dr.full_jd_mandate) > 0 { delete(dr.full_jd_mandate, r_alloc); dr.full_jd_mandate = "" }
+			if len(dr.full_jd_responsibilities) > 0 { delete(dr.full_jd_responsibilities, r_alloc); dr.full_jd_responsibilities = "" }
+			if len(dr.full_jd_requirements) > 0 { delete(dr.full_jd_requirements, r_alloc); dr.full_jd_requirements = "" }
+			if len(dr.full_jd_benefits) > 0 { delete(dr.full_jd_benefits, r_alloc); dr.full_jd_benefits = "" }
 		}
 		if len(strings.trim_space(dr.company)) == 0 || len(strings.trim_space(dr.title)) == 0 {
-			if dr.needs_browser {
-				return tool_err(call, "This page requires a browser to render job details (needs_browser=true); inspect in browser or pass company_override/title_override.", allocator)
-			}
 			return tool_err(call, "Could not determine both company and title from URL; pass company_override/title_override", allocator)
 		}
 

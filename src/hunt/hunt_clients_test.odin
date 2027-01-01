@@ -705,4 +705,38 @@ test_jsonld_currency_guard_hybrid_captcha_and_closed_signals :: proc(t: ^testing
 		if s.kind == .Careers_URL && s.slug_or_url == "https://example.com/hiring" { found_hiring = true }
 	}
 	testing.expect(t, found_sr && found_wk && found_rc && found_pp && found_wwu && found_hiring)
+
+	long_pad := strings.repeat("Distributed platform engineering leadership experience with cloud infrastructure and reliability. ", 25, context.temp_allocator)
+	legit_sec_html := strings.concatenate([]string{
+		`<html><head><title>Director of Security Platform | Northwind</title></head><body><h1>Director of Security Platform</h1><p>`,
+		long_pad,
+		`Candidates complete a standard security check and build IAM access denied auditing pipelines.</p></body></html>`,
+	}, context.temp_allocator)
+	jd_legit := extract_readable_jd(legit_sec_html, "https://northwind.example.com/jobs/sec")
+	defer destroy_extracted_jd(&jd_legit)
+	testing.expect(t, !jd_legit.captcha_detected)
+	testing.expect_value(t, jd_legit.title, "Director of Security Platform")
+
+	unclosed_scripts := strings.repeat(`<script type="application/ld+json">{"@type":"JobPosting"`, 200, context.temp_allocator)
+	jp_unclosed := extract_jsonld_job_posting(unclosed_scripts, context.temp_allocator)
+	testing.expect(t, !jp_unclosed.found)
+
+	deep_salary := `<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Deep Salary Role","description":"Systems work","baseSalary":[[[[[[[[[[[{"currency":"USD","value":300000}]]]]]]]]]]]}</script></head><body></body></html>`
+	jp_deep := extract_jsonld_job_posting(deep_salary, context.temp_allocator)
+	testing.expect(t, jp_deep.found)
+	testing.expect_value(t, jp_deep.pay_max_k, 0)
+
+	gh_ansi := `{"jobs":[{"title":"Director\u001b[31m Red\u001b[0m","location":{"name":"Remote"},"absolute_url":"https://boards.greenhouse.io/acme/jobs/1","content":"<p>Must be in office 3 days per week in Boston.</p>"}]}`
+	gh_roles, gh_ok := parse_greenhouse_json(gh_ansi, "Acme\u202ECorp", context.allocator)
+	defer destroy_discovered_roles(gh_roles)
+	testing.expect(t, gh_ok && len(gh_roles) == 1)
+	testing.expect_value(t, gh_roles[0].title, "Director Red")
+	testing.expect_value(t, gh_roles[0].company, "AcmeCorp")
+	testing.expect(t, len(gh_roles[0].hybrid_warnings) > 0)
+
+	rc_no_url := `{"offers":[{"slug":"staff-eng","title":"Staff Engineer","remote":true}]}`
+	rc_roles, rc_ok := parse_recruitee_json(rc_no_url, "Tellent", context.allocator, "tellent")
+	defer destroy_discovered_roles(rc_roles)
+	testing.expect(t, rc_ok && len(rc_roles) == 1)
+	testing.expect_value(t, rc_roles[0].apply_url, "https://tellent.recruitee.com/o/staff-eng")
 }

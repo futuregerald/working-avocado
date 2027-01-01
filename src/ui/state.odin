@@ -3770,37 +3770,29 @@ app_state_poll_hunt :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 			} else if outcome.role.is_closed {
 				st.add_role_fetch_error = true
 				set_owned_str(&st.add_role_fetch_status, "This posting appears closed; review before saving.", st.allocator)
-			} else if !outcome.ok && outcome.role.needs_browser {
+			} else if outcome.role.needs_browser {
 				st.add_role_fetch_error = true
 				set_owned_str(&st.add_role_fetch_status, "This page requires a browser to load; enter fields manually below.", st.allocator)
 			} else if outcome.ok {
-				if outcome.role.needs_browser && len(strings.trim_space(outcome.role.title)) == 0 {
-					st.add_role_fetch_error = true
-					set_owned_str(&st.add_role_fetch_status, "This page requires a browser to load; enter fields manually below.", st.allocator)
+				if len(outcome.role.company) > 0 { set_owned_str(&st.add_role_company_draft, outcome.role.company, st.allocator) }
+				if len(outcome.role.title) > 0 { set_owned_str(&st.add_role_title_draft, outcome.role.title, st.allocator) }
+				if len(outcome.role.comp_display) > 0 { set_owned_str(&st.add_role_comp_draft, outcome.role.comp_display, st.allocator) }
+				if len(outcome.role.location) > 0 { set_owned_str(&st.add_role_location_draft, outcome.role.location, st.allocator) }
+				if outcome.role.work_mode == .Hybrid { st.add_role_work_mode_idx = 1 } else if outcome.role.work_mode == .Onsite { st.add_role_work_mode_idx = 2 } else { st.add_role_work_mode_idx = 0 }
+				jd_parts := make([dynamic]string, 0, 4, context.temp_allocator)
+				if len(outcome.role.full_jd_mandate) > 0 { append(&jd_parts, outcome.role.full_jd_mandate) }
+				if len(outcome.role.full_jd_responsibilities) > 0 { append(&jd_parts, outcome.role.full_jd_responsibilities) }
+				if len(outcome.role.full_jd_requirements) > 0 { append(&jd_parts, outcome.role.full_jd_requirements) }
+				if len(outcome.role.full_jd_benefits) > 0 { append(&jd_parts, outcome.role.full_jd_benefits) }
+				if len(jd_parts) > 0 {
+					set_owned_str(&st.add_role_jd_draft, strings.join(jd_parts[:], "\n\n", context.temp_allocator), st.allocator)
+				}
+				if len(strings.trim_space(outcome.role.hybrid_warnings)) > 0 {
+					st.add_role_fetch_error = false
+					set_owned_str(&st.add_role_fetch_status, fmt.tprintf("Prefilled from URL. Note: %s", outcome.role.hybrid_warnings), st.allocator)
 				} else {
-					if len(outcome.role.company) > 0 { set_owned_str(&st.add_role_company_draft, outcome.role.company, st.allocator) }
-					if len(outcome.role.title) > 0 { set_owned_str(&st.add_role_title_draft, outcome.role.title, st.allocator) }
-					if len(outcome.role.comp_display) > 0 { set_owned_str(&st.add_role_comp_draft, outcome.role.comp_display, st.allocator) }
-					if len(outcome.role.location) > 0 { set_owned_str(&st.add_role_location_draft, outcome.role.location, st.allocator) }
-					if outcome.role.work_mode == .Hybrid { st.add_role_work_mode_idx = 1 } else if outcome.role.work_mode == .Onsite { st.add_role_work_mode_idx = 2 } else { st.add_role_work_mode_idx = 0 }
-					jd_parts := make([dynamic]string, 0, 4, context.temp_allocator)
-					if len(outcome.role.full_jd_mandate) > 0 { append(&jd_parts, outcome.role.full_jd_mandate) }
-					if len(outcome.role.full_jd_responsibilities) > 0 { append(&jd_parts, outcome.role.full_jd_responsibilities) }
-					if len(outcome.role.full_jd_requirements) > 0 { append(&jd_parts, outcome.role.full_jd_requirements) }
-					if len(outcome.role.full_jd_benefits) > 0 { append(&jd_parts, outcome.role.full_jd_benefits) }
-					if len(jd_parts) > 0 {
-						set_owned_str(&st.add_role_jd_draft, strings.join(jd_parts[:], "\n\n", context.temp_allocator), st.allocator)
-					}
-					if len(strings.trim_space(outcome.role.hybrid_warnings)) > 0 {
-						st.add_role_fetch_error = false
-						set_owned_str(&st.add_role_fetch_status, fmt.tprintf("Prefilled from URL. Note: %s", outcome.role.hybrid_warnings), st.allocator)
-					} else if outcome.role.needs_browser {
-						st.add_role_fetch_error = true
-						set_owned_str(&st.add_role_fetch_status, "This page requires a browser to load full details; review fields below.", st.allocator)
-					} else {
-						st.add_role_fetch_error = false
-						set_owned_str(&st.add_role_fetch_status, "Prefilled from URL. Review fields and click Save Role.", st.allocator)
-					}
+					st.add_role_fetch_error = false
+					set_owned_str(&st.add_role_fetch_status, "Prefilled from URL. Review fields and click Save Role.", st.allocator)
 				}
 			} else {
 				st.add_role_fetch_error = true

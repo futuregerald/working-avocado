@@ -618,6 +618,35 @@ is_valid_dns_label :: proc(s: string) -> bool {
 }
 
 @(private="file")
+is_valid_board_slug_import :: proc(s: string) -> bool {
+	if len(s) == 0 || len(s) > 80 {
+		return false
+	}
+	if s == "." || s[0] == '.' || s[len(s) - 1] == '.' || strings.contains(s, "..") {
+		return false
+	}
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+@(private="file")
+has_non_newline_control_bytes :: proc(s: string) -> bool {
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		if ch == 0x7F || (ch < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') {
+			return true
+		}
+	}
+	return false
+}
+
+@(private="file")
 is_safe_import_job_source :: proc(kind: model.Job_Source_Kind, raw: string) -> bool {
 	t := strings.trim_space(raw)
 	if len(t) == 0 || len(t) > 1024 || sys.has_control_bytes(t) {
@@ -627,10 +656,7 @@ is_safe_import_job_source :: proc(kind: model.Job_Source_Kind, raw: string) -> b
 	case .Careers_URL, .RSS_Blog:
 		return sys.validate_external_url(t)
 	case .Ashby, .Greenhouse, .Lever, .SmartRecruiters, .Workable:
-		if len(t) > 120 || sys.has_dotdot_segment(t) || strings.index_byte(t, '/') >= 0 || strings.index_byte(t, '\\') >= 0 {
-			return false
-		}
-		return true
+		return is_valid_board_slug_import(t)
 	case .Recruitee, .Pinpoint:
 		return is_valid_dns_label(t)
 	case .HN_Algolia:
@@ -1348,7 +1374,7 @@ decode_workspace_json :: proc(
 					model.destroy_discovery_lead(&dl, allocator)
 					return {}, strings.clone("Discovery lead field exceeds maximum length", allocator), false
 				}
-				if sys.has_control_bytes(dl.lead_key) || sys.has_control_bytes(dl.channel) || sys.has_control_bytes(dl.source) || sys.has_control_bytes(dl.title) || sys.has_control_bytes(dl.url) || sys.has_control_bytes(dl.checked_at) {
+				if sys.has_control_bytes(dl.lead_key) || sys.has_control_bytes(dl.channel) || sys.has_control_bytes(dl.source) || sys.has_control_bytes(dl.title) || sys.has_control_bytes(dl.url) || sys.has_control_bytes(dl.checked_at) || has_non_newline_control_bytes(dl.summary) || has_non_newline_control_bytes(dl.companies_mentioned) {
 					model.destroy_discovery_lead(&dl, allocator)
 					return {}, strings.clone("Invalid control characters in discovery lead", allocator), false
 				}
@@ -1408,7 +1434,7 @@ decode_workspace_json :: proc(
 					model.destroy_discovery_memory_entry(&dm, allocator)
 					return {}, strings.clone("Discovery memory field exceeds maximum length", allocator), false
 				}
-				if sys.has_control_bytes(dm.canonical_key) || sys.has_control_bytes(dm.company) || sys.has_control_bytes(dm.title) || sys.has_control_bytes(dm.url) || sys.has_control_bytes(dm.recheck_after) || sys.has_control_bytes(dm.evaluated_at) || sys.has_control_bytes(dm.created_at) {
+				if sys.has_control_bytes(dm.canonical_key) || sys.has_control_bytes(dm.company) || sys.has_control_bytes(dm.title) || sys.has_control_bytes(dm.url) || sys.has_control_bytes(dm.recheck_after) || sys.has_control_bytes(dm.evaluated_at) || sys.has_control_bytes(dm.created_at) || has_non_newline_control_bytes(dm.reason) {
 					model.destroy_discovery_memory_entry(&dm, allocator)
 					return {}, strings.clone("Invalid control characters in discovery memory entry", allocator), false
 				}

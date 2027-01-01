@@ -837,7 +837,7 @@ test_wave2_discovery_modals_7ats_layout_and_url_import_feedback :: proc(t: ^test
 		.Get,
 		"https://spa.example.com/jobs/js",
 		200,
-		`<html><body><noscript>Please enable JavaScript to view this page.</noscript><div id="root"></div></body></html>`,
+		`<html><head><title>Careers</title></head><body><noscript>Please enable JavaScript to view this page.</noscript><div id="root"></div></body></html>`,
 	)
 	jnet.mock_on(
 		&mt,

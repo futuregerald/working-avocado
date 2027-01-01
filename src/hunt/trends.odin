@@ -481,9 +481,8 @@ check_ats_link_stale :: proc(
 		if !pok {
 			return Link_Check_Result{role_id = role_id, checked = false, is_stale = false}, true
 		}
-		needle := strings.to_lower(ats.posting_id, context.temp_allocator)
 		for dr in roles {
-			if strings.contains(strings.to_lower(dr.apply_url, context.temp_allocator), needle) {
+			if ats_role_matches_posting(dr.apply_url, ats) {
 				return Link_Check_Result{role_id = role_id, checked = true, is_stale = false}, true
 			}
 		}
@@ -506,9 +505,8 @@ check_ats_link_stale :: proc(
 		if !pok {
 			return Link_Check_Result{role_id = role_id, checked = false, is_stale = false}, true
 		}
-		needle := strings.to_lower(fmt.tprintf("/postings/%s", ats.posting_id), context.temp_allocator)
 		for dr in roles {
-			if strings.contains(strings.to_lower(dr.apply_url, context.temp_allocator), needle) {
+			if ats_role_matches_posting(dr.apply_url, ats) {
 				return Link_Check_Result{role_id = role_id, checked = true, is_stale = false}, true
 			}
 		}
@@ -521,9 +519,8 @@ check_ats_link_stale :: proc(
 		if ent.ok {
 			roles, pok := parse_workable_json(ent.body, "", ats.slug, context.temp_allocator)
 			if pok {
-				needle := strings.to_lower(fmt.tprintf("/j/%s", ats.posting_id), context.temp_allocator)
 				for dr in roles {
-					if strings.contains(strings.to_lower(dr.apply_url, context.temp_allocator), needle) {
+					if ats_role_matches_posting(dr.apply_url, ats) {
 						return Link_Check_Result{role_id = role_id, checked = true, is_stale = false}, true
 					}
 				}

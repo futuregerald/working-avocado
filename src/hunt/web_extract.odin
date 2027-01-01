@@ -620,25 +620,25 @@ detect_captcha_html :: proc(raw_html: string, visible_text: string, title: strin
 	title_markers := [?]string{
 		"just a moment",
 		"attention required",
-		"verify you are human",
-		"checking your browser",
-		"pardon our interruption",
 		"access denied",
 		"security check",
 	}
 	for m in title_markers {
-		if strings.contains(t_low, m) || strings.contains(v_low, m) {
+		if strings.contains(t_low, m) || (len(visible_text) < 1500 && strings.contains(v_low, m)) {
 			return true
 		}
 	}
 	body_markers := [?]string{
+		"verify you are human",
+		"checking your browser",
+		"pardon our interruption",
 		"please verify you are a human",
 		"enable javascript and cookies to continue",
 		"ddos protection by cloudflare",
 		"bot detection",
 	}
 	for m in body_markers {
-		if strings.contains(v_low, m) {
+		if strings.contains(t_low, m) || strings.contains(v_low, m) {
 			return true
 		}
 	}
@@ -646,6 +646,7 @@ detect_captcha_html :: proc(raw_html: string, visible_text: string, title: strin
 		r_low := strings.to_lower(raw_html, context.temp_allocator)
 		widget_markers := [?]string{
 			"cf-challenge",
+			"cf-turnstile",
 			"cf_chl_opt",
 			"challenges.cloudflare.com/turnstile",
 			"g-recaptcha",
@@ -786,7 +787,9 @@ scan_html_head_metadata :: proc(raw_html: string, allocator := context.temp_allo
 
 	i := 0
 	n := len(raw_html)
-	for i < n {
+	no_gt_remaining := false
+	no_script_close := false
+	for i < n && !no_gt_remaining {
 		rel := strings.index_byte(raw_html[i:], '<')
 		if rel < 0 {
 			break
@@ -795,6 +798,7 @@ scan_html_head_metadata :: proc(raw_html: string, allocator := context.temp_allo
 		scan_limit := min(n, pos + MAX_HTML_TAG_SCAN)
 		gt := -1
 		in_q: u8 = 0
+		hit_nested_lt := false
 		for k := pos + 1; k < scan_limit; k += 1 {
 			ch := raw_html[k]
 			if in_q != 0 {
@@ -805,12 +809,20 @@ scan_html_head_metadata :: proc(raw_html: string, allocator := context.temp_allo
 				in_q = ch
 				continue
 			}
+			if ch == '<' {
+				hit_nested_lt = true
+				break
+			}
 			if ch == '>' {
 				gt = k
 				break
 			}
 		}
 		if gt < 0 {
+			if !hit_nested_lt && scan_limit == n {
+				no_gt_remaining = true
+				break
+			}
 			i = pos + 1
 			continue
 		}
@@ -834,11 +846,13 @@ scan_html_head_metadata :: proc(raw_html: string, allocator := context.temp_allo
 			} else if prop == "og:site_name" && len(meta.og_site_name) == 0 {
 				meta.og_site_name = extract_tag_attr(inner[name_end:], "content", allocator)
 			}
-		} else if tag == "script" && len(blocks) < 16 {
+		} else if tag == "script" && len(blocks) < 16 && !no_script_close {
 			stype := strings.to_lower(extract_tag_attr(inner[name_end:], "type", context.temp_allocator), context.temp_allocator)
 			if strings.contains(stype, "ld+json") {
 				close_pos := find_case_insensitive(raw_html, "</script", i)
-				if close_pos > i {
+				if close_pos < 0 {
+					no_script_close = true
+				} else if close_pos > i {
 					raw_blk := raw_html[i:close_pos]
 					if len(raw_blk) <= MAX_JSONLD_BLOCK_BYTES {
 						append(&blocks, raw_blk)
@@ -964,7 +978,11 @@ is_job_posting_type_str :: proc(s: string) -> bool {
 }
 
 @(private="file")
-parse_jsonld_salary :: proc(sc: ^jnet.JSON_Scanner, out: ^JSONLD_Job_Posting, allocator: mem.Allocator) {
+parse_jsonld_salary :: proc(sc: ^jnet.JSON_Scanner, out: ^JSONLD_Job_Posting, allocator: mem.Allocator, depth: int = 0) {
+	if depth > MAX_JSONLD_DEPTH {
+		_ = jnet.json_skip_value(sc)
+		return
+	}
 	ch, ok := jnet.json_peek_byte(sc)
 	if !ok {
 		return
@@ -974,7 +992,7 @@ parse_jsonld_salary :: proc(sc: ^jnet.JSON_Scanner, out: ^JSONLD_Job_Posting, al
 		fa := true
 		for jnet.json_array_next(sc, &fa) {
 			if out.pay_max_k == 0 {
-				parse_jsonld_salary(sc, out, allocator)
+				parse_jsonld_salary(sc, out, allocator, depth + 1)
 			} else {
 				_ = jnet.json_skip_value(sc)
 			}
@@ -1217,7 +1235,7 @@ scan_jsonld_value :: proc(sc: ^jnet.JSON_Scanner, out: ^JSONLD_Job_Posting, allo
 			if c2, ok2 := jnet.json_peek_byte(sc); ok2 && c2 == '"' {
 				s, sok := jnet.json_read_string(sc, context.temp_allocator)
 				if sok && (k == "title" || len(cand.title) == 0) {
-					cand.title = strings.clone(strings.trim_space(s), allocator)
+					cand.title = strings.trim_space(s)
 				}
 			} else {
 				_ = jnet.json_skip_value(sc)
@@ -1226,7 +1244,7 @@ scan_jsonld_value :: proc(sc: ^jnet.JSON_Scanner, out: ^JSONLD_Job_Posting, allo
 			c2, ok2 := jnet.json_peek_byte(sc)
 			if ok2 && c2 == '"' {
 				s, sok := jnet.json_read_string(sc, context.temp_allocator)
-				if sok { cand.company = strings.clone(strings.trim_space(s), allocator) }
+				if sok { cand.company = strings.trim_space(s) }
 			} else if ok2 && c2 == '{' {
 				_ = jnet.json_expect_byte(sc, '{')
 				hf := true
@@ -1234,7 +1252,7 @@ scan_jsonld_value :: proc(sc: ^jnet.JSON_Scanner, out: ^JSONLD_Job_Posting, allo
 					if hk == "name" {
 						if c3, ok3 := jnet.json_peek_byte(sc); ok3 && c3 == '"' {
 							s, sok := jnet.json_read_string(sc, context.temp_allocator)
-							if sok { cand.company = strings.clone(strings.trim_space(s), allocator) }
+							if sok { cand.company = strings.trim_space(s) }
 						} else {
 							_ = jnet.json_skip_value(sc)
 						}
@@ -1249,7 +1267,7 @@ scan_jsonld_value :: proc(sc: ^jnet.JSON_Scanner, out: ^JSONLD_Job_Posting, allo
 			if c2, ok2 := jnet.json_peek_byte(sc); ok2 && c2 == '"' {
 				s, sok := jnet.json_read_string(sc, context.temp_allocator)
 				if sok && len(s) > 0 {
-					cand.description = strings.clone(s, allocator)
+					cand.description = s
 				}
 			} else {
 				_ = jnet.json_skip_value(sc)
@@ -1257,7 +1275,7 @@ scan_jsonld_value :: proc(sc: ^jnet.JSON_Scanner, out: ^JSONLD_Job_Posting, allo
 		case "datePosted":
 			if c2, ok2 := jnet.json_peek_byte(sc); ok2 && c2 == '"' {
 				s, sok := jnet.json_read_string(sc, context.temp_allocator)
-				if sok { cand.date_posted = strings.clone(strings.trim_space(s), allocator) }
+				if sok { cand.date_posted = strings.trim_space(s) }
 			} else {
 				_ = jnet.json_skip_value(sc)
 			}
@@ -1271,10 +1289,10 @@ scan_jsonld_value :: proc(sc: ^jnet.JSON_Scanner, out: ^JSONLD_Job_Posting, allo
 				_ = jnet.json_skip_value(sc)
 			}
 		case "jobLocation", "applicantLocationRequirements":
-			parse_jsonld_location_into(sc, &cand.location, allocator, depth + 1)
+			parse_jsonld_location_into(sc, &cand.location, context.temp_allocator, depth + 1)
 		case "baseSalary", "estimatedSalary":
 			if cand.pay_max_k == 0 {
-				parse_jsonld_salary(sc, &cand, allocator)
+				parse_jsonld_salary(sc, &cand, context.temp_allocator, depth + 1)
 			} else {
 				_ = jnet.json_skip_value(sc)
 			}
@@ -1283,8 +1301,17 @@ scan_jsonld_value :: proc(sc: ^jnet.JSON_Scanner, out: ^JSONLD_Job_Posting, allo
 		}
 	}
 	if !out.found && is_jp && (len(cand.title) > 0 || len(cand.description) > 0) {
-		cand.found = true
-		out^ = cand
+		out^ = JSONLD_Job_Posting{
+			found        = true,
+			title        = strings.clone(cand.title, allocator) if len(cand.title) > 0 else "",
+			company      = strings.clone(cand.company, allocator) if len(cand.company) > 0 else "",
+			location     = strings.clone(cand.location, allocator) if len(cand.location) > 0 else "",
+			is_remote    = cand.is_remote,
+			description  = strings.clone(cand.description, allocator) if len(cand.description) > 0 else "",
+			date_posted  = strings.clone(cand.date_posted, allocator) if len(cand.date_posted) > 0 else "",
+			comp_display = strings.clone(cand.comp_display, allocator) if len(cand.comp_display) > 0 else "",
+			pay_max_k    = cand.pay_max_k,
+		}
 	}
 }
 
@@ -2518,6 +2545,17 @@ clone_discovered_role_for_url :: proc(dr: Discovered_Role, fallback_url: string,
 	}
 }
 
+@(private="package")
+ats_role_matches_posting :: proc(dr_url: string, target: ATS_Posting_Ref) -> bool {
+	if !target.matched || len(dr_url) == 0 {
+		return false
+	}
+	parsed := parse_ats_posting_url(dr_url, context.temp_allocator)
+	return parsed.matched &&
+		parsed.kind == target.kind &&
+		strings.equal_fold(parsed.posting_id, target.posting_id)
+}
+
 fetch_and_extract_role_from_url :: proc(
 	raw_url: string,
 	opts: Fetch_Options,
@@ -2566,9 +2604,8 @@ fetch_and_extract_role_from_url :: proc(
 			if res.ok {
 				all_roles, pok := parse_ashby_json(res.body, company_lbl, context.temp_allocator)
 				if pok {
-					needle := strings.to_lower(ats.posting_id, context.temp_allocator)
 					for dr in all_roles {
-						if strings.contains(strings.to_lower(dr.apply_url, context.temp_allocator), needle) {
+						if ats_role_matches_posting(dr.apply_url, ats) {
 							return clone_discovered_role_for_url(dr, trimmed, "Ashby", allocator), nil, "", true
 						}
 					}
@@ -2612,9 +2649,8 @@ fetch_and_extract_role_from_url :: proc(
 			if res.ok {
 				all_roles, pok := parse_workable_json(res.body, company_lbl, ats.slug, context.temp_allocator)
 				if pok {
-					needle := strings.to_lower(fmt.tprintf("/j/%s", ats.posting_id), context.temp_allocator)
 					for dr in all_roles {
-						if strings.contains(strings.to_lower(dr.apply_url, context.temp_allocator), needle) {
+						if ats_role_matches_posting(dr.apply_url, ats) {
 							return clone_discovered_role_for_url(dr, trimmed, "Workable", allocator), nil, "", true
 						}
 					}
@@ -2631,9 +2667,8 @@ fetch_and_extract_role_from_url :: proc(
 				if res.ok {
 					all_roles, pok := parse_pinpoint_json(res.body, company_lbl, ats.slug, context.temp_allocator)
 					if pok {
-						needle := strings.to_lower(fmt.tprintf("/postings/%s", ats.posting_id), context.temp_allocator)
 						for dr in all_roles {
-							if strings.contains(strings.to_lower(dr.apply_url, context.temp_allocator), needle) {
+							if ats_role_matches_posting(dr.apply_url, ats) {
 								return clone_discovered_role_for_url(dr, trimmed, "Pinpoint", allocator), nil, "", true
 							}
 						}
@@ -2647,6 +2682,7 @@ fetch_and_extract_role_from_url :: proc(
 	jd, srcs, jerr, jok := fetch_and_parse_jd(trimmed, opts, context.temp_allocator)
 	if !jok {
 		fail_role := Discovered_Role{
+			apply_url        = sanitize_discovered_https_url(trimmed, allocator) if jd.needs_browser else "",
 			needs_browser    = jd.needs_browser,
 			captcha_detected = jd.captcha_detected,
 			is_closed        = jd.is_closed,

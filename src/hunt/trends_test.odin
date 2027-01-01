@@ -207,7 +207,7 @@ test_ats_aware_stale_audit_cache_large_board_workable_fallback_and_captcha :: pr
 	}, context.temp_allocator)
 	jnet.mock_on(&mt, .Get, "https://api.ashbyhq.com/posting-api/job-board/big-co", 200, ashby_big)
 
-	jnet.mock_on(&mt, .Get, "https://pp-co.pinpointhq.com/postings.json", 200, `{"data":[{"id":"500","url":"https://pp-co.pinpointhq.com/postings/500"}]}`)
+	jnet.mock_on(&mt, .Get, "https://pp-co.pinpointhq.com/postings.json", 200, `{"data":[{"id":"500","title":"Engineering Director","url":"https://pp-co.pinpointhq.com/postings/500"}]}`)
 
 	jnet.mock_on(&mt, .Get, "https://apply.workable.com/api/v1/widget/accounts/wk-co", 200, `{"jobs":[]}`)
 	jnet.mock_on(&mt, .Head, "https://apply.workable.com/wk-co/j/LIVE1234", 200, "")
@@ -225,7 +225,7 @@ test_ats_aware_stale_audit_cache_large_board_workable_fallback_and_captcha :: pr
 		dns_resolver = trends_test_dns,
 	}
 
-	roles := [11]model.Role{
+	roles := [13]model.Role{
 		{id = 1, apply_url = "https://boards.greenhouse.io/acme/jobs/101"},
 		{id = 2, apply_url = "https://boards.greenhouse.io/acme/jobs/102"},
 		{id = 3, apply_url = "https://jobs.lever.co/vela/lv-1"},
@@ -233,10 +233,12 @@ test_ats_aware_stale_audit_cache_large_board_workable_fallback_and_captcha :: pr
 		{id = 5, apply_url = "https://rc-co.recruitee.com/o/dir-eng"},
 		{id = 6, apply_url = "https://jobs.ashbyhq.com/big-co/live-uuid"},
 		{id = 7, apply_url = "https://jobs.ashbyhq.com/big-co/missing-uuid"},
-		{id = 8, apply_url = "https://pp-co.pinpointhq.com/postings/501"},
+		{id = 8, apply_url = "https://pp-co.pinpointhq.com/postings/50"},
 		{id = 9, apply_url = "https://apply.workable.com/wk-co/j/LIVE1234"},
 		{id = 10, apply_url = "https://apply.workable.com/wk-co/j/GONE9999"},
 		{id = 11, apply_url = "https://jobs.example.com/cf-200"},
+		{id = 13, apply_url = "https://pp-co.pinpointhq.com/postings/500"},
+		{id = 14, apply_url = "https://jobs.ashbyhq.com/big-co/live"},
 	}
 
 	manual_cnt := 0
@@ -249,7 +251,7 @@ test_ats_aware_stale_audit_cache_large_board_workable_fallback_and_captcha :: pr
 	}
 
 	testing.expect_value(t, manual_cnt, 1)
-	testing.expect_value(t, len(updates), 10)
+	testing.expect_value(t, len(updates), 12)
 
 	ashby_fetches := 0
 	for cap in mt.captured {
@@ -273,6 +275,8 @@ test_ats_aware_stale_audit_cache_large_board_workable_fallback_and_captcha :: pr
 	testing.expect_value(t, by_id[8], true)
 	testing.expect_value(t, by_id[9], false)
 	testing.expect_value(t, by_id[10], true)
+	testing.expect_value(t, by_id[13], false)
+	testing.expect_value(t, by_id[14], true)
 
 	r_jsonld := check_single_link_stale(12, "https://jobs.example.com/jsonld-live", opts, context.allocator)
 	defer if len(r_jsonld.reason) > 0 { delete(r_jsonld.reason) }
