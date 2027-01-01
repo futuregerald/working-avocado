@@ -438,6 +438,12 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 				st = ui.Style{gap = f32(4), align_items = .Center},
 			))
 		}
+		sched_h := clamp(st.sched_hour_draft, 0, 23)
+		sched_h12 := sched_h % 12
+		if sched_h12 == 0 {
+			sched_h12 = 12
+		}
+		sched_ampm := "PM" if sched_h >= 12 else "AM"
 		append(&time_items, ui.row(
 			wa_button(cav.Button_Props{
 				key        = "sched-hour-dec",
@@ -449,7 +455,7 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 				a11y_label = "Decrease schedule hour",
 				on_click   = ui.call(on_sched_hour_dec, st),
 			}),
-			ui.text(hunt.format_hour_12h(st.sched_hour_draft, st.sched_minute_draft, context.temp_allocator), st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg}),
+			ui.text(fmt.tprintf("%d %s", sched_h12, sched_ampm), st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg}),
 			wa_button(cav.Button_Props{
 				key        = "sched-hour-inc",
 				label      = "+",

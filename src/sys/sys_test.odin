@@ -279,8 +279,8 @@ test_shortcut_labels_and_local_timezone_info :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(mod_k, "macOS"))
 	testing.expect(t, !strings.contains(mod_shift_v, "macOS"))
 	when ODIN_OS == .Darwin {
-		testing.expect_value(t, mod_k, "⌘K")
-		testing.expect_value(t, mod_shift_v, "⌘⇧V")
+		testing.expect_value(t, mod_k, "Cmd+K")
+		testing.expect_value(t, mod_shift_v, "Cmd+Shift+V")
 	} else {
 		testing.expect_value(t, mod_k, "Ctrl+K")
 		testing.expect_value(t, mod_shift_v, "Ctrl+Shift+V")

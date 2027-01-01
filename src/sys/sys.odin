@@ -94,7 +94,7 @@ portable_basename :: proc(path: string) -> string {
 
 shortcut_mod_k :: proc() -> string {
 	when ODIN_OS == .Darwin {
-		return "⌘K"
+		return "Cmd+K"
 	} else {
 		return "Ctrl+K"
 	}
@@ -102,7 +102,7 @@ shortcut_mod_k :: proc() -> string {
 
 shortcut_mod_shift_v :: proc() -> string {
 	when ODIN_OS == .Darwin {
-		return "⌘⇧V"
+		return "Cmd+Shift+V"
 	} else {
 		return "Ctrl+Shift+V"
 	}
