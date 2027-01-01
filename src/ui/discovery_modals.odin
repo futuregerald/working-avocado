@@ -34,12 +34,18 @@ on_add_role_fetch_click :: proc(user: rawptr) {
 on_add_role_company_change :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	set_owned_str(&st.add_role_company_draft, val, st.allocator)
+	if len(strings.trim_space(val)) > 0 {
+		set_owned_str(&st.add_role_company_err, "", st.allocator)
+	}
 }
 
 @(private="file")
 on_add_role_title_change :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	set_owned_str(&st.add_role_title_draft, val, st.allocator)
+	if len(strings.trim_space(val)) > 0 {
+		set_owned_str(&st.add_role_title_err, "", st.allocator)
+	}
 }
 
 @(private="file")
@@ -149,6 +155,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 					key         = "add-role-company-input",
 					a11y_label  = "Company name",
 				),
+				ui.text(st.add_role_company_err, st = ui.Style{font_size = 11.5, color = p.coral_text}) if len(st.add_role_company_err) > 0 else ui.box(),
 				st = ui.Style{gap = f32(4), align_items = .Stretch},
 			),
 			ui.col(
@@ -162,6 +169,7 @@ build_add_role_modal :: proc(st: ^App_State) -> ui.Node {
 					key         = "add-role-title-input",
 					a11y_label  = "Role title",
 				),
+				ui.text(st.add_role_title_err, st = ui.Style{font_size = 11.5, color = p.coral_text}) if len(st.add_role_title_err) > 0 else ui.box(),
 				st = ui.Style{gap = f32(4), align_items = .Stretch},
 			),
 			st = ui.Style{gap = f32(10), align_items = .Start},
@@ -396,6 +404,27 @@ on_blocklist_pattern_change :: proc(val: string, user: rawptr) {
 }
 
 @(private="file")
+on_blocklist_chip_staffing :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.blocklist_scope_idx = 0
+	set_owned_str(&st.blocklist_pattern_draft, "*staffing*", st.allocator)
+}
+
+@(private="file")
+on_blocklist_chip_intern :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.blocklist_scope_idx = 3
+	set_owned_str(&st.blocklist_pattern_draft, "*intern*", st.allocator)
+}
+
+@(private="file")
+on_blocklist_chip_agency :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.blocklist_scope_idx = 1
+	set_owned_str(&st.blocklist_pattern_draft, "*agency*", st.allocator)
+}
+
+@(private="file")
 on_blocklist_add_click :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	sc := model.Blocklist_Scope.Any
@@ -513,9 +542,28 @@ on_find_src_del_click :: proc(user: rawptr) {
 	c := cast(^Source_Row_Ctx)user
 	if c.st.db_store == nil { return }
 	if prof, pok := active_profile(c.st); pok {
+		saved_src: model.Job_Source
+		has_saved := false
+		for js in c.st.job_sources {
+			if js.id == c.source_id {
+				saved_src = model.Job_Source{
+					kind            = js.kind,
+					slug_or_url     = strings.clone(js.slug_or_url, context.temp_allocator),
+					label           = strings.clone(js.label, context.temp_allocator),
+					enabled         = js.enabled,
+					auto_discovered = js.auto_discovered,
+				}
+				has_saved = true
+				break
+			}
+		}
 		if db.error_ok(store.delete_job_source(c.st.db_store, prof.id, c.source_id)) {
 			app_state_reload_roles(c.st)
-			show_toast(c.st, "Removed tracked source", "", .Info)
+			if has_saved {
+				undo_arm_job_source(c.st, prof.id, saved_src)
+			} else {
+				show_toast(c.st, "Removed tracked source", "", .Info)
+			}
 		}
 	}
 }
@@ -826,6 +874,31 @@ build_find_roles_modal :: proc(st: ^App_State) -> ui.Node {
 						on_click = ui.call(on_blocklist_add_click, st),
 					}),
 					st = ui.Style{gap = f32(8), align_items = .End},
+				),
+				ui.row(
+					ui.text("Quick picks:", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+					wa_button(cav.Button_Props{
+						key      = "blocklist-chip-staffing",
+						label    = "*staffing*",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_blocklist_chip_staffing, st),
+					}),
+					wa_button(cav.Button_Props{
+						key      = "blocklist-chip-intern",
+						label    = "*intern*",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_blocklist_chip_intern, st),
+					}),
+					wa_button(cav.Button_Props{
+						key      = "blocklist-chip-agency",
+						label    = "*agency*",
+						variant  = .Secondary,
+						size     = .Compact,
+						on_click = ui.call(on_blocklist_chip_agency, st),
+					}),
+					st = ui.Style{gap = f32(6), align_items = .Center},
 				),
 				ui.col(..rule_nodes[:], st = ui.Style{gap = f32(4), align_items = .Stretch}),
 			),

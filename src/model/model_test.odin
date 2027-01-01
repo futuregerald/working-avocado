@@ -188,3 +188,58 @@ test_app_version_display :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(cli, "Working Avocado v"))
 	testing.expect(t, strings.contains(cli, APP_VERSION))
 }
+
+@(test)
+test_equity_and_target_floor_parsing_and_twelve_quotes :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	eq1, ok1 := parse_annualized_equity_usd("$400k")
+	testing.expect(t, ok1)
+	testing.expect_value(t, eq1, i64(100_000))
+
+	eq2, ok2 := parse_annualized_equity_usd("$400,000")
+	testing.expect(t, ok2)
+	testing.expect_value(t, eq2, i64(100_000))
+
+	eq3, ok3 := parse_annualized_equity_usd("400000")
+	testing.expect(t, ok3)
+	testing.expect_value(t, eq3, i64(100_000))
+
+	eq4, ok4 := parse_annualized_equity_usd("0.18% (~$110k/yr est.)")
+	testing.expect(t, ok4)
+	testing.expect_value(t, eq4, i64(110_000))
+
+	eq5, ok5 := parse_annualized_equity_usd("$1.2M over 4 yr")
+	testing.expect(t, ok5)
+	testing.expect_value(t, eq5, i64(300_000))
+
+	eq6, ok6 := parse_annualized_equity_usd("0.18% equity (4 yr vest)")
+	testing.expect(t, !ok6)
+	testing.expect_value(t, eq6, i64(0))
+
+	eq7, ok7 := parse_annualized_equity_usd("Cash-focused")
+	testing.expect(t, !ok7)
+	testing.expect_value(t, eq7, i64(0))
+
+	f1, fok1 := parse_target_floor_usd("$260k+")
+	testing.expect(t, fok1)
+	testing.expect_value(t, f1, i64(260_000))
+
+	f2, fok2 := parse_target_floor_usd("$140,000")
+	testing.expect(t, fok2)
+	testing.expect_value(t, f2, i64(140_000))
+
+	f3, fok3 := parse_target_floor_usd("280k")
+	testing.expect(t, fok3)
+	testing.expect_value(t, f3, i64(280_000))
+
+	_, fok4 := parse_target_floor_usd("Flexible")
+	testing.expect(t, !fok4)
+
+	testing.expect_value(t, len(morning_quotes_for_profile("devon")), 12)
+	testing.expect_value(t, len(morning_quotes_for_profile("maya")), 12)
+	testing.expect_value(t, len(morning_quotes_for_profile("other")), 12)
+	for q in morning_quotes_for_profile("devon") {
+		testing.expect(t, len(strings.trim_space(q)) > 0)
+	}
+}

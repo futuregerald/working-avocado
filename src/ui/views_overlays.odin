@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import cav "jatelo:cavendish"
 import "jatelo:db"
+import "jatelo:render"
 import "jatelo:scene"
 import "jatelo:ui"
 import "../ai"
@@ -148,6 +149,19 @@ on_jump_role_tab :: proc(user: rawptr) {
 	app_state_jump_to_role(c.st, c.role_id, .Workbench, c.tab)
 }
 
+@(private="file")
+on_resumes_add_first_role :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_open_add_role_modal(st)
+}
+
+@(private="file")
+on_offers_browse_roles :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.view = .Workbench
+	app_state_recompute_visible_roles(st)
+}
+
 build_resumes_view :: proc(st: ^App_State, avail_w: f32 = 0) -> ui.Node {
 	fc := ui.current_ctx()
 	th := cav.use_theme()
@@ -194,6 +208,17 @@ build_resumes_view :: proc(st: ^App_State, avail_w: f32 = 0) -> ui.Node {
 		))
 	}
 
+	if len(role_cards) == 0 {
+		append(&role_cards, cav.empty_state(cav.Empty_State_Props{
+			key           = "resumes-letters-empty",
+			glyph         = avocado_resting(38),
+			title         = "No tailored cover letters yet",
+			body          = "Add a role to draft and store role-specific cover letters alongside your base documents.",
+			primary_label = "Add your first role",
+			on_primary    = ui.call(on_resumes_add_first_role, st),
+		}))
+	}
+
 	content := ui.col(
 		ui.text(heading, st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
 		master_card,
@@ -205,6 +230,170 @@ build_resumes_view :: proc(st: ^App_State, avail_w: f32 = 0) -> ui.Node {
 	return ui.box(ui.scroll(content, key = "resumes-view-scroll", st = ui.Style{flex = f32(1)}), st = ui.Style{flex = f32(1), background = p.bg, align_items = .Stretch})
 }
 
+@(private="file")
+format_delta_vs_floor :: proc(annual_total: i64, floor_usd: i64) -> (string, cav.Pill_Tone) {
+	diff := annual_total - floor_usd
+	if diff == 0 {
+		return "Meets target floor", .Neutral
+	}
+	abs_d := diff if diff >= 0 else -diff
+	k := (abs_d + 500) / 1000
+	if diff > 0 {
+		if k > 0 {
+			return fmt.tprintf("+$%dk vs. target", k), .Green
+		}
+		return fmt.tprintf("+%s vs. target", model.format_usd(abs_d)), .Green
+	}
+	if k > 0 {
+		return fmt.tprintf("-$%dk vs. target", k), .Coral
+	}
+	return fmt.tprintf("-%s vs. target", model.format_usd(abs_d)), .Coral
+}
+
+@(private="file")
+build_offer_cutting_board :: proc(st: ^App_State) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	r := fc.sctx.renderer
+	fnt_bold := cav.resolve_font_bold(r, th.fonts)
+	fnt_semi := cav.resolve_font_semibold(r, th.fonts)
+
+	prof, has_prof := active_profile(st)
+	floor_usd, has_floor := model.parse_target_floor_usd(prof.target_min_comp if has_prof else "")
+	win_w := fc.window_size.x if (fc != nil && fc.window_size.x > 0) else f32(1440)
+	avail_w := max(f32(480), min(f32(1016), win_w - 280))
+	label_w: f32 = 178 if win_w < 1160 else 204
+	n_offers := len(st.offer_summaries)
+	col_w := clamp((avail_w - label_w - 24) / f32(max(1, n_offers)), f32(168), f32(236))
+	needs_hscroll := label_w + col_w * f32(n_offers) > avail_w - 20
+
+	hdr_cells := make([dynamic]ui.Node, 0, n_offers + 1, context.temp_allocator)
+	append(&hdr_cells, ui.box(
+		ui.text("OFFER CUTTING BOARD", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.5)}),
+		st = ui.Style{width = label_w},
+	))
+	for sum in st.offer_summaries {
+		append(&hdr_cells, ui.box(
+			ui.col(
+				ui.text(sum.company, max_width = col_w - 8, overflow = .Ellipsis, st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				ui.text(sum.title, max_width = col_w - 8, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, color = p.fg2}),
+				st = ui.Style{gap = f32(2), align_items = .Start},
+			),
+			st = ui.Style{width = col_w},
+		))
+	}
+
+	make_num_row :: proc(
+		label: string,
+		vals: []string,
+		label_w: f32,
+		col_w: f32,
+		p: cav.Palette,
+		fnt_semi: render.Font_ID,
+		fnt_val: render.Font_ID,
+		bold_row: bool = false,
+	) -> ui.Node {
+		cells := make([dynamic]ui.Node, 0, len(vals) + 1, context.temp_allocator)
+		append(&cells, ui.box(
+			ui.text(label, st = ui.Style{font_size = 12.0, font_id = fnt_semi, color = p.fg if bold_row else p.fg2}),
+			st = ui.Style{width = label_w},
+		))
+		for v in vals {
+			append(&cells, ui.box(
+				wa_tabular_text(v, 13.0 if bold_row else 12.5, p.fg if bold_row else p.fg2, fnt_val),
+				st = ui.Style{width = col_w},
+			))
+		}
+		return ui.row(..cells[:], st = ui.Style{gap = f32(8), padding_y = f32(5), align_items = .Center})
+	}
+
+	base_vals := make([]string, n_offers, context.temp_allocator)
+	eq_vals := make([]string, n_offers, context.temp_allocator)
+	bonus_vals := make([]string, n_offers, context.temp_allocator)
+	yr1_vals := make([]string, n_offers, context.temp_allocator)
+	ann_vals := make([]string, n_offers, context.temp_allocator)
+	wm_cells := make([dynamic]ui.Node, 0, n_offers + 1, context.temp_allocator)
+	append(&wm_cells, ui.box(
+		ui.text("PTO / Work Mode", st = ui.Style{font_size = 12.0, font_id = fnt_semi, color = p.fg2}),
+		st = ui.Style{width = label_w},
+	))
+	delta_cells := make([dynamic]ui.Node, 0, n_offers + 1, context.temp_allocator)
+	append(&delta_cells, ui.box(
+		ui.text("Vs. Target Floor", st = ui.Style{font_size = 12.0, font_id = fnt_semi, color = p.fg2}),
+		st = ui.Style{width = label_w},
+	))
+
+	for sum, i in st.offer_summaries {
+		off := model.Offer_Details{
+			base_salary  = sum.base_salary,
+			annual_bonus = sum.annual_bonus,
+			sign_on      = sum.sign_on,
+		}
+		base_vals[i] = model.format_usd(sum.base_salary)
+		bonus_vals[i] = model.format_usd(sum.annual_bonus)
+		yr1_vals[i] = model.format_usd(model.offer_first_year_cash(off))
+		eq_yr, has_eq := model.parse_annualized_equity_usd(sum.equity)
+		eq_vals[i] = fmt.tprintf("%s/yr", model.format_usd(eq_yr)) if has_eq else "Unparsed"
+		ann_total := model.offer_total_annual_cash(off) + (eq_yr if has_eq else 0)
+		ann_vals[i] = model.format_usd(ann_total)
+
+		wm_lbl := model.work_mode_label(sum.work_mode)
+		if len(strings.trim_space(sum.benefits)) > 0 {
+			wm_lbl = fmt.tprintf("%s · %s", wm_lbl, strings.trim_space(sum.benefits))
+		}
+		append(&wm_cells, ui.box(
+			ui.text(wm_lbl, max_width = col_w - 8, overflow = .Ellipsis, st = ui.Style{font_size = 11.5, color = p.fg2}),
+			st = ui.Style{width = col_w},
+		))
+
+		if has_floor && floor_usd > 0 {
+			dlbl, dtone := format_delta_vs_floor(ann_total, floor_usd)
+			append(&delta_cells, ui.box(
+				cav.pill(cav.Pill_Props{label = dlbl, tone = dtone, compact = true}),
+				st = ui.Style{width = col_w},
+			))
+		} else {
+			append(&delta_cells, ui.box(
+				ui.text("Set min comp on Home", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+				st = ui.Style{width = col_w},
+			))
+		}
+	}
+
+	rows := make([dynamic]ui.Node, 0, 14, context.temp_allocator)
+	append(&rows, ui.row(..hdr_cells[:], st = ui.Style{gap = f32(8), padding_bottom = f32(6), align_items = .Center}))
+	append(&rows, scene.rect({0, 1}, p.line))
+	append(&rows, make_num_row("Base / yr", base_vals, label_w, col_w, p, fnt_semi, fnt_semi))
+	append(&rows, scene.rect({0, 1}, p.line))
+	append(&rows, make_num_row("Annualized Equity (÷4)", eq_vals, label_w, col_w, p, fnt_semi, fnt_semi))
+	append(&rows, scene.rect({0, 1}, p.line))
+	append(&rows, make_num_row("Target Bonus / yr", bonus_vals, label_w, col_w, p, fnt_semi, fnt_semi))
+	append(&rows, scene.rect({0, 1}, p.line))
+	append(&rows, make_num_row("Year 1 Cash (incl. sign-on)", yr1_vals, label_w, col_w, p, fnt_semi, fnt_bold, true))
+	append(&rows, scene.rect({0, 1}, p.line))
+	append(&rows, make_num_row("Annualized Total / yr", ann_vals, label_w, col_w, p, fnt_bold, fnt_bold, true))
+	append(&rows, scene.rect({0, 1}, p.line))
+	append(&rows, ui.row(..wm_cells[:], st = ui.Style{gap = f32(8), padding_y = f32(5), align_items = .Center}))
+	append(&rows, scene.rect({0, 1}, p.line))
+	append(&rows, ui.row(..delta_cells[:], st = ui.Style{gap = f32(8), padding_top = f32(6), align_items = .Center}))
+
+	table_col := ui.col(..rows[:], st = ui.Style{gap = f32(2), align_items = .Stretch})
+	table_body := ui.scroll(table_col, horizontal = true, key = "offer-cutting-board-hscroll") if needs_hscroll else table_col
+
+	sub_copy := fmt.tprintf("Like-for-like annualized comparison against your %s target floor.", model.format_usd(floor_usd)) if (has_floor && floor_usd > 0) else "Like-for-like annualized comparison. Sign-on bonuses stay separate in Year 1 Cash."
+
+	return cav.card(
+		cav.Card_Props{key = "offer-cutting-board", tier = .Hairline, padding = 16, gap = 10},
+		ui.col(
+			ui.text("Offer Cutting Board", st = ui.Style{font_size = 15.0, font_id = fnt_bold, color = p.fg}),
+			ui.text(sub_copy, wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+			st = ui.Style{gap = f32(2)},
+		),
+		table_body,
+	)
+}
+
 build_offers_view :: proc(st: ^App_State) -> ui.Node {
 	fc := ui.current_ctx()
 	th := cav.use_theme()
@@ -213,7 +402,10 @@ build_offers_view :: proc(st: ^App_State) -> ui.Node {
 	r := fc.sctx.renderer
 	fnt_bold := cav.resolve_font_bold(r, th.fonts)
 
-	cards := make([dynamic]ui.Node, 0, len(st.offer_summaries), context.temp_allocator)
+	cards := make([dynamic]ui.Node, 0, len(st.offer_summaries) + 1, context.temp_allocator)
+	if len(st.offer_summaries) > 0 {
+		append(&cards, build_offer_cutting_board(st))
+	}
 	for sum in st.offer_summaries {
 		jctx := new(Jump_Role_Tab_Ctx, context.temp_allocator)
 		jctx^ = Jump_Role_Tab_Ctx{st = st, role_id = sum.role_id, tab = .Offer}
@@ -247,7 +439,7 @@ build_offers_view :: proc(st: ^App_State) -> ui.Node {
 				),
 				ui.flex_spacer(),
 				ui.col(
-					ui.text(model.format_usd(cash), st = ui.Style{font_size = 18.0, font_id = fnt_bold, color = p.fg}),
+					wa_tabular_text(model.format_usd(cash), 18.0, p.fg, fnt_bold, .End),
 					ui.text(fmt.tprintf("Vault: %d items (%d shared)", sum.vault_total, sum.vault_shared), st = ui.Style{font_size = 11.5, color = p.fg_mute}),
 					st = ui.Style{gap = f32(2), align_items = .End},
 				),
@@ -258,17 +450,19 @@ build_offers_view :: proc(st: ^App_State) -> ui.Node {
 
 	if len(cards) == 0 {
 		append(&cards, cav.empty_state(cav.Empty_State_Props{
-			key   = "offers-empty",
-			glyph = avocado_resting(42),
-			title = "No offers on the table yet",
-			body  = "Open any role's Offer tab to record compensation numbers and store private offer documents.",
+			key           = "offers-empty",
+			glyph         = avocado_resting(42),
+			title         = "No offers on the table yet",
+			body          = "Open any role's Offer tab to record compensation numbers and store private offer documents.",
+			primary_label = "Browse roles",
+			on_primary    = ui.call(on_offers_browse_roles, st),
 		}))
 	}
 
 	content := ui.col(
 		ui.text("Offers & Vault Comparison", st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
 		ui.col(..cards[:], st = ui.Style{gap = f32(12), align_items = .Stretch}),
-		st = ui.Style{gap = f32(14), padding = f32(22), max_width = f32(820), align_items = .Stretch},
+		st = ui.Style{gap = f32(14), padding = f32(22), max_width = f32(1060), align_items = .Stretch},
 	)
 	return ui.box(ui.scroll(content, key = "offers-view-scroll", st = ui.Style{flex = f32(1)}), st = ui.Style{flex = f32(1), background = p.bg, align_items = .Stretch})
 }
@@ -424,7 +618,9 @@ on_settings_save_key :: proc(user: rawptr) {
 on_settings_clear_key :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	ok, msg := app_state_clear_api_key(st)
-	show_toast(st, msg, "", .Info if ok else .Warning)
+	if !ok || !st.undo.active {
+		show_toast(st, msg, "", .Info if ok else .Warning)
+	}
 }
 
 @(private="file")
@@ -598,7 +794,20 @@ on_settings_complete_pending_restore :: proc(user: rawptr) {
 		return
 	}
 	target := strings.clone(st.pending_restore_backup_path, context.temp_allocator)
-	_ = app_state_restore_backup_from_path(st, target)
+	_ = app_state_stage_restore_preview(st, target)
+}
+
+@(private="file")
+on_settings_confirm_staged_restore :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	_ = app_state_confirm_staged_restore(st)
+}
+
+@(private="file")
+on_settings_cancel_staged_restore :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_cancel_staged_restore(st)
+	show_toast(st, "Restore cancelled", "No changes were written to your workspace.", .Info)
 }
 
 @(private="file")
@@ -1324,6 +1533,53 @@ build_settings_modal :: proc(st: ^App_State) -> ui.Node {
 					}),
 					st = ui.Style{gap = f32(8), align_items = .Center, padding_top = f32(4)},
 				) if len(st.pending_restore_backup_path) > 0 else ui.box(),
+				scene.col(
+					ui.row(
+						ui.text("Ready to restore backup", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+						ui.flex_spacer(),
+						cav.pill(cav.Pill_Props{label = os.base(st.pending_restore_preview.source_path), tone = .Yellow, compact = true}),
+						st = ui.Style{gap = f32(8), align_items = .Center},
+					),
+					ui.text(
+						fmt.tprintf(
+							"Adds %d new %s · Keeps %d existing %s · Preserves notes (%d), offers (%d) & vault (%d)",
+							st.pending_restore_preview.roles_to_add,
+							"role" if st.pending_restore_preview.roles_to_add == 1 else "roles",
+							st.pending_restore_preview.roles_existing,
+							"role" if st.pending_restore_preview.roles_existing == 1 else "roles",
+							st.pending_restore_preview.notes_count,
+							st.pending_restore_preview.offers_count,
+							st.pending_restore_preview.vault_count,
+						),
+						wrap = true,
+						st   = ui.Style{font_size = 12.0, color = p.fg2},
+					),
+					ui.row(
+						wa_button(cav.Button_Props{
+							key      = "settings-confirm-restore-btn",
+							label    = "Confirm restore",
+							icon     = .Check,
+							variant  = .Primary,
+							size     = .Compact,
+							on_click = ui.call(on_settings_confirm_staged_restore, st),
+						}),
+						wa_button(cav.Button_Props{
+							key      = "settings-cancel-restore-btn",
+							label    = "Cancel restore",
+							variant  = .Secondary,
+							size     = .Compact,
+							on_click = ui.call(on_settings_cancel_staged_restore, st),
+						}),
+						st = ui.Style{gap = f32(8), align_items = .Center},
+					),
+					spacing      = 8,
+					padding      = scene.pad(12),
+					bg           = p.yellow_callout,
+					radius       = 10,
+					border_width = 1,
+					border_color = p.ochre,
+					cross_align  = .Stretch,
+				) if st.pending_restore_preview.active else ui.box(),
 				st = ui.Style{gap = f32(6), padding_top = f32(8), align_items = .Stretch},
 			),
 		),

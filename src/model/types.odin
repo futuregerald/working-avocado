@@ -468,6 +468,10 @@ Offer_Summary :: struct {
 	base_salary:  i64,
 	annual_bonus: i64,
 	sign_on:      i64,
+	equity:       string,
+	benefits:     string,
+	deadline:     string,
+	work_mode:    Work_Mode,
 	vault_total:  int,
 	vault_shared: int,
 }
@@ -641,6 +645,129 @@ offer_total_annual_cash :: proc(o: Offer_Details) -> i64 {
 offer_first_year_cash :: proc(o: Offer_Details) -> i64 {
 	s := o.sign_on if o.sign_on > 0 else 0
 	return offer_total_annual_cash(o) + s
+}
+
+@(private="file")
+parse_first_usd_amount :: proc(raw: string, allow_plain_large: bool) -> (i64, bool) {
+	n := len(raw)
+	i := 0
+	for i < n {
+		has_dollar := false
+		if raw[i] == '$' {
+			has_dollar = true
+			i += 1
+			for i < n && raw[i] == ' ' {
+				i += 1
+			}
+		}
+		if i >= n || raw[i] < '0' || raw[i] > '9' {
+			if !has_dollar {
+				i += 1
+			}
+			continue
+		}
+		if !has_dollar && i > 0 {
+			prev := raw[i - 1]
+			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '.' {
+				i += 1
+				continue
+			}
+		}
+
+		int_part: f64 = 0
+		for i < n {
+			c := raw[i]
+			if c >= '0' && c <= '9' {
+				int_part = int_part * 10 + f64(c - '0')
+				i += 1
+			} else if c == ',' && i + 1 < n && raw[i + 1] >= '0' && raw[i + 1] <= '9' {
+				i += 1
+			} else {
+				break
+			}
+		}
+
+		frac_part: f64 = 0
+		frac_scale: f64 = 1
+		if i < n && raw[i] == '.' && i + 1 < n && raw[i + 1] >= '0' && raw[i + 1] <= '9' {
+			i += 1
+			for i < n && raw[i] >= '0' && raw[i] <= '9' {
+				frac_part = frac_part * 10 + f64(raw[i] - '0')
+				frac_scale *= 10
+				i += 1
+			}
+		}
+
+		val := int_part + (frac_part / frac_scale)
+		if i < n && raw[i] == '%' {
+			i += 1
+			continue
+		}
+
+		has_scale := false
+		if i < n && (raw[i] == 'k' || raw[i] == 'K') {
+			val *= 1000
+			has_scale = true
+			i += 1
+		} else if i < n && (raw[i] == 'm' || raw[i] == 'M') {
+			val *= 1_000_000
+			has_scale = true
+			i += 1
+		}
+
+		j := i
+		for j < n && raw[j] == ' ' {
+			j += 1
+		}
+		if !has_dollar && !has_scale && j < n {
+			rem := strings.to_lower(raw[j:], context.temp_allocator)
+			if strings.has_prefix(rem, "yr") || strings.has_prefix(rem, "year") || strings.has_prefix(rem, "mo") || strings.has_prefix(rem, "month") {
+				continue
+			}
+		}
+
+		amt := i64(val + 0.5)
+		if amt <= 0 {
+			continue
+		}
+		if has_dollar || has_scale || (allow_plain_large && amt >= 1000) {
+			return amt, true
+		}
+	}
+	return 0, false
+}
+
+parse_annualized_equity_usd :: proc(raw: string) -> (annual_usd: i64, ok: bool) {
+	trimmed := strings.trim_space(raw)
+	if len(trimmed) == 0 {
+		return 0, false
+	}
+	amt, found := parse_first_usd_amount(trimmed, true)
+	if !found || amt <= 0 {
+		return 0, false
+	}
+	lower := strings.to_lower(trimmed, context.temp_allocator)
+	is_annual := strings.contains(lower, "/yr") ||
+		strings.contains(lower, "/year") ||
+		strings.contains(lower, "/ yr") ||
+		strings.contains(lower, "per year") ||
+		strings.contains(lower, "annually")
+	if is_annual {
+		return amt, true
+	}
+	return amt / 4, true
+}
+
+parse_target_floor_usd :: proc(raw: string) -> (floor_usd: i64, ok: bool) {
+	trimmed := strings.trim_space(raw)
+	if len(trimmed) == 0 {
+		return 0, false
+	}
+	amt, found := parse_first_usd_amount(trimmed, true)
+	if !found || amt <= 0 {
+		return 0, false
+	}
+	return amt, true
 }
 
 format_usd :: proc(amount: i64, allocator := context.temp_allocator) -> string {
@@ -963,6 +1090,9 @@ destroy_offer_summary :: proc(s: ^Offer_Summary, alloc := context.allocator) {
 	if s == nil { return }
 	free_str(&s.company, alloc)
 	free_str(&s.title, alloc)
+	free_str(&s.equity, alloc)
+	free_str(&s.benefits, alloc)
+	free_str(&s.deadline, alloc)
 }
 
 job_source_kind_label :: proc(k: Job_Source_Kind) -> string {

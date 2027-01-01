@@ -109,10 +109,124 @@ on_mark_applied :: proc(user: rawptr) {
 	if !pok || !rok || st.db_store == nil || role.stage != .Up_Next {
 		return
 	}
-	if db.error_ok(store.update_role_stage(st.db_store, prof.id, role.id, .Applied, "Applied via portal")) {
+	rid := role.id
+	comp := strings.clone(role.company, context.temp_allocator)
+	if db.error_ok(store.update_role_stage(st.db_store, prof.id, rid, .Applied, "Applied via portal")) {
+		app_state_clear_apply_checkin_for_role(st, rid)
 		app_state_reload_roles(st)
-		show_toast(st, fmt.tprintf("Marked %s as Applied", role.company), "", .Success)
+		show_toast(st, fmt.tprintf("Sent to %s. Closing 14 tabs in spirit.", comp), "", .Success)
 	}
+}
+
+@(private="file")
+on_checkin_mark_applied :: proc(user: rawptr) {
+	on_mark_applied(user)
+}
+
+@(private="file")
+on_checkin_dismiss :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_clear_apply_checkin_for_role(st, 0)
+}
+
+@(private="file")
+on_detail_empty_search :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	app_state_open_find_roles_modal(st, 0)
+}
+
+compute_role_readiness :: proc(st: ^App_State, role: ^model.Role) -> [5]bool {
+	if st == nil || role == nil {
+		return {}
+	}
+	has_jd := len(strings.trim_space(role.full_jd_mandate)) > 0 ||
+		len(strings.trim_space(role.full_jd_responsibilities)) > 0 ||
+		len(strings.trim_space(role.full_jd_requirements)) > 0
+	has_resume := st.has_primary_resume && (len(strings.trim_space(st.primary_resume.file_path)) > 0 || len(strings.trim_space(st.primary_resume.body_text)) > 0)
+	has_letter := st.has_cover_letter && (st.cover_letter.saved || len(strings.trim_space(st.cover_letter.file_path)) > 0 || len(strings.trim_space(st.cover_letter.body)) > 0)
+	q_total := 0
+	q_done := 0
+	for item in st.prep_items {
+		if item.kind == .Question {
+			q_total += 1
+			if item.done {
+				q_done += 1
+			}
+		}
+	}
+	prep_ready := q_total > 0 && q_done == q_total
+	applied := role.stage != .Up_Next
+	return [5]bool{has_jd, has_resume, has_letter, prep_ready, applied}
+}
+
+@(private="file")
+build_role_readiness_strip :: proc(st: ^App_State, role: ^model.Role) -> ui.Node {
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	fnt_bold := cav.resolve_font_bold(fc.sctx.renderer, th.fonts)
+
+	steps := compute_role_readiness(st, role)
+	labels := [5]string{"JD", "Resume", "Letter", "Prep", "Applied"}
+	items := make([dynamic]ui.Node, 0, 10, context.temp_allocator)
+	for lbl, i in labels {
+		if i > 0 {
+			append(&items, ui.text("→", st = ui.Style{font_size = 11.0, color = p.fg_mute}))
+		}
+		done := steps[i]
+		append(&items, scene.row(
+			ui.icon_view(&fc.sctx, .Check, size = 11, color = p.green_text) if done else scene.rect({6, 6}, p.line, radius = 3),
+			ui.text(lbl, st = ui.Style{font_size = 11.0, font_id = fnt_bold if done else 0, color = p.green_text if done else p.fg_mute}),
+			spacing     = 4,
+			padding     = scene.pad_xy(7, 3),
+			bg          = p.green_tint if done else p.bg_subtle,
+			radius      = 999,
+			cross_align = .Center,
+		))
+	}
+	return ui.row(..items[:], st = ui.Style{gap = f32(5), align_items = .Center})
+}
+
+@(private="file")
+build_apply_checkin_ribbon :: proc(st: ^App_State, role: ^model.Role) -> (ui.Node, bool) {
+	if st == nil || role == nil || st.pending_apply_checkin_role_id != role.id || role.stage != .Up_Next {
+		return ui.box(), false
+	}
+	fc := ui.current_ctx()
+	th := cav.use_theme()
+	p := th.palette
+	fnt_bold := cav.resolve_font_bold(fc.sctx.renderer, th.fonts)
+
+	comp := st.pending_apply_checkin_company if len(st.pending_apply_checkin_company) > 0 else role.company
+	return scene.row(
+		ui.col(
+			ui.text(fmt.tprintf("Did you submit your application at %s?", comp), st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+			ui.text("Confirm to stamp it Sent and move it to Applied, or keep it in Up Next.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg2}),
+			st = ui.Style{flex = f32(1), gap = f32(2)},
+		),
+		wa_button(cav.Button_Props{
+			key      = "checkin-mark-applied-btn",
+			label    = "Mark Applied",
+			icon     = .Check,
+			variant  = .Primary,
+			size     = .Compact,
+			on_click = ui.call(on_checkin_mark_applied, st),
+		}),
+		wa_button(cav.Button_Props{
+			key      = "checkin-dismiss-btn",
+			label    = "Still deciding",
+			variant  = .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_checkin_dismiss, st),
+		}),
+		spacing      = 8,
+		padding      = scene.pad_xy(12, 10),
+		bg           = p.yellow_callout,
+		radius       = 10,
+		border_width = 1,
+		border_color = p.ochre,
+		cross_align  = .Center,
+	), true
 }
 
 @(private="file")
@@ -447,13 +561,30 @@ on_delete_note :: proc(user: rawptr) {
 	if !pok || c.st.db_store == nil {
 		return
 	}
+	saved_note: model.Role_Note
+	has_saved := false
+	for n in c.st.notes {
+		if n.id == c.note_id {
+			saved_note = model.Role_Note{
+				role_id  = n.role_id,
+				body     = strings.clone(n.body, context.temp_allocator),
+				ai_learn = n.ai_learn,
+			}
+			has_saved = true
+			break
+		}
+	}
 	if db.error_ok(store.delete_note(c.st.db_store, prof.id, c.note_id)) {
 		if c.st.editing_note_id == c.note_id {
 			c.st.editing_note_id = 0
 		}
 		app_state_reload_selected_role_details(c.st)
 		app_state_recompute_taste_and_rescore(c.st)
-		show_toast(c.st, "Note deleted", "", .Info)
+		if has_saved {
+			undo_arm_note(c.st, prof.id, saved_note)
+		} else {
+			show_toast(c.st, "Note deleted", "", .Info)
+		}
 	}
 }
 
@@ -563,6 +694,18 @@ on_vault_title_change :: proc(val: string, user: rawptr) {
 on_vault_cat_change :: proc(val: string, user: rawptr) {
 	st := cast(^App_State)user
 	set_owned_str(&st.vault_category_draft, val, st.allocator)
+}
+
+@(private="file")
+Vault_Cat_Chip_Ctx :: struct {
+	st:  ^App_State,
+	cat: string,
+}
+
+@(private="file")
+on_vault_cat_chip_click :: proc(user: rawptr) {
+	c := cast(^Vault_Cat_Chip_Ctx)user
+	set_owned_str(&c.st.vault_category_draft, c.cat, c.st.allocator)
 }
 
 @(private="file")
@@ -677,11 +820,33 @@ on_vault_delete :: proc(user: rawptr) {
 	if !pok || c.st.db_store == nil {
 		return
 	}
+	saved_item: model.Offer_Vault_Item
+	has_saved := false
+	for v in c.st.vault_items {
+		if v.id == c.item_id {
+			saved_item = model.Offer_Vault_Item{
+				role_id   = v.role_id,
+				kind      = v.kind,
+				title     = strings.clone(v.title, context.temp_allocator),
+				category  = strings.clone(v.category, context.temp_allocator),
+				meta      = strings.clone(v.meta, context.temp_allocator),
+				file_path = strings.clone(v.file_path, context.temp_allocator),
+				content   = strings.clone(v.content, context.temp_allocator),
+				ai_learn  = v.ai_learn,
+			}
+			has_saved = true
+			break
+		}
+	}
 	if db.error_ok(store.delete_vault_item(c.st.db_store, prof.id, c.item_id)) {
 		app_state_reload_selected_role_details(c.st)
 		app_state_reload_summaries(c.st)
 		app_state_recompute_taste_and_rescore(c.st)
-		show_toast(c.st, "Removed from Offer Vault", "", .Info)
+		if has_saved {
+			undo_arm_vault_item(c.st, prof.id, saved_item)
+		} else {
+			show_toast(c.st, "Removed from Offer Vault", "", .Info)
+		}
 	}
 }
 
@@ -733,10 +898,15 @@ on_dock_stage_pick :: proc(user: rawptr) {
 	if !pok || !rok || c.st.db_store == nil {
 		return
 	}
+	rid := role.id
+	comp := strings.clone(role.company, context.temp_allocator)
 	c.st.dock_stage_pop_open = false
-	if db.error_ok(store.update_role_stage(c.st.db_store, prof.id, role.id, c.stage)) {
+	if db.error_ok(store.update_role_stage(c.st.db_store, prof.id, rid, c.stage)) {
+		if c.stage != .Up_Next {
+			app_state_clear_apply_checkin_for_role(c.st, rid)
+		}
 		app_state_reload_roles(c.st)
-		show_toast(c.st, fmt.tprintf("Stage updated to %s", model.stage_label(c.stage)), role.company, .Success)
+		show_toast(c.st, fmt.tprintf("Stage updated to %s", model.stage_label(c.stage)), comp, .Success)
 	}
 }
 
@@ -1210,10 +1380,15 @@ on_remove_cover_letter_file :: proc(user: rawptr) {
 	if !pok || !rok || st.db_store == nil {
 		return
 	}
+	prev_path := strings.clone(st.cover_letter.file_path, context.temp_allocator)
 	if db.error_ok(store.set_cover_letter_file_path(st.db_store, prof.id, role.id, "")) {
 		app_state_reload_selected_role_details(st)
 		app_state_reload_summaries(st)
-		show_toast(st, "Removed cover letter file", "", .Info)
+		if len(prev_path) > 0 {
+			undo_arm_cover_letter_file(st, prof.id, role.id, prev_path)
+		} else {
+			show_toast(st, "Removed cover letter file", "", .Info)
+		}
 	}
 }
 
@@ -1476,7 +1651,27 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 	}
 
 	if len(q_nodes) == 0 {
-		append(&q_nodes, ui.text("No interview questions recorded for this role yet. Click Research & Generate Prep to pull role-grounded questions.", wrap = true, st = ui.Style{font_size = 13.0, color = p.fg_mute}))
+		append(&q_nodes, scene.row(
+			ui.col(
+				ui.text("No interview questions yet", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				ui.text("Generate role-grounded questions from this job description and your resume.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+				st = ui.Style{flex = f32(1), gap = f32(2)},
+			),
+			wa_button(cav.Button_Props{
+				key      = "prep-empty-research-btn",
+				label    = "Research & Generate Prep",
+				icon     = .Sparkles,
+				variant  = .Primary,
+				size     = .Compact,
+				disabled = is_researching,
+				on_click = ui.call(on_research_prep_click, st),
+			}),
+			spacing     = 10,
+			padding     = scene.pad(12),
+			bg          = p.bg_subtle,
+			radius      = 10,
+			cross_align = .Center,
+		))
 	}
 	if len(imp_nodes) == 0 {
 		append(&imp_nodes, ui.text("No skill-gap coaching notes recorded yet.", st = ui.Style{font_size = 13.0, color = p.fg_mute}))
@@ -1572,13 +1767,20 @@ build_prep_tab :: proc(st: ^App_State, inner_w: f32) -> ui.Node {
 		))
 	}
 
-	q_summary := fmt.tprintf("%d of %d practiced", q_practiced, q_num)
+	q_badge: ui.Node
+	if q_num > 0 && q_practiced == q_num {
+		q_badge = cav.sticker(cav.Sticker_Props{label = "RIPE & READY", tone = .Green})
+	} else if q_num > 0 {
+		q_badge = cav.pill(cav.Pill_Props{label = fmt.tprintf("%d left to season", q_num - q_practiced), tone = .Neutral, compact = true})
+	} else {
+		q_badge = cav.pill(cav.Pill_Props{label = "0 questions", tone = .Neutral, compact = true})
+	}
 	q_card := cav.card(
 		cav.Card_Props{key = "prep-q-card", tier = .Hairline, padding = 14, gap = 10},
 		ui.row(
 			ui.text("Likely Interview Questions", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
 			ui.flex_spacer(),
-			cav.pill(cav.Pill_Props{label = q_summary, tone = .Green if (q_num > 0 && q_practiced == q_num) else .Neutral, compact = true}),
+			q_badge,
 			st = ui.Style{align_items = .Center},
 		),
 		ui.col(..q_nodes[:], st = ui.Style{gap = f32(8), align_items = .Stretch}),
@@ -1787,32 +1989,36 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 	half_w := max(f32(180), (inner_w - 42) / 2.0)
 	ta_w := max(f32(220), inner_w - 30)
 
+	eq_ann_usd, has_eq_ann := model.parse_annualized_equity_usd(st.offer_equity_draft)
+	eq_hint_txt := fmt.tprintf("Annualized: %s/yr (÷4)", model.format_usd(eq_ann_usd)) if has_eq_ann else "Enter 4-yr grant (e.g. $400k) for automatic /yr calc"
+
 	register_text_area_id(st, fc, "offer-notes-area")
 	terms_card := cav.card(
 		cav.Card_Props{key = "offer-terms-card", tier = .Hairline, padding = 14, gap = 10},
 		ui.text("Offer Numbers & Terms", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
 		ui.row(
 			ui.col(
-				ui.text("Base Salary ($)", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-				ui.input(st.offer_base_draft, on_change = ui.String_Binding{on_change = on_offer_base_change, user = st}, width = field_w, height = 32, key = "offer-base-input", a11y_label = "Base salary"),
+				ui.text("Base · /yr ($)", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+				ui.input(st.offer_base_draft, on_change = ui.String_Binding{on_change = on_offer_base_change, user = st}, width = field_w, height = 32, key = "offer-base-input", a11y_label = "Base salary per year"),
 				st = ui.Style{gap = f32(3)},
 			),
 			ui.col(
-				ui.text("Annual Bonus ($)", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-				ui.input(st.offer_bonus_draft, on_change = ui.String_Binding{on_change = on_offer_bonus_change, user = st}, width = field_w, height = 32, key = "offer-bonus-input", a11y_label = "Annual bonus"),
+				ui.text("Bonus · /yr ($)", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+				ui.input(st.offer_bonus_draft, on_change = ui.String_Binding{on_change = on_offer_bonus_change, user = st}, width = field_w, height = 32, key = "offer-bonus-input", a11y_label = "Annual bonus per year"),
 				st = ui.Style{gap = f32(3)},
 			),
 			ui.col(
-				ui.text("Sign-on Bonus ($)", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-				ui.input(st.offer_signon_draft, on_change = ui.String_Binding{on_change = on_offer_signon_change, user = st}, width = field_w, height = 32, key = "offer-signon-input", a11y_label = "Sign-on bonus"),
+				ui.text("Sign-on · One-time ($)", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+				ui.input(st.offer_signon_draft, on_change = ui.String_Binding{on_change = on_offer_signon_change, user = st}, width = field_w, height = 32, key = "offer-signon-input", a11y_label = "One-time sign-on bonus"),
 				st = ui.Style{gap = f32(3)},
 			),
 			st = ui.Style{gap = f32(10)},
 		),
 		ui.row(
 			ui.col(
-				ui.text("Equity / Other", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
-				ui.input(st.offer_equity_draft, on_change = ui.String_Binding{on_change = on_offer_equity_change, user = st}, width = half_w, height = 32, key = "offer-equity-input", a11y_label = "Equity or other compensation"),
+				ui.text("Equity · 4-yr grant", st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+				ui.input(st.offer_equity_draft, on_change = ui.String_Binding{on_change = on_offer_equity_change, user = st}, width = half_w, height = 32, key = "offer-equity-input", a11y_label = "Equity 4-year grant"),
+				ui.text(eq_hint_txt, st = ui.Style{font_size = 11.0, color = p.green_text if has_eq_ann else p.fg_mute}),
 				st = ui.Style{gap = f32(3)},
 			),
 			ui.col(
@@ -1855,6 +2061,28 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 	vault_nodes := make([dynamic]ui.Node, 0, len(st.vault_items) * 2 + 2, context.temp_allocator)
 	if st.vault_paste_open {
 		register_text_area_id(st, fc, "vault-body-area")
+		cat_defs := [5]struct {
+			key:   string,
+			label: string,
+		}{
+			{"vault-cat-chip-base", "Base"},
+			{"vault-cat-chip-equity", "Equity"},
+			{"vault-cat-chip-bonus", "Bonus"},
+			{"vault-cat-chip-recruiter", "Recruiter"},
+			{"vault-cat-chip-other", "Other"},
+		}
+		cat_chips := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+		for cd in cat_defs {
+			cctx := new(Vault_Cat_Chip_Ctx, context.temp_allocator)
+			cctx^ = Vault_Cat_Chip_Ctx{st = st, cat = cd.label}
+			append(&cat_chips, wa_button(cav.Button_Props{
+				key      = cd.key,
+				label    = cd.label,
+				variant  = .Primary if strings.equal_fold(strings.trim_space(st.vault_category_draft), cd.label) else .Secondary,
+				size     = .Compact,
+				on_click = ui.call(on_vault_cat_chip_click, cctx),
+			}))
+		}
 		append(&vault_nodes, scene.col(
 			ui.row(
 				ui.col(
@@ -1869,6 +2097,7 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 				),
 				st = ui.Style{gap = f32(8)},
 			),
+			ui.row(..cat_chips[:], st = ui.Style{gap = f32(6), align_items = .Center}),
 			ui.col(
 				ui.text("Excerpt or Details", st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
 				ui.text_area(st.vault_body_draft, on_change = ui.String_Binding{on_change = on_vault_body_change, user = st}, placeholder = "Paste offer letter excerpt, benefits summary, or recruiter email...", width = ta_w - 20, height = 84, key = "vault-body-area"),
@@ -1889,7 +2118,26 @@ build_offer_tab :: proc(st: ^App_State, role: ^model.Role, inner_w: f32) -> ui.N
 	}
 
 	if len(st.vault_items) == 0 {
-		append(&vault_nodes, ui.text("No documents or excerpts stored in this Offer Vault yet.", st = ui.Style{font_size = 12.5, color = p.fg_mute}))
+		append(&vault_nodes, scene.row(
+			ui.col(
+				ui.text("No offer documents stored yet", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				ui.text("Keep offer letters, equity grants, and recruiter emails private on this device.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+				st = ui.Style{flex = f32(1), gap = f32(2)},
+			),
+			wa_button(cav.Button_Props{
+				key      = "vault-empty-paste-btn",
+				label    = "Paste text",
+				icon     = .Plus,
+				variant  = .Primary,
+				size     = .Compact,
+				on_click = ui.call(on_toggle_vault_paste, st),
+			}),
+			spacing     = 10,
+			padding     = scene.pad(12),
+			bg          = p.bg_subtle,
+			radius      = 10,
+			cross_align = .Center,
+		))
 	} else {
 		for item, v_idx in st.vault_items {
 			vctx := new(Vault_Item_Ctx, context.temp_allocator)
@@ -2012,7 +2260,7 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 		})
 		append(&secondary_items, ui.checkbox(
 			st.settings.open_resume_folder,
-			"Resume folder" if compact else "Open my resume folder too",
+			"Resume folder" if compact else "Open my resume folder too (remembered)",
 			on_change = ui.Bool_Binding{on_change = on_dock_resume_chk, user = st},
 			key       = "dock-resume-folder-chk",
 		))
@@ -2098,8 +2346,13 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 
 	pad_x: f32 = 12 if compact else 18
 	gap_v: f32 = 6 if compact else 10
+	apply_helper: ui.Node
+	has_apply_helper := role.stage == .Up_Next
+	if has_apply_helper {
+		apply_helper = ui.text("Opens employer page · Status stays Up Next until you confirm", st = ui.Style{font_size = 11.0, color = p.fg_mute})
+	}
 	if wrap_dock {
-		dock_rows := make([dynamic]ui.Node, 0, 2, context.temp_allocator)
+		dock_rows := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
 		append(&dock_rows, scene.row(
 			primary_btn,
 			scene.flex(1, scene.spacer(0)),
@@ -2114,11 +2367,14 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 				cross_align = .Center,
 			))
 		}
+		if has_apply_helper {
+			append(&dock_rows, apply_helper)
+		}
 		return scene.col(
 			scene.rect({0, 1}, p.line),
 			scene.col(
 				..dock_rows[:],
-				spacing     = 8,
+				spacing     = 6,
 				padding     = [4]f32{10, pad_x, 10, pad_x},
 				bg          = p.surface,
 				cross_align = .Stretch,
@@ -2132,16 +2388,25 @@ build_action_dock :: proc(st: ^App_State, role: ^model.Role, detail_w: f32) -> u
 	for n in secondary_items {
 		append(&left_items, n)
 	}
+	dock_inner_rows := make([dynamic]ui.Node, 0, 2, context.temp_allocator)
+	append(&dock_inner_rows, scene.row(
+		scene.row(..left_items[:], spacing = gap_v, cross_align = .Center),
+		scene.flex(1, scene.spacer(0)),
+		stage_btn,
+		cross_align = .Center,
+	))
+	if has_apply_helper {
+		append(&dock_inner_rows, apply_helper)
+	}
 	return scene.col(
 		scene.rect({0, 1}, p.line),
-		scene.row(
-			scene.row(..left_items[:], spacing = gap_v, cross_align = .Center),
-			scene.flex(1, scene.spacer(0)),
-			stage_btn,
+		scene.col(
+			..dock_inner_rows[:],
+			spacing     = 5,
 			padding     = [4]f32{10, pad_x, 10, pad_x},
 			min_height  = 64,
 			bg          = p.surface,
-			cross_align = .Center,
+			cross_align = .Stretch,
 		),
 		cross_align = .Stretch,
 	)
@@ -2211,10 +2476,12 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 			ui.row(
 				ui.flex_spacer(),
 				cav.empty_state(cav.Empty_State_Props{
-					key   = "detail-empty",
-					glyph = avocado_resting(42),
-					title = "Your reading desk is clear",
-					body  = "Select any role in the queue to review fit notes, resumes, prep, and offers.",
+					key           = "detail-empty",
+					glyph         = avocado_resting(42),
+					title         = "Your reading desk is clear",
+					body          = "Select any role in the queue to review fit notes, resumes, prep, and offers.",
+					primary_label = "Search for Roles",
+					on_primary    = ui.call(on_detail_empty_search, st),
 				}),
 				ui.flex_spacer(),
 			),
@@ -2232,24 +2499,29 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 		eyebrow = fmt.tprintf("%s · %s", eyebrow, role.org_note)
 	}
 
+	meta_row_items := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+	append(&meta_row_items, ui.text(fmt.tprintf("%s · %s", role.comp_display, role.location), st = ui.Style{font_size = 13.0, color = p.fg2}))
+	append(&meta_row_items, cav.pill(cav.Pill_Props{
+		label   = model.stage_label(role.stage),
+		tone    = stage_pill_tone(role.stage),
+		compact = true,
+	}))
+	if role.stage == .Applied {
+		append(&meta_row_items, cav.sticker(cav.Sticker_Props{label = "SENT", tone = .Green}))
+	}
+
 	sheet_hdr := ui.row(
 		ui.col(
 			ui.text(eyebrow, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg_mute}),
 			wa_prose_text(role.title, ty.screen_title, 1.20, p.fg, fnt_bold, max(f32(180), inner_w - 76), false),
-			ui.row(
-				ui.text(fmt.tprintf("%s · %s", role.comp_display, role.location), st = ui.Style{font_size = 13.0, color = p.fg2}),
-				cav.pill(cav.Pill_Props{
-					label   = model.stage_label(role.stage),
-					tone    = stage_pill_tone(role.stage),
-					compact = true,
-				}),
-				st = ui.Style{gap = f32(8), align_items = .Center},
-			),
+			ui.row(..meta_row_items[:], st = ui.Style{gap = f32(8), align_items = .Center}),
 			st = ui.Style{flex = f32(1), gap = f32(4), align_items = .Stretch},
 		),
 		fit_ring_gauge(role.fit_score, role.fit_tier == .Stretch, 56),
 		st = ui.Style{gap = f32(14), align_items = .Center},
 	)
+
+	readiness_strip := build_role_readiness_strip(st, role)
 
 	tab_items := [5]cav.Underline_Tab_Item{
 		{label = "Overview"},
@@ -2280,11 +2552,18 @@ build_detail_sheet :: proc(st: ^App_State, detail_w: f32) -> ui.Node {
 		tab_body = build_offer_tab(st, role, inner_w)
 	}
 
+	scroll_items := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+	append(&scroll_items, sheet_hdr)
+	append(&scroll_items, readiness_strip)
+	if checkin_node, has_checkin := build_apply_checkin_ribbon(st, role); has_checkin {
+		append(&scroll_items, checkin_node)
+	}
+	append(&scroll_items, tabs_bar)
+	append(&scroll_items, tab_body)
+
 	scroll_inner := ui.col(
-		sheet_hdr,
-		tabs_bar,
-		tab_body,
-		st = ui.Style{gap = f32(14), padding = sheet_pad, max_width = inner_w + sheet_pad * 2, align_items = .Stretch},
+		..scroll_items[:],
+		st = ui.Style{gap = f32(12), padding = sheet_pad, max_width = inner_w + sheet_pad * 2, align_items = .Stretch},
 	)
 
 	sheet_scroll := ui.scroll(

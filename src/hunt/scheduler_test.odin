@@ -142,3 +142,31 @@ test_run_hunt_sync_sources_and_custom_queries_dedup :: proc(t: ^testing.T) {
 	testing.expect(t, found_platform)
 	testing.expect(t, !found_existing)
 }
+
+@(test)
+test_schedule_local_summary_and_next_run_preview :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	testing.expect_value(t, format_hour_12h(0, 0), "12:00 AM")
+	testing.expect_value(t, format_hour_12h(8, 30), "8:30 AM")
+	testing.expect_value(t, format_hour_12h(12, 0), "12:00 PM")
+	testing.expect_value(t, format_hour_12h(17, 45), "5:45 PM")
+
+	wd_sched := model.Hunt_Schedule{cadence = .Weekdays, run_hour = 8, run_minute = 30, timezone_offset_min = -240, enabled = true}
+	testing.expect_value(t, format_schedule_local_summary(wd_sched, "EDT", context.temp_allocator), "Weekdays at 8:30 AM EDT")
+	testing.expect_value(t, format_schedule_cadence_summary(wd_sched, context.temp_allocator), "Weekdays at 08:30")
+
+	int_sched := model.Hunt_Schedule{cadence = .Interval_Hours, interval_hours = 6, enabled = true}
+	testing.expect_value(t, format_schedule_local_summary(int_sched, "EDT", context.temp_allocator), "Every 6h")
+
+	now_utc := i64(1767225600)
+	next_utc := compute_next_run_unix(model.Hunt_Schedule{
+		cadence             = .Daily,
+		run_hour            = 8,
+		run_minute          = 30,
+		timezone_offset_min = -300,
+		enabled             = true,
+	}, now_utc)
+	prev := format_next_run_preview(next_utc, now_utc, -300, "EST", context.temp_allocator)
+	testing.expect_value(t, prev, "Next run: Tomorrow 8:30 AM EST")
+}

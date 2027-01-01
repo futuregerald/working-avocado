@@ -865,6 +865,9 @@ execute_app_tool_sync :: proc(
 		}
 		st.ai_turn_mutations += 1
 		role.stage = new_st
+		if new_st != .Up_Next {
+			app_state_clear_apply_checkin_for_role(st, rid)
+		}
 		if has_note {
 			set_owned_str(&role.stage_note, note_s, st.allocator)
 		}

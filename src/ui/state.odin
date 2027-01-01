@@ -52,6 +52,19 @@ Overview_Sub_View :: enum u8 {
 	In_App_Browser,
 }
 
+Restore_Preview :: struct {
+	active:            bool,
+	target_profile_id: i64,
+	source_path:       string,
+	roles_to_add:      int,
+	roles_existing:    int,
+	notes_count:       int,
+	offers_count:      int,
+	vault_count:       int,
+	has_resume:        bool,
+	snapshot:          model.Workspace_Snapshot,
+}
+
 App_State :: struct {
 	db_store:             ^store.Store,
 	jit_cipher:           ^sec.Cipher,
@@ -150,6 +163,8 @@ App_State :: struct {
 	add_role_jd_draft:       string,
 	add_role_fetch_status:   string,
 	add_role_fetch_error:    bool,
+	add_role_company_err:    string,
+	add_role_title_err:      string,
 	add_role_modal_gen:      u64,
 	add_role_fetch_gen:      u64,
 
@@ -184,6 +199,9 @@ App_State :: struct {
 	sched_interval_draft:       int,
 	sched_stale_audit_draft:    bool,
 	sched_queries_draft:        string,
+	sched_tz_offset_min:        int,
+	sched_tz_label:             string,
+	sched_preset_idx:           int,
 
 	voice_capture:           sys.Audio_Capture_Ops,
 	voice_stt:               voice.STT_Engine,
@@ -212,7 +230,11 @@ App_State :: struct {
 	settings_backup_passphrase_draft: string,
 	settings_backup_dir_draft:        string,
 	pending_restore_backup_path:      string,
+	pending_restore_preview:          Restore_Preview,
 	settings_under_hood_open:         bool,
+	home_setup_expanded:              bool,
+	pending_apply_checkin_role_id:    i64,
+	pending_apply_checkin_company:    string,
 
 	open_prep_idx:           int,
 	custom_prep_form_open:   bool,
@@ -253,6 +275,8 @@ App_State :: struct {
 	toast_body:           string,
 	toast_kind:           ui.Toast_Kind,
 	toast_until_ns:       i64,
+	toast_duration_ns:    i64,
+	undo:                 Undo_Slot,
 
 	focus_search_pending: bool,
 	prev_text_area_ids:   [dynamic]scene.Widget_ID,
@@ -366,6 +390,8 @@ app_state_reset_add_role_drafts :: proc(st: ^App_State) {
 	set_owned_str(&st.add_role_jd_draft, "", a)
 	set_owned_str(&st.add_role_fetch_status, "", a)
 	st.add_role_fetch_error = false
+	set_owned_str(&st.add_role_company_err, "", a)
+	set_owned_str(&st.add_role_title_err, "", a)
 }
 
 app_state_reset_discovery_modals :: proc(st: ^App_State) {
@@ -454,15 +480,19 @@ app_state_init :: proc(
 		blocklist_rules       = make([dynamic]model.Blocklist_Rule, 0, 8, allocator),
 		schedules             = make([dynamic]model.Hunt_Schedule, 0, 4, allocator),
 		schedule_runs         = make([dynamic]model.Schedule_Run, 0, 12, allocator),
-		sched_cadence_draft   = .Daily,
+		sched_cadence_draft   = .Weekdays,
 		sched_hour_draft      = 8,
-		sched_minute_draft    = 0,
+		sched_minute_draft    = 30,
 		sched_weekday_draft   = 1,
-		sched_interval_draft  = 24,
+		sched_interval_draft  = 6,
+		sched_preset_idx      = 0,
 		prev_text_area_ids    = make([dynamic]scene.Widget_ID, 0, 16, allocator),
 		curr_text_area_ids    = make([dynamic]scene.Widget_ID, 0, 16, allocator),
 		allocator             = allocator,
 	}
+	tz_off, tz_lbl := sys.local_timezone_info(allocator)
+	st.sched_tz_offset_min = tz_off
+	st.sched_tz_label = tz_lbl
 	tool_bridge_init(&st.tool_bridge, allocator)
 	ai.session_init(&st.ai_session, allocator)
 	hunt.runner_init(&st.hunt_runner, allocator)
@@ -513,6 +543,7 @@ app_state_destroy :: proc(st: ^App_State) {
 	set_owned_str(&st.voice_status_text, "", a)
 	set_owned_str(&st.sched_name_draft, "", a)
 	set_owned_str(&st.sched_queries_draft, "", a)
+	set_owned_str(&st.sched_tz_label, "", a)
 	clear_schedules(st)
 	delete(st.schedules)
 	delete(st.schedule_runs)
@@ -551,6 +582,8 @@ app_state_destroy :: proc(st: ^App_State) {
 	set_owned_str(&st.add_role_location_draft, "", a)
 	set_owned_str(&st.add_role_jd_draft, "", a)
 	set_owned_str(&st.add_role_fetch_status, "", a)
+	set_owned_str(&st.add_role_company_err, "", a)
+	set_owned_str(&st.add_role_title_err, "", a)
 	set_owned_str(&st.find_roles_query_draft, "", a)
 	set_owned_str(&st.find_roles_ai_notice, "", a)
 	set_owned_str(&st.find_roles_target_draft, "", a)
@@ -578,6 +611,9 @@ app_state_destroy :: proc(st: ^App_State) {
 	sec.wipe_string(&st.settings_backup_passphrase_draft, a)
 	set_owned_str(&st.settings_backup_dir_draft, "", a)
 	set_owned_str(&st.pending_restore_backup_path, "", a)
+	restore_preview_clear(&st.pending_restore_preview, a)
+	app_state_clear_undo(st)
+	set_owned_str(&st.pending_apply_checkin_company, "", a)
 	set_owned_str(&st.settings_conn_status, "", a)
 
 	clear_profiles(st)
@@ -721,13 +757,18 @@ show_toast :: proc(st: ^App_State, title: string, body := "", kind: ui.Toast_Kin
 	if st == nil {
 		return
 	}
+	app_state_clear_undo(st)
 	set_owned_str(&st.toast_title, title, st.allocator)
 	set_owned_str(&st.toast_body, body, st.allocator)
 	st.toast_kind = kind
 	st.toast_visible = true
+	st.toast_duration_ns = 2_800_000_000
 	fc := ui.current_ctx()
-	now := fc.sctx.now_ns if (fc != nil && fc.sctx.now_ns > 0) else time.now()._nsec
-	st.toast_until_ns = now + 2_800_000_000
+	if fc != nil && fc.sctx.now_ns > 0 {
+		st.toast_until_ns = fc.sctx.now_ns + st.toast_duration_ns
+	} else {
+		st.toast_until_ns = 0
+	}
 }
 
 app_state_apply_theme_and_motion :: proc(st: ^App_State) {
@@ -1066,8 +1107,10 @@ app_state_select_profile :: proc(st: ^App_State, profile_id: i64) {
 			st.selected_role_id = 0
 			st.filter_popover_open = false
 			app_state_reset_discovery_modals(st)
-			sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
-			set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
+			app_state_clear_undo(st)
+			app_state_cancel_staged_restore(st)
+			app_state_clear_apply_checkin_for_role(st, 0)
+			st.home_setup_expanded = false
 			clear_role_composer_drafts(st)
 			sync_target_role_drafts_from_profile(st)
 			app_state_persist_settings(st)
@@ -1163,6 +1206,16 @@ has_open_overlay :: proc(st: ^App_State, fc: ^ui.Frame_Ctx = nil) -> bool {
 	return has_open_select(fc)
 }
 
+app_state_clear_apply_checkin_for_role :: proc(st: ^App_State, role_id: i64) {
+	if st == nil {
+		return
+	}
+	if role_id == 0 || st.pending_apply_checkin_role_id == role_id {
+		st.pending_apply_checkin_role_id = 0
+		set_owned_str(&st.pending_apply_checkin_company, "", st.allocator)
+	}
+}
+
 trigger_primary_dock_action :: proc(st: ^App_State) {
 	if st == nil {
 		return
@@ -1179,6 +1232,10 @@ trigger_primary_dock_action :: proc(st: ^App_State) {
 	}
 	if st.plat.open_url != nil && len(role.apply_url) > 0 {
 		_ = st.plat.open_url(st.plat.user, role.apply_url)
+	}
+	if role.stage == .Up_Next {
+		st.pending_apply_checkin_role_id = role.id
+		set_owned_str(&st.pending_apply_checkin_company, role.company, st.allocator)
 	}
 	if role.stage == .Up_Next && st.settings.open_resume_folder && st.plat.reveal_in_file_manager != nil && len(st.primary_resume.file_path) > 0 {
 		_ = st.plat.reveal_in_file_manager(st.plat.user, st.primary_resume.file_path)
@@ -1281,7 +1338,7 @@ process_pending_file_pick :: proc(st: ^App_State) {
 		app_state_persist_settings(st)
 		show_toast(st, "Backup folder updated", os.base(resolved), .Success)
 	case .Restore_Backup:
-		_ = app_state_restore_backup_from_path(st, res.path)
+		_ = app_state_stage_restore_preview(st, res.path)
 	}
 }
 
@@ -1294,9 +1351,12 @@ close_settings_modal :: proc(st: ^App_State) {
 		st.acp_reset_pending = false
 		app_state_reset_acp_safe(st)
 	}
+	if st.undo.active && st.undo.kind == .API_Key {
+		st.toast_visible = false
+	}
+	app_state_clear_undo(st)
+	app_state_cancel_staged_restore(st)
 	sec.wipe_string(&st.settings_api_key_draft, st.allocator)
-	sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
-	set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
 }
 
 handle_global_key :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
@@ -1594,8 +1654,21 @@ app_state_clear_api_key :: proc(st: ^App_State) -> (bool, string) {
 		st.settings_has_saved_key = false
 		return false, "No saved key to remove"
 	}
+	prev_secret := ""
+	has_prev := false
+	if st.secrets.get != nil {
+		if s, gerr := st.secrets.get(st.secrets.user, sec.SERVICE_NAME, acct, st.allocator); gerr == .None && len(s) > 0 {
+			prev_secret = s
+			has_prev = true
+		}
+	}
 	_ = st.secrets.del(st.secrets.user, sec.SERVICE_NAME, acct)
 	st.settings_has_saved_key = false
+	if has_prev {
+		prof, pok := active_profile(st)
+		pid := prof.id if pok else i64(0)
+		undo_arm_api_key(st, pid, acct, prev_secret)
+	}
 	return true, "Removed key from System Keychain"
 }
 
@@ -1674,9 +1747,14 @@ app_state_clear_base_cover_letter :: proc(st: ^App_State) {
 	if !pok {
 		return
 	}
+	prev_path := strings.clone(prof.base_cover_letter_path, context.temp_allocator)
 	if db.error_ok(store.set_profile_base_cover_letter_path(st.db_store, prof.id, "")) {
 		set_owned_str(&prof.base_cover_letter_path, "", st.allocator)
-		show_toast(st, "Removed base cover letter", "", .Info)
+		if len(prev_path) > 0 {
+			undo_arm_base_cover_letter(st, prof.id, prev_path)
+		} else {
+			show_toast(st, "Removed base cover letter", "", .Info)
+		}
 	}
 }
 
@@ -2175,7 +2253,15 @@ app_state_save_add_role_modal :: proc(st: ^App_State) -> bool {
 	}
 	comp := strings.trim_space(st.add_role_company_draft)
 	title := strings.trim_space(st.add_role_title_draft)
+	set_owned_str(&st.add_role_company_err, "", st.allocator)
+	set_owned_str(&st.add_role_title_err, "", st.allocator)
 	if len(comp) == 0 || len(title) == 0 {
+		if len(comp) == 0 {
+			set_owned_str(&st.add_role_company_err, "Company name is required", st.allocator)
+		}
+		if len(title) == 0 {
+			set_owned_str(&st.add_role_title_err, "Role title is required", st.allocator)
+		}
 		st.add_role_fetch_error = true
 		set_owned_str(&st.add_role_fetch_status, "Company and Title are required.", st.allocator)
 		return false
@@ -2336,11 +2422,29 @@ app_state_delete_blocklist_rule :: proc(st: ^App_State, rule_id: i64) -> bool {
 	if !pok {
 		return false
 	}
+	saved_rule: model.Blocklist_Rule
+	has_saved := false
+	for br in st.blocklist_rules {
+		if br.id == rule_id {
+			saved_rule = model.Blocklist_Rule{
+				scope   = br.scope,
+				pattern = strings.clone(br.pattern, context.temp_allocator),
+				note    = strings.clone(br.note, context.temp_allocator),
+				enabled = br.enabled,
+			}
+			has_saved = true
+			break
+		}
+	}
 	if err := store.delete_blocklist_rule(st.db_store, prof.id, rule_id); !db.error_ok(err) {
 		return false
 	}
 	app_state_reload_roles(st)
-	show_toast(st, "Removed blocklist rule", "", .Info)
+	if has_saved {
+		undo_arm_blocklist_rule(st, prof.id, saved_rule)
+	} else {
+		show_toast(st, "Removed blocklist rule", "", .Info)
+	}
 	return true
 }
 
@@ -3270,6 +3374,185 @@ app_state_restore_backup_from_path :: proc(st: ^App_State, source_path: string) 
 	}
 
 	imported, skipped, ierr := store.import_profile_snapshot(st.db_store, prof.id, snap, preserve_ai_learn = true)
+	if !db.error_ok(ierr) {
+		show_toast(st, "Could not restore decrypted backup", "", .Warning)
+		return false
+	}
+	app_state_reload_profiles(st)
+	show_toast(st, fmt.tprintf("Restored %d roles from encrypted backup", imported), fmt.tprintf("%d already present", skipped), .Success)
+	return true
+}
+
+restore_preview_clear :: proc(rp: ^Restore_Preview, alloc: mem.Allocator) {
+	if rp == nil {
+		return
+	}
+	if len(rp.source_path) > 0 {
+		delete(rp.source_path, alloc)
+		rp.source_path = ""
+	}
+	model.destroy_workspace_snapshot(&rp.snapshot, alloc)
+	rp^ = {}
+}
+
+app_state_cancel_staged_restore :: proc(st: ^App_State) {
+	if st == nil {
+		return
+	}
+	restore_preview_clear(&st.pending_restore_preview, st.allocator)
+	set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
+	sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+}
+
+app_state_stage_restore_preview :: proc(st: ^App_State, source_path: string) -> bool {
+	if st == nil || st.db_store == nil {
+		return false
+	}
+	restore_preview_clear(&st.pending_restore_preview, st.allocator)
+
+	wipe_pass := true
+	defer if wipe_pass {
+		sec.wipe_string(&st.settings_backup_passphrase_draft, st.allocator)
+	}
+
+	prof, pok := active_profile(st)
+	if !pok {
+		return false
+	}
+	raw, rok := sys.read_regular_file_bounded(source_path, wa_sync.WABAK_MAX_BYTES, context.allocator)
+	if !rok {
+		show_toast(st, "Could not read backup file", "Verify it is a regular .wabak file under 32 MiB.", .Warning)
+		return false
+	}
+	defer delete(raw, context.allocator)
+
+	mode, mok := wa_sync.backup_bundle_key_mode(raw)
+	if !mok {
+		show_toast(st, "Not a valid .wabak backup file", "", .Warning)
+		return false
+	}
+	if mode == .Passphrase_Argon2id && len(st.settings_backup_passphrase_draft) == 0 {
+		wipe_pass = false
+		set_owned_str(&st.pending_restore_backup_path, source_path, st.allocator)
+		st.settings_modal_open = true
+		st.ask_drawer_open = false
+		st.shortcuts_modal_open = false
+		set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
+		app_state_refresh_saved_key_status(st)
+		show_toast(st, "Passphrase required to restore backup", "Enter the backup passphrase and click Complete passphrase restore.", .Info)
+		return false
+	}
+
+	tmp_cipher: sec.Cipher
+	has_tmp_cipher := false
+	defer if has_tmp_cipher {
+		sec.cipher_destroy(&tmp_cipher)
+	}
+	eff_cipher: ^sec.Cipher = st.db_store.cipher
+	if mode == .Keychain_Master && eff_cipher == nil {
+		if st.secrets.get == nil {
+			show_toast(st, "Encryption key required to preview backup", "System Keychain backend unavailable", .Warning)
+			return false
+		}
+		if sec.cipher_init_existing(&tmp_cipher, st.secrets) != .None {
+			show_toast(st, "Encryption key required to preview backup", "Unlock System Keychain to preview this backup.", .Warning)
+			return false
+		}
+		has_tmp_cipher = true
+		eff_cipher = &tmp_cipher
+	}
+
+	snap, oerr, omsg := wa_sync.open_backup_bundle(raw, eff_cipher, st.settings_backup_passphrase_draft, st.allocator)
+	defer if len(omsg) > 0 { delete(omsg, st.allocator) }
+	if oerr != .None {
+		model.destroy_workspace_snapshot(&snap, st.allocator)
+		if mode == .Passphrase_Argon2id {
+			set_owned_str(&st.pending_restore_backup_path, source_path, st.allocator)
+		}
+		show_toast(st, "Could not decrypt backup", omsg, .Warning)
+		return false
+	}
+	set_owned_str(&st.pending_restore_backup_path, "", st.allocator)
+
+	seen_urls := make(map[string]bool, len(snap.roles), context.temp_allocator)
+	seen_ct := make(map[string]bool, len(snap.roles), context.temp_allocator)
+	roles_add := 0
+	roles_keep := 0
+	notes_cnt := 0
+	offers_cnt := 0
+	vault_cnt := 0
+	for entry in snap.roles {
+		r := entry.role
+		company := strings.trim_space(r.company)
+		title := strings.trim_space(r.title)
+		if len(company) == 0 || len(title) == 0 {
+			roles_keep += 1
+			continue
+		}
+		canon := model.canonicalize_job_url(r.apply_url, context.temp_allocator)
+		ct_key := fmt.tprintf("%s|%s", strings.to_lower(company, context.temp_allocator), strings.to_lower(title, context.temp_allocator))
+		dup := (len(canon) > 0 && seen_urls[canon]) || seen_ct[ct_key]
+		if !dup {
+			if _, is_dup, derr := store.find_duplicate_role_id(st.db_store, prof.id, company, title, canon); db.error_ok(derr) && is_dup {
+				dup = true
+			}
+		}
+		if dup {
+			roles_keep += 1
+		} else {
+			roles_add += 1
+			if len(canon) > 0 { seen_urls[canon] = true }
+			seen_ct[ct_key] = true
+			notes_cnt += len(entry.notes)
+			if entry.has_offer { offers_cnt += 1 }
+			vault_cnt += len(entry.vault_items)
+		}
+	}
+
+	st.pending_restore_preview = Restore_Preview{
+		active            = true,
+		target_profile_id = prof.id,
+		source_path       = strings.clone(source_path, st.allocator),
+		roles_to_add      = roles_add,
+		roles_existing    = roles_keep,
+		notes_count       = notes_cnt,
+		offers_count      = offers_cnt,
+		vault_count       = vault_cnt,
+		has_resume        = len(snap.resumes) > 0,
+		snapshot          = snap,
+	}
+	st.settings_modal_open = true
+	st.ask_drawer_open = false
+	st.shortcuts_modal_open = false
+	set_owned_str(&st.settings_backup_dir_draft, st.settings.backup_dir, st.allocator)
+	app_state_refresh_saved_key_status(st)
+	return true
+}
+
+app_state_confirm_staged_restore :: proc(st: ^App_State) -> bool {
+	if st == nil || st.db_store == nil || !st.pending_restore_preview.active {
+		return false
+	}
+	prof, pok := active_profile(st)
+	if !pok || prof.id != st.pending_restore_preview.target_profile_id {
+		app_state_cancel_staged_restore(st)
+		show_toast(st, "Restore cancelled", "Active workspace changed before confirmation.", .Warning)
+		return false
+	}
+	if !store.is_encrypted(st.db_store) && (st.db_store.db_path != ":memory:" || (st.secrets.get != nil && st.secrets.set != nil)) {
+		eok, emsg := app_state_ensure_db_encryption(st)
+		if !eok {
+			show_toast(st, "Encryption key required to restore backup", emsg, .Warning)
+			return false
+		}
+	}
+	imported, skipped, ierr := store.import_profile_snapshot(
+		st.db_store,
+		prof.id,
+		st.pending_restore_preview.snapshot,
+		preserve_ai_learn = true,
+	)
+	app_state_cancel_staged_restore(st)
 	if !db.error_ok(ierr) {
 		show_toast(st, "Could not restore decrypted backup", "", .Warning)
 		return false

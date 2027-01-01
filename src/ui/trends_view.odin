@@ -57,6 +57,7 @@ on_sched_queries_change :: proc(val: string, user: rawptr) {
 @(private="file")
 on_sched_cadence_seg :: proc(idx: int, user: rawptr) {
 	st := cast(^App_State)user
+	st.sched_preset_idx = 3
 	switch idx {
 	case 0: st.sched_cadence_draft = .Daily
 	case 1: st.sched_cadence_draft = .Weekdays
@@ -66,32 +67,104 @@ on_sched_cadence_seg :: proc(idx: int, user: rawptr) {
 }
 
 @(private="file")
+on_sched_preset_weekdays :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.sched_preset_idx = 0
+	st.sched_cadence_draft = .Weekdays
+	st.sched_hour_draft = 8
+	st.sched_minute_draft = 30
+}
+
+@(private="file")
+on_sched_preset_daily :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.sched_preset_idx = 1
+	st.sched_cadence_draft = .Daily
+	st.sched_hour_draft = 9
+	st.sched_minute_draft = 0
+}
+
+@(private="file")
+on_sched_preset_6h :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.sched_preset_idx = 2
+	st.sched_cadence_draft = .Interval_Hours
+	st.sched_interval_draft = 6
+}
+
+@(private="file")
+on_sched_preset_custom :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.sched_preset_idx = 3
+}
+
+@(private="file")
 on_sched_stale_sw :: proc(on: bool, user: rawptr) {
 	st := cast(^App_State)user
 	st.sched_stale_audit_draft = on
 }
 
 @(private="file")
+on_sched_hour_dec :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.sched_preset_idx = 3
+	st.sched_hour_draft = (st.sched_hour_draft + 23) % 24
+}
+
+@(private="file")
 on_sched_hour_inc :: proc(user: rawptr) {
 	st := cast(^App_State)user
+	st.sched_preset_idx = 3
 	st.sched_hour_draft = (st.sched_hour_draft + 1) % 24
 }
 
 @(private="file")
-on_sched_minute_toggle :: proc(user: rawptr) {
+on_sched_min_dec :: proc(user: rawptr) {
 	st := cast(^App_State)user
-	st.sched_minute_draft = 30 if st.sched_minute_draft == 0 else 0
+	st.sched_preset_idx = 3
+	q := (clamp(st.sched_minute_draft, 0, 59) / 15) * 15
+	st.sched_minute_draft = (q + 45) % 60
+}
+
+@(private="file")
+on_sched_min_inc :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.sched_preset_idx = 3
+	q := (clamp(st.sched_minute_draft, 0, 59) / 15) * 15
+	st.sched_minute_draft = (q + 15) % 60
+}
+
+@(private="file")
+on_sched_weekday_dec :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.sched_preset_idx = 3
+	st.sched_weekday_draft = (st.sched_weekday_draft + 6) % 7
 }
 
 @(private="file")
 on_sched_weekday_inc :: proc(user: rawptr) {
 	st := cast(^App_State)user
+	st.sched_preset_idx = 3
 	st.sched_weekday_draft = (st.sched_weekday_draft + 1) % 7
 }
 
 @(private="file")
-on_sched_interval_cycle :: proc(user: rawptr) {
+on_sched_interval_dec :: proc(user: rawptr) {
 	st := cast(^App_State)user
+	st.sched_preset_idx = 3
+	switch st.sched_interval_draft {
+	case 48: st.sched_interval_draft = 24
+	case 24: st.sched_interval_draft = 12
+	case 12: st.sched_interval_draft = 6
+	case 6:  st.sched_interval_draft = 4
+	case:    st.sched_interval_draft = 48
+	}
+}
+
+@(private="file")
+on_sched_interval_inc :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.sched_preset_idx = 3
 	switch st.sched_interval_draft {
 	case 4:  st.sched_interval_draft = 6
 	case 6:  st.sched_interval_draft = 12
@@ -102,14 +175,35 @@ on_sched_interval_cycle :: proc(user: rawptr) {
 }
 
 @(private="file")
+tz_label_for_offset :: proc(offset_min: int, host_off: int, host_lbl: string) -> string {
+	clamped := clamp(offset_min, -720, 840)
+	if clamped == clamp(host_off, -720, 840) && len(strings.trim_space(host_lbl)) > 0 {
+		return host_lbl
+	}
+	if clamped == 0 {
+		return "UTC"
+	}
+	sign := "+" if clamped > 0 else "-"
+	abs_m := clamped if clamped >= 0 else -clamped
+	h := abs_m / 60
+	m := abs_m % 60
+	if m == 0 {
+		return fmt.tprintf("UTC%s%d", sign, h)
+	}
+	return fmt.tprintf("UTC%s%d:%02d", sign, h, m)
+}
+
+@(private="file")
 on_sched_create_click :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	if st == nil || st.db_store == nil { return }
 	prof, pok := active_profile(st)
 	if !pok { return }
 	name := strings.trim_space(st.sched_name_draft)
-	if len(name) == 0 { name = "Daily Hunt" }
+	if len(name) == 0 { name = "Morning Hunt" }
 	now_unix := time.to_unix_seconds(time.now())
+	tz_off := clamp(st.sched_tz_offset_min, -720, 840)
+	tz_lbl := tz_label_for_offset(tz_off, st.sched_tz_offset_min, st.sched_tz_label)
 	sc := model.Hunt_Schedule{
 		name                = name,
 		cadence             = st.sched_cadence_draft,
@@ -117,6 +211,7 @@ on_sched_create_click :: proc(user: rawptr) {
 		weekday             = clamp(st.sched_weekday_draft, 0, 6),
 		run_hour            = clamp(st.sched_hour_draft, 0, 23),
 		run_minute          = clamp(st.sched_minute_draft, 0, 59),
+		timezone_offset_min = tz_off,
 		include_stale_audit = st.sched_stale_audit_draft,
 		custom_queries      = strings.trim_space(st.sched_queries_draft),
 		enabled             = true,
@@ -124,7 +219,7 @@ on_sched_create_click :: proc(user: rawptr) {
 	sc.next_run_at = hunt.compute_next_run_unix(sc, now_unix)
 	if _, err := store.upsert_schedule(st.db_store, prof.id, sc); db.error_ok(err) {
 		app_state_reload_schedules(st)
-		show_toast(st, "Schedule saved", hunt.format_schedule_cadence_summary(sc, context.temp_allocator), .Success)
+		show_toast(st, "Schedule saved", hunt.format_schedule_local_summary(sc, tz_lbl, context.temp_allocator), .Success)
 	} else {
 		show_toast(st, "Could not save schedule", "", .Warning)
 	}
@@ -165,9 +260,37 @@ on_sched_delete :: proc(user: rawptr) {
 	if c == nil || c.st == nil || c.st.db_store == nil { return }
 	prof, pok := active_profile(c.st)
 	if !pok { return }
+	saved_sc: model.Hunt_Schedule
+	has_saved := false
+	for sc in c.st.schedules {
+		if sc.id == c.schedule_id {
+			saved_sc = model.Hunt_Schedule{
+				name                = strings.clone(sc.name, context.temp_allocator),
+				cadence             = sc.cadence,
+				interval_hours      = sc.interval_hours,
+				weekday             = sc.weekday,
+				run_hour            = sc.run_hour,
+				run_minute          = sc.run_minute,
+				timezone_offset_min = sc.timezone_offset_min,
+				include_stale_audit = sc.include_stale_audit,
+				custom_queries      = strings.clone(sc.custom_queries, context.temp_allocator),
+				enabled             = sc.enabled,
+				last_run_at         = sc.last_run_at,
+				next_run_at         = sc.next_run_at,
+				last_status         = strings.clone(sc.last_status, context.temp_allocator),
+				last_summary        = strings.clone(sc.last_summary, context.temp_allocator),
+			}
+			has_saved = true
+			break
+		}
+	}
 	if db.error_ok(store.delete_schedule(c.st.db_store, prof.id, c.schedule_id)) {
 		app_state_reload_schedules(c.st)
-		show_toast(c.st, "Schedule deleted", "", .Info)
+		if has_saved {
+			undo_arm_schedule(c.st, prof.id, saved_sc)
+		} else {
+			show_toast(c.st, "Schedule deleted", "", .Info)
+		}
 	}
 }
 
@@ -225,48 +348,159 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 	is_compact := win_w < 1160
 	name_input_w: f32 = 148 if is_compact else 200
 	queries_input_w: f32 = 200 if is_compact else 280
+	tz_off := clamp(st.sched_tz_offset_min, -720, 840)
+	tz_lbl := tz_label_for_offset(tz_off, st.sched_tz_offset_min, st.sched_tz_label)
 
-	time_items := make([dynamic]ui.Node, 0, 4, context.temp_allocator)
+	preset_row := ui.row(
+		wa_button(cav.Button_Props{
+			key      = "sched-preset-weekdays",
+			label    = "Weekdays 8:30 AM",
+			variant  = .Primary if st.sched_preset_idx == 0 else .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_sched_preset_weekdays, st),
+		}),
+		wa_button(cav.Button_Props{
+			key      = "sched-preset-daily",
+			label    = "Daily 9:00 AM",
+			variant  = .Primary if st.sched_preset_idx == 1 else .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_sched_preset_daily, st),
+		}),
+		wa_button(cav.Button_Props{
+			key      = "sched-preset-6h",
+			label    = "Every 6h",
+			variant  = .Primary if st.sched_preset_idx == 2 else .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_sched_preset_6h, st),
+		}),
+		wa_button(cav.Button_Props{
+			key      = "sched-preset-custom",
+			label    = "Custom",
+			variant  = .Primary if st.sched_preset_idx == 3 else .Secondary,
+			size     = .Compact,
+			on_click = ui.call(on_sched_preset_custom, st),
+		}),
+		ui.flex_spacer(),
+		ui.text(fmt.tprintf("Local time (%s)", tz_lbl), st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.fg2}),
+		st = ui.Style{gap = f32(6), align_items = .Center},
+	)
+
+	time_items := make([dynamic]ui.Node, 0, 12, context.temp_allocator)
 	if st.sched_cadence_draft == .Interval_Hours {
-		append(&time_items, wa_button(cav.Button_Props{
-			key        = "sched-interval-btn",
-			label      = fmt.tprintf("Every %dh", clamp(st.sched_interval_draft, 1, 168)),
-			icon       = .Clock,
-			variant    = .Secondary,
-			size       = .Compact,
-			a11y_label = "Schedule interval hours",
-			on_click   = ui.call(on_sched_interval_cycle, st),
-		}))
-	} else {
-		if st.sched_cadence_draft == .Weekly {
-			append(&time_items, wa_button(cav.Button_Props{
-				key        = "sched-weekday-btn",
-				label      = hunt.weekday_short_label(st.sched_weekday_draft),
+		append(&time_items, ui.row(
+			wa_button(cav.Button_Props{
+				key        = "sched-interval-dec",
+				label      = "−",
 				variant    = .Secondary,
 				size       = .Compact,
-				a11y_label = "Schedule weekday",
-				on_click   = ui.call(on_sched_weekday_inc, st),
-			}))
+				width      = 30,
+				min_width  = 30,
+				a11y_label = "Decrease interval hours",
+				on_click   = ui.call(on_sched_interval_dec, st),
+			}),
+			ui.text(fmt.tprintf("Every %dh", clamp(st.sched_interval_draft, 1, 168)), st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg}),
+			wa_button(cav.Button_Props{
+				key        = "sched-interval-inc",
+				label      = "+",
+				variant    = .Secondary,
+				size       = .Compact,
+				width      = 30,
+				min_width  = 30,
+				a11y_label = "Increase interval hours",
+				on_click   = ui.call(on_sched_interval_inc, st),
+			}),
+			st = ui.Style{gap = f32(5), align_items = .Center},
+		))
+	} else {
+		if st.sched_cadence_draft == .Weekly {
+			append(&time_items, ui.row(
+				wa_button(cav.Button_Props{
+					key        = "sched-weekday-dec",
+					label      = "−",
+					variant    = .Secondary,
+					size       = .Compact,
+					width      = 30,
+					min_width  = 30,
+					a11y_label = "Previous weekday",
+					on_click   = ui.call(on_sched_weekday_dec, st),
+				}),
+				ui.text(hunt.weekday_short_label(st.sched_weekday_draft), st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg}),
+				wa_button(cav.Button_Props{
+					key        = "sched-weekday-inc",
+					label      = "+",
+					variant    = .Secondary,
+					size       = .Compact,
+					width      = 30,
+					min_width  = 30,
+					a11y_label = "Next weekday",
+					on_click   = ui.call(on_sched_weekday_inc, st),
+				}),
+				st = ui.Style{gap = f32(4), align_items = .Center},
+			))
 		}
-		append(&time_items, wa_button(cav.Button_Props{
-			key        = "sched-hour-btn",
-			label      = fmt.tprintf("%02d", clamp(st.sched_hour_draft, 0, 23)),
-			icon       = .Clock,
-			variant    = .Secondary,
-			size       = .Compact,
-			a11y_label = "Schedule hour",
-			on_click   = ui.call(on_sched_hour_inc, st),
-		}))
-		append(&time_items, wa_button(cav.Button_Props{
-			key        = "sched-min-btn",
-			label      = fmt.tprintf(":%02d", clamp(st.sched_minute_draft, 0, 59)),
-			variant    = .Secondary,
-			size       = .Compact,
-			a11y_label = "Schedule minute",
-			on_click   = ui.call(on_sched_minute_toggle, st),
-		}))
-		append(&time_items, ui.text("UTC", st = ui.Style{font_size = 11.5, color = p.fg_mute}))
+		append(&time_items, ui.row(
+			wa_button(cav.Button_Props{
+				key        = "sched-hour-dec",
+				label      = "−",
+				variant    = .Secondary,
+				size       = .Compact,
+				width      = 30,
+				min_width  = 30,
+				a11y_label = "Decrease schedule hour",
+				on_click   = ui.call(on_sched_hour_dec, st),
+			}),
+			ui.text(hunt.format_hour_12h(st.sched_hour_draft, st.sched_minute_draft, context.temp_allocator), st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg}),
+			wa_button(cav.Button_Props{
+				key        = "sched-hour-inc",
+				label      = "+",
+				variant    = .Secondary,
+				size       = .Compact,
+				width      = 30,
+				min_width  = 30,
+				a11y_label = "Increase schedule hour",
+				on_click   = ui.call(on_sched_hour_inc, st),
+			}),
+			st = ui.Style{gap = f32(4), align_items = .Center},
+		))
+		append(&time_items, ui.row(
+			wa_button(cav.Button_Props{
+				key        = "sched-min-dec",
+				label      = "−",
+				variant    = .Secondary,
+				size       = .Compact,
+				width      = 30,
+				min_width  = 30,
+				a11y_label = "Decrease schedule minutes",
+				on_click   = ui.call(on_sched_min_dec, st),
+			}),
+			ui.text(fmt.tprintf(":%02d", clamp(st.sched_minute_draft, 0, 59)), st = ui.Style{font_size = 12.0, color = p.fg2}),
+			wa_button(cav.Button_Props{
+				key        = "sched-min-inc",
+				label      = "+",
+				variant    = .Secondary,
+				size       = .Compact,
+				width      = 30,
+				min_width  = 30,
+				a11y_label = "Increase schedule minutes",
+				on_click   = ui.call(on_sched_min_inc, st),
+			}),
+			st = ui.Style{gap = f32(4), align_items = .Center},
+		))
+		append(&time_items, ui.text(tz_lbl, st = ui.Style{font_size = 11.5, color = p.fg_mute}))
 	}
+
+	now_unix := time.to_unix_seconds(time.now())
+	preview_sched := model.Hunt_Schedule{
+		cadence             = st.sched_cadence_draft,
+		interval_hours      = clamp(st.sched_interval_draft, 1, 168),
+		weekday             = clamp(st.sched_weekday_draft, 0, 6),
+		run_hour            = clamp(st.sched_hour_draft, 0, 23),
+		run_minute          = clamp(st.sched_minute_draft, 0, 59),
+		timezone_offset_min = tz_off,
+		enabled             = true,
+	}
+	preview_next := hunt.compute_next_run_unix(preview_sched, now_unix)
+	next_run_txt := hunt.format_next_run_preview(preview_next, now_unix, tz_off, tz_lbl, context.temp_allocator)
 
 	top_creator_items := make([dynamic]ui.Node, 0, 6, context.temp_allocator)
 	append(&top_creator_items, ui.col(
@@ -294,17 +528,17 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 		}),
 		st = ui.Style{gap = f32(3), align_items = .Start},
 	))
-	if !is_compact {
-		for ti in time_items {
-			append(&top_creator_items, ti)
-		}
-	}
 
-	creator_rows := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+	append(&time_items, ui.flex_spacer())
+	append(&time_items, ui.text(next_run_txt, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.green_text}))
+
+	creator_rows := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+	append(&creator_rows, preset_row)
 	append(&creator_rows, ui.row(..top_creator_items[:], st = ui.Style{gap = f32(8), align_items = .End}))
-	if is_compact {
-		append(&creator_rows, ui.row(..time_items[:], st = ui.Style{gap = f32(8), align_items = .Center}))
-	}
+	append(&creator_rows, ui.row(
+		..time_items[:],
+		st = ui.Style{gap = f32(8), align_items = .Center},
+	))
 	append(&creator_rows, ui.row(
 		ui.col(
 			ui.text("Extra Search Queries (optional)", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg2}),
@@ -356,7 +590,8 @@ build_schedules_card :: proc(st: ^App_State) -> ui.Node {
 		for sc in st.schedules {
 			sctx := new(Sched_Action_Ctx, context.temp_allocator)
 			sctx^ = Sched_Action_Ctx{st = st, schedule_id = sc.id}
-			cad_str := hunt.format_schedule_cadence_summary(sc, context.temp_allocator)
+			row_tz := tz_label_for_offset(sc.timezone_offset_min, st.sched_tz_offset_min, st.sched_tz_label)
+			cad_str := hunt.format_schedule_local_summary(sc, row_tz, context.temp_allocator)
 			sub_str := fmt.tprintf("%s · %s", cad_str, sc.last_summary if len(sc.last_summary) > 0 else "Ready to run")
 			append(&nodes, scene.row(
 				ui.col(
@@ -621,6 +856,7 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 
 	stale_nodes := make([dynamic]ui.Node, 0, 8, context.temp_allocator)
 	append(&stale_nodes, ui.row(
+		avocado_stale_counter(22),
 		ui.text("Flagged Closed / Stale Postings", st = ui.Style{font_size = 14.0, font_id = fnt_bold, color = p.fg}),
 		ui.flex_spacer(),
 		cav.pill(cav.Pill_Props{
@@ -628,8 +864,17 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 			tone    = .Coral if mt.stale_count > 0 else .Green,
 			compact = true,
 		}),
-		st = ui.Style{align_items = .Center},
+		st = ui.Style{gap = f32(8), align_items = .Center},
 	))
+	if mt.age_stale_15d_plus > 0 || mt.stale_count > 0 {
+		counter_cnt := max(mt.age_stale_15d_plus, mt.stale_count)
+		role_word := "role has" if counter_cnt == 1 else "roles have"
+		append(&stale_nodes, ui.text(
+			fmt.tprintf("%d %s been sitting on the counter for 14+ days — still fresh?", counter_cnt, role_word),
+			wrap = true,
+			st   = ui.Style{font_size = 12.5, font_id = fnt_semi, color = p.fg},
+		))
+	}
 	append(&stale_nodes, ui.text("Archiving hides closed roles from your active queue while preserving 100% of your private notes, cover letters, and offers.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}))
 
 	flagged_found := 0
@@ -663,7 +908,27 @@ build_trends_view :: proc(st: ^App_State) -> ui.Node {
 		))
 	}
 	if flagged_found == 0 {
-		append(&stale_nodes, ui.text("All checked postings look active. Run \"Check for closed links\" any time to audit live URLs.", wrap = true, st = ui.Style{font_size = 12.5, color = p.fg_mute}))
+		append(&stale_nodes, scene.row(
+			ui.col(
+				ui.text("All checked postings look active", st = ui.Style{font_size = 13.0, font_id = fnt_bold, color = p.fg}),
+				ui.text("Run a live link check any time to spot closed listings before investing prep time.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
+				st = ui.Style{flex = f32(1), gap = f32(2)},
+			),
+			wa_button(cav.Button_Props{
+				key      = "trends-stale-empty-audit-btn",
+				label    = "Check for closed links",
+				icon     = .Clock,
+				variant  = .Primary,
+				size     = .Compact,
+				disabled = is_auditing || len(st.roles) == 0,
+				on_click = ui.call(on_trends_audit_click, st),
+			}),
+			spacing     = 10,
+			padding     = scene.pad(12),
+			bg          = p.bg_subtle,
+			radius      = 10,
+			cross_align = .Center,
+		))
 	}
 
 	stale_card := cav.card(cav.Card_Props{key = "trends-stale-card", tier = .Hairline, padding = 14, gap = 8}, ..stale_nodes[:])

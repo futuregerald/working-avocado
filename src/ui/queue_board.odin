@@ -187,6 +187,9 @@ move_role_to_stage :: proc(st: ^App_State, role_id: i64, new_stage: model.Stage)
 	}
 	err := store.update_role_stage(st.db_store, prof.id, role_id, new_stage)
 	if db.error_ok(err) {
+		if new_stage != .Up_Next {
+			app_state_clear_apply_checkin_for_role(st, role_id)
+		}
 		app_state_reload_roles(st)
 		show_toast(st, fmt.tprintf("Moved to %s", model.stage_label(new_stage)), "", .Success)
 	}
@@ -274,7 +277,15 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 	greeting_txt := fmt.tprintf("Good morning, %s", first_name)
 	quote_card := scene.col(
 		ui.row(
-			morning_sprig(16),
+			ui.pressable(
+				morning_sprig(16),
+				on_click       = ui.call(on_refresh_quote, st),
+				st             = ui.Style{padding = f32(2), border_radius = f32(6)},
+				hover_style    = ui.Style{background = p.yellow_soft},
+				a11y_label     = "Next morning note",
+				key            = "quote-sprig-btn",
+				burst_on_click = true,
+			),
 			ui.text(greeting_txt, st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg}),
 			ui.flex_spacer(),
 			ui.pressable(
@@ -450,7 +461,11 @@ build_queue_column :: proc(st: ^App_State, queue_w: f32) -> ui.Node {
 			click_ctx^ = Role_Click_Ctx{st = st, role_id = role.id, open_wb = false}
 
 			head_left := make([dynamic]ui.Node, 0, 2, context.temp_allocator)
-			if role.stage == .Offer {
+			if role.is_stale || role.age_days >= 14 {
+				append(&head_left, avocado_stale_counter(15))
+			} else if role.age_days <= 2 && role.stage == .Up_Next {
+				append(&head_left, avocado_fresh_picked(15))
+			} else if role.fit_score >= 80 || role.stage == .Offer {
 				append(&head_left, avocado_ripe_mini(15))
 			}
 			append(&head_left, ui.text(role.company, st = ui.Style{font_size = 12.5, font_id = fnt_bold, color = p.fg2}))
@@ -600,12 +615,13 @@ build_filter_popover :: proc(st: ^App_State) -> ui.Node {
 		}))
 	}
 
-	summary := fmt.tprintf("Showing %d of %d roles", len(st.visible_role_indices), len(st.roles))
+	vis_cnt := len(st.visible_role_indices)
+	apply_lbl := fmt.tprintf("Show %d %s", vis_cnt, "role" if vis_cnt == 1 else "roles")
 
 	return cav.popover(
 		st.filter_popover_open,
 		anchor,
-		286,
+		296,
 		ui.col(
 			ui.text("WORK MODE", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute}),
 			ui.row(..wm_btns[:], st = ui.Style{gap = f32(6)}),
@@ -613,14 +629,20 @@ build_filter_popover :: proc(st: ^App_State) -> ui.Node {
 			ui.row(..rec_btns[:], st = ui.Style{gap = f32(6)}),
 			scene.rect({0, 1}, p.line),
 			ui.row(
-				ui.text(summary, st = ui.Style{font_size = 12.0, color = p.fg_mute}),
-				ui.flex_spacer(),
 				wa_button(cav.Button_Props{
 					key      = "queue-filter-clear",
 					label    = "Clear",
 					variant  = .Ghost,
 					size     = .Compact,
 					on_click = ui.call(on_clear_filters, st),
+				}),
+				ui.flex_spacer(),
+				wa_button(cav.Button_Props{
+					key      = "queue-filter-apply",
+					label    = apply_lbl,
+					variant  = .Primary,
+					size     = .Compact,
+					on_click = ui.call(on_dismiss_filter_popover, st),
 				}),
 				st = ui.Style{align_items = .Center},
 			),
@@ -834,7 +856,11 @@ build_kanban_board :: proc(st: ^App_State) -> ui.Node {
 		}
 
 		if stg_count == 0 {
-			append(&col_cards, ui.text("Drop a role here", st = ui.Style{font_size = 12.0, color = p.fg_mute, padding = f32(10)}))
+			append(&col_cards, ui.col(
+				ui.text("Drop a role here", st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg2}),
+				ui.text("Use ← / → arrows on cards to move between columns.", wrap = true, st = ui.Style{font_size = 11.5, color = p.fg_mute}),
+				st = ui.Style{gap = f32(3), padding = f32(10), align_items = .Stretch},
+			))
 		}
 
 		col_head := ui.row(

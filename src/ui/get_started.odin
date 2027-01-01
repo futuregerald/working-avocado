@@ -195,6 +195,68 @@ on_gs_target_comp_change :: proc(val: string, user: rawptr) {
 }
 
 @(private="file")
+on_gs_chip_remote :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.gs_target_location_draft, "Remote", st.allocator)
+}
+
+@(private="file")
+on_gs_chip_hybrid :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.gs_target_location_draft, "Hybrid", st.allocator)
+}
+
+@(private="file")
+on_gs_chip_200k :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.gs_target_min_comp_draft, "$200k+", st.allocator)
+}
+
+@(private="file")
+on_gs_chip_260k :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	set_owned_str(&st.gs_target_min_comp_draft, "$260k+", st.allocator)
+}
+
+@(private="file")
+on_home_setup_toggle :: proc(user: rawptr) {
+	st := cast(^App_State)user
+	st.home_setup_expanded = !st.home_setup_expanded
+}
+
+compute_onboarding_progress :: proc(st: ^App_State) -> (completed: int, total: int, next_step: int) {
+	total = 4
+	if st == nil {
+		return 0, total, 1
+	}
+	prof, has_prof := active_profile(st)
+	if !has_prof {
+		return 0, total, 1
+	}
+	has_target := len(strings.trim_space(prof.target_role)) > 0
+	has_resume := st.has_primary_resume && (len(strings.trim_space(st.primary_resume.file_path)) > 0 || len(strings.trim_space(st.primary_resume.body_text)) > 0)
+	has_base_cl := len(strings.trim_space(prof.base_cover_letter_path)) > 0
+	has_docs := has_resume || has_base_cl
+	has_roles := len(st.roles) > 0
+
+	completed = 1
+	if has_target { completed += 1 }
+	if has_docs { completed += 1 }
+	if has_roles { completed += 1 }
+
+	if !has_target {
+		next_step = 1
+	} else if !has_docs {
+		next_step = 2
+	} else if !has_roles {
+		next_step = 3
+	} else {
+		next_step = 0
+	}
+	return completed, total, next_step
+}
+
+@(private="file")
 on_gs_save_target_click :: proc(user: rawptr) {
 	st := cast(^App_State)user
 	_ = app_state_save_target_role(st)
@@ -386,19 +448,48 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	narrow_buttons := content_w < 740
 
 	has_roles := len(st.roles) > 0
+	has_docs := has_resume || has_base_cl
+	prog_done, prog_total, next_step := compute_onboarding_progress(st)
+	setup_all_done := has_roles && has_target && has_docs
+
 	hero_eyebrow := "HOME" if has_roles else "GET STARTED"
 	hero_title := "Your job search desk" if has_roles else "Build your private shortlist"
 	hero_sub := "Manage your target role, base documents, and searches, or jump back into your active pipeline." if has_roles else "Save what you are looking for, attach your base documents, and start discovering roles."
 
-	hero := ui.row(
-		avocado_ripe_hero(40),
-		ui.col(
-			ui.text(hero_eyebrow, st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
-			ui.text(hero_title, wrap = true, st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
-			ui.text(hero_sub, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
-			st = ui.Style{flex = f32(1), gap = f32(3), align_items = .Stretch},
+	prog_bar_w := max(f32(160), content_w - 48)
+	prog_fill_w := prog_bar_w * (f32(prog_done) / f32(max(1, prog_total)))
+	prog_label := fmt.tprintf("%d of %d ready — Local desk created", prog_done, prog_total)
+	progress_strip := ui.col(
+		ui.row(
+			ui.text(prog_label, st = ui.Style{font_size = 12.0, font_id = fnt_bold, color = p.fg}),
+			ui.flex_spacer(),
+			ui.text(fmt.tprintf("%d%%", (prog_done * 100) / max(1, prog_total)), st = ui.Style{font_size = 11.5, font_id = fnt_bold, color = p.green_text}),
+			st = ui.Style{align_items = .Center},
 		),
-		st = ui.Style{gap = f32(12), align_items = .Center},
+		scene.row(
+			scene.rect({prog_fill_w, 6}, p.green, radius = 3) if prog_fill_w > 0 else scene.spacer(0),
+			width       = prog_bar_w,
+			height      = 6,
+			bg          = p.bg_muted,
+			radius      = 3,
+			cross_align = .Center,
+		),
+		st = ui.Style{gap = f32(5), align_items = .Stretch},
+	)
+
+	hero := ui.col(
+		ui.row(
+			avocado_ripe_hero(40),
+			ui.col(
+				ui.text(hero_eyebrow, st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6)}),
+				ui.text(hero_title, wrap = true, st = ui.Style{font_size = ty.screen_title, font_id = fnt_bold, color = p.fg}),
+				ui.text(hero_sub, wrap = true, st = ui.Style{font_size = 12.5, color = p.fg2}),
+				st = ui.Style{flex = f32(1), gap = f32(3), align_items = .Stretch},
+			),
+			st = ui.Style{gap = f32(12), align_items = .Center},
+		),
+		progress_strip,
+		st = ui.Style{gap = f32(10), align_items = .Stretch},
 	)
 
 	role_input := ui.col(
@@ -427,6 +518,23 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 			key         = "gs-target-location-input",
 			a11y_label  = "Preferred location or work mode",
 		),
+		ui.row(
+			wa_button(cav.Button_Props{
+				key      = "gs-chip-remote",
+				label    = "Remote",
+				variant  = .Primary if strings.equal_fold(strings.trim_space(st.gs_target_location_draft), "Remote") else .Secondary,
+				size     = .Compact,
+				on_click = ui.call(on_gs_chip_remote, st),
+			}),
+			wa_button(cav.Button_Props{
+				key      = "gs-chip-hybrid",
+				label    = "Hybrid",
+				variant  = .Primary if strings.equal_fold(strings.trim_space(st.gs_target_location_draft), "Hybrid") else .Secondary,
+				size     = .Compact,
+				on_click = ui.call(on_gs_chip_hybrid, st),
+			}),
+			st = ui.Style{gap = f32(6), align_items = .Center},
+		),
 		st = ui.Style{gap = f32(4), align_items = .Stretch},
 	)
 	comp_field := ui.col(
@@ -440,15 +548,32 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 			key         = "gs-target-comp-input",
 			a11y_label  = "Minimum compensation",
 		),
+		ui.row(
+			wa_button(cav.Button_Props{
+				key      = "gs-chip-200k",
+				label    = "$200k+",
+				variant  = .Primary if strings.trim_space(st.gs_target_min_comp_draft) == "$200k+" else .Secondary,
+				size     = .Compact,
+				on_click = ui.call(on_gs_chip_200k, st),
+			}),
+			wa_button(cav.Button_Props{
+				key      = "gs-chip-260k",
+				label    = "$260k+",
+				variant  = .Primary if strings.trim_space(st.gs_target_min_comp_draft) == "$260k+" else .Secondary,
+				size     = .Compact,
+				on_click = ui.call(on_gs_chip_260k, st),
+			}),
+			st = ui.Style{gap = f32(6), align_items = .Center},
+		),
 		st = ui.Style{gap = f32(4), align_items = .Stretch},
 	)
 
 	loc_comp_row := ui.col(loc_field, comp_field, st = ui.Style{gap = f32(8), align_items = .Stretch}) if stack_cards else ui.row(loc_field, comp_field, st = ui.Style{gap = f32(10), align_items = .Start})
 
 	step1_card_raw := cav.card(
-		cav.Card_Props{key = "gs-step-1-card", tier = .Elevated, padding = 16, gap = 10},
+		cav.Card_Props{key = "gs-step-1-card", tier = .Elevated if next_step == 1 else .Hairline, padding = 16, gap = 10},
 		ui.row(
-			cav.pill(cav.Pill_Props{label = "Step 1", tone = .Yellow, compact = true}),
+			cav.pill(cav.Pill_Props{label = "Step 1", tone = .Yellow if next_step == 1 else .Neutral, compact = true}),
 			ui.text("Save Your Target Role", st = ui.Style{font_size = 14.5, font_id = fnt_bold, color = p.fg}),
 			ui.flex_spacer(),
 			cav.pill(cav.Pill_Props{
@@ -532,10 +657,16 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	step2_docs := ui.col(resume_row, base_cl_row, st = ui.Style{gap = f32(8), align_items = .Stretch})
 
 	step2_card_raw := cav.card(
-		cav.Card_Props{key = "gs-step-2-card", tier = .Hairline, padding = 16, gap = 10},
+		cav.Card_Props{key = "gs-step-2-card", tier = .Elevated if next_step == 2 else .Hairline, padding = 16, gap = 10},
 		ui.row(
-			cav.pill(cav.Pill_Props{label = "Step 2", tone = .Neutral, compact = true}),
+			cav.pill(cav.Pill_Props{label = "Step 2", tone = .Yellow if next_step == 2 else .Neutral, compact = true}),
 			ui.text("Upload Base Documents", st = ui.Style{font_size = 14.5, font_id = fnt_bold, color = p.fg}),
+			ui.flex_spacer(),
+			cav.pill(cav.Pill_Props{
+				label   = "Ready" if has_docs else "Not set",
+				tone    = .Green if has_docs else .Neutral,
+				compact = true,
+			}),
 			st = ui.Style{gap = f32(8), align_items = .Center},
 		),
 		step2_docs,
@@ -608,10 +739,16 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	}
 
 	step3_card_raw := cav.card(
-		cav.Card_Props{key = "gs-step-3-card", tier = .Hairline, padding = 16, gap = 10},
+		cav.Card_Props{key = "gs-step-3-card", tier = .Elevated if next_step == 3 else .Hairline, padding = 16, gap = 10},
 		ui.row(
-			cav.pill(cav.Pill_Props{label = "Step 3", tone = .Neutral, compact = true}),
+			cav.pill(cav.Pill_Props{label = "Step 3", tone = .Yellow if next_step == 3 else .Neutral, compact = true}),
 			ui.text("Start Finding Roles", st = ui.Style{font_size = 14.5, font_id = fnt_bold, color = p.fg}),
+			ui.flex_spacer(),
+			cav.pill(cav.Pill_Props{
+				label   = fmt.tprintf("%d saved", len(st.roles)) if has_roles else "Next",
+				tone    = .Green if has_roles else .Neutral,
+				compact = true,
+			}),
 			st = ui.Style{gap = f32(8), align_items = .Center},
 		),
 		ui.text("Run an AI-guided or direct search, paste a posting link, or import an existing tracker.", wrap = true, st = ui.Style{font_size = 12.0, color = p.fg2}),
@@ -619,7 +756,7 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 	)
 	step3_node, _ := scene.zone(&fc.sctx, step3_card_raw, ui.scoped_id("gs-step-3") | scene.WIDGET_ID_EXPLICIT_BIT)
 
-	inner_items := make([dynamic]ui.Node, 0, 5, context.temp_allocator)
+	inner_items := make([dynamic]ui.Node, 0, 6, context.temp_allocator)
 	append(&inner_items, hero)
 	if has_roles {
 		counts := model.compute_stage_counts(st.roles[:])
@@ -673,7 +810,29 @@ build_get_started_workspace :: proc(st: ^App_State, avail_w: f32) -> ui.Node {
 		)
 		append(&inner_items, pipeline_card)
 	}
-	append(&inner_items, step1_node, step2_node, step3_node)
+	if setup_all_done {
+		ribbon_raw := cav.card(
+			cav.Card_Props{key = "home-setup-ribbon", tier = .Hairline, padding = 12, gap = 8},
+			ui.row(
+				cav.pill(cav.Pill_Props{label = "3 of 3 ready", tone = .Green, icon = .Check, compact = true}),
+				ui.text("Desk setup complete · target role & base documents saved", wrap = true, st = ui.Style{flex = f32(1), font_size = 12.5, color = p.fg2}),
+				wa_button(cav.Button_Props{
+					key      = "home-setup-expand-btn",
+					label    = "Hide desk setup" if st.home_setup_expanded else "Edit desk setup",
+					variant  = .Secondary,
+					size     = .Compact,
+					on_click = ui.call(on_home_setup_toggle, st),
+				}),
+				st = ui.Style{gap = f32(8), align_items = .Center},
+			),
+		)
+		append(&inner_items, ribbon_raw)
+		if st.home_setup_expanded {
+			append(&inner_items, step1_node, step2_node, step3_node)
+		}
+	} else {
+		append(&inner_items, step1_node, step2_node, step3_node)
+	}
 
 	inner := ui.col(
 		..inner_items[:],

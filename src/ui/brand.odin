@@ -194,11 +194,12 @@ make_brand_canvas :: proc(kind: u8, size: f32) -> ui.Node {
 		&fc.sctx,
 		payload,
 		draw_brand_mark,
-		width  = size,
-		height = size,
-		min_w  = size,
-		min_h  = size,
-		clip   = false,
+		width           = size,
+		height          = size,
+		min_w           = size,
+		min_h           = size,
+		clip            = false,
+		non_interactive = true,
 	)
 }
 

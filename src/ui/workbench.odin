@@ -79,8 +79,18 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 	}
 	clear(&st.curr_text_area_ids)
 
-	if st.toast_visible && fc != nil && fc.sctx.now_ns > 0 && fc.sctx.now_ns >= st.toast_until_ns {
-		st.toast_visible = false
+	if st.toast_visible && fc != nil && fc.sctx.now_ns > 0 {
+		if st.toast_until_ns == 0 && st.toast_duration_ns > 0 {
+			st.toast_until_ns = fc.sctx.now_ns + st.toast_duration_ns
+		}
+		if st.toast_until_ns > 0 && fc.sctx.now_ns >= st.toast_until_ns {
+			st.toast_visible = false
+			st.toast_until_ns = 0
+			st.toast_duration_ns = 0
+			app_state_clear_undo(st)
+		} else if fc.sctx.widgets != nil && st.toast_until_ns > 0 {
+			scene.widget_request_frame_at(&fc.sctx, st.toast_until_ns)
+		}
 	}
 
 	handle_global_key(st, fc)
@@ -160,18 +170,23 @@ build_workbench_inner :: proc(st: ^App_State) -> ui.Node {
 		)
 	}
 
-	toast_id := ui.scoped_id("wa-toast") | scene.WIDGET_ID_EXPLICIT_BIT
-	toast_node := ui.toast_animated(
-		&fc.sctx,
-		fc.anim,
-		st.toast_visible,
-		st.toast_title,
-		st.toast_body,
-		st.toast_kind,
-		.Bottom_Right,
-		76,
-		toast_id,
-	)
+	toast_node: ui.Node
+	if st.toast_visible && st.undo.active {
+		toast_node = build_action_toast(st, fc)
+	} else {
+		toast_id := ui.scoped_id("wa-toast") | scene.WIDGET_ID_EXPLICIT_BIT
+		toast_node = ui.toast_animated(
+			&fc.sctx,
+			fc.anim,
+			st.toast_visible,
+			st.toast_title,
+			st.toast_body,
+			st.toast_kind,
+			.Bottom_Right,
+			76,
+			toast_id,
+		)
+	}
 
 	sync_embedded_webview(st, fc)
 
