@@ -25,9 +25,11 @@ Role_Prompt_Context :: struct {
 }
 
 Built_Context :: struct {
-	system_prompt:      string,
-	shared_notes_count: int,
-	shared_vault_count: int,
+	system_prompt:          string,
+	static_system_prompt:   string,
+	volatile_system_prompt: string,
+	shared_notes_count:     int,
+	shared_vault_count:     int,
 }
 
 @(private="file")
@@ -134,14 +136,17 @@ build_role_prompt_context :: proc(
 	if len(strings.trim_space(ctx.base_cover_letter_file_name)) > 0 {
 		fmt.sbprintf(&sb, "Attached Base Cover Letter File: %s\n", neutralize_untrusted_tags(ctx.base_cover_letter_file_name, context.temp_allocator))
 	}
-	if len(strings.trim_space(ctx.cover_letter_file_name)) > 0 {
-		fmt.sbprintf(&sb, "Attached Cover Letter File: %s\n", neutralize_untrusted_tags(ctx.cover_letter_file_name, context.temp_allocator))
-	}
 
 	if ctx.has_resume && len(strings.trim_space(ctx.resume.body_text)) > 0 {
 		strings.write_string(&sb, "\nCandidate Resume:\n")
 		strings.write_string(&sb, neutralize_untrusted_tags(ctx.resume.body_text, context.temp_allocator))
 		strings.write_byte(&sb, '\n')
+	}
+
+	static_end := strings.builder_len(sb)
+
+	if len(strings.trim_space(ctx.cover_letter_file_name)) > 0 {
+		fmt.sbprintf(&sb, "Attached Cover Letter File: %s\n", neutralize_untrusted_tags(ctx.cover_letter_file_name, context.temp_allocator))
 	}
 
 	if ctx.has_cover_letter && len(strings.trim_space(ctx.cover_letter.body)) > 0 {
@@ -210,10 +215,13 @@ build_role_prompt_context :: proc(
 		shared_vault += 1
 	}
 
+	full := strings.to_string(sb)
 	return Built_Context{
-		system_prompt      = strings.to_string(sb),
-		shared_notes_count = shared_notes,
-		shared_vault_count = shared_vault,
+		system_prompt          = full,
+		static_system_prompt   = full[:static_end],
+		volatile_system_prompt = strings.trim_left(full[static_end:], "\n"),
+		shared_notes_count     = shared_notes,
+		shared_vault_count     = shared_vault,
 	}
 }
 

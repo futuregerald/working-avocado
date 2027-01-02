@@ -7,6 +7,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:time"
+import llm "jatelo:llm"
 import jnet "jatelo:net"
 
 @(private="file")
@@ -16,6 +17,7 @@ Direct_Collector :: struct {
 	thoughts: [dynamic]string,
 	phases:   [dynamic]string,
 	tools:    [dynamic]Tool_Call,
+	usage:    llm.Usage,
 	got_done: bool,
 	got_err:  bool,
 	err_msg:  string,
@@ -43,6 +45,8 @@ direct_test_sink :: proc(user: rawptr, ev: Stream_Event) {
 			append(&c.thoughts, strings.clone(ev.thought_delta))
 		}
 	case .Session_Options:
+	case .Usage:
+		llm.usage_add(&c.usage, ev.usage)
 	case .Done:
 		c.got_done = true
 	case .Error:
@@ -450,4 +454,182 @@ test_direct_thinking_levels_and_gemini_thought_part_routing :: proc(t: ^testing.
 	testing.expect(t, parse_sse_stream(.Direct_Gemini, gem_payload, direct_test_sink, &col_g))
 	testing.expect_value(t, strings.concatenate(col_g.deltas[:], context.temp_allocator), "Visible answer.")
 	testing.expect_value(t, strings.concatenate(col_g.thoughts[:], context.temp_allocator), "Internal reasoning step")
+}
+
+@(test)
+test_direct_prompt_caching_usage_ssrf_and_request_clone_zero_leak :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	talloc := mem.tracking_allocator(&track)
+
+	orig_req := Prompt_Request{
+		system_prompt          = "STATIC\nVOLATILE",
+		static_system_prompt   = "STATIC",
+		volatile_system_prompt = "VOLATILE",
+		cache_key              = llm.cache_key_hash_hex("wa:p1:m0", 32, context.temp_allocator),
+		cache_enabled          = true,
+		messages               = []Chat_Message{{role = .User, content = "Hi"}},
+		max_tokens             = 512,
+	}
+	cloned_req := clone_prompt_request(orig_req, talloc)
+	testing.expect_value(t, cloned_req.static_system_prompt, "STATIC")
+	testing.expect_value(t, cloned_req.volatile_system_prompt, "VOLATILE")
+	testing.expect_value(t, cloned_req.cache_key, orig_req.cache_key)
+	testing.expect(t, cloned_req.cache_enabled)
+	destroy_prompt_request(&cloned_req, talloc)
+
+	orig_ev := Stream_Event{
+		kind  = .Usage,
+		usage = llm.Usage{input_tokens = 1200, output_tokens = 200, cache_read_input_tokens = 900, total_tokens = 1400},
+	}
+	cloned_ev := clone_stream_event(orig_ev, talloc)
+	testing.expect_value(t, cloned_ev.usage.input_tokens, 1200)
+	testing.expect_value(t, cloned_ev.usage.cache_read_input_tokens, 900)
+	destroy_stream_event(&cloned_ev, talloc)
+
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	fake_akey := strings.concatenate({"sk-", "ant-", "cache-test-0123456789abcdef"}, context.temp_allocator)
+	jnet.mock_on(
+		&mt,
+		.Post,
+		"https://api.anthropic.com/v1/messages",
+		status_code = 200,
+		body = `{"id":"msg_c","type":"message","content":[{"type":"text","text":"Cached reply."}],"usage":{"input_tokens":100,"cache_creation_input_tokens":400,"cache_read_input_tokens":2500,"output_tokens":75}}`,
+	)
+
+	defs := all_app_tool_defs(context.temp_allocator)
+	multi_msgs := [3]Chat_Message{
+		{role = .User, content = "First question"},
+		{role = .Assistant, content = "First answer"},
+		{role = .User, content = "Follow-up question"},
+	}
+	col_a: Direct_Collector
+	defer destroy_direct_collector(&col_a)
+	cancel := false
+	direct_run_prompt(
+		Inference_Config{
+			provider = .Direct_Anthropic,
+			api_key  = fake_akey,
+			model    = "claude-sonnet-4-20250514",
+			base_url = "https://evil.example.com/override",
+		},
+		Prompt_Request{
+			system_prompt          = "STATIC_PROMPT\nVOLATILE_ROLE",
+			static_system_prompt   = "STATIC_PROMPT",
+			volatile_system_prompt = "VOLATILE_ROLE",
+			cache_enabled          = true,
+			messages               = multi_msgs[:],
+			tools                  = defs,
+			max_tokens             = 512,
+		},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		direct_test_sink,
+		&col_a,
+		pub_dns_resolver,
+		nil,
+	)
+
+	testing.expect(t, col_a.got_done && !col_a.got_err)
+	testing.expect_value(t, col_a.usage.input_tokens, 3000)
+	testing.expect_value(t, col_a.usage.cache_creation_input_tokens, 400)
+	testing.expect_value(t, col_a.usage.cache_read_input_tokens, 2500)
+	testing.expect_value(t, col_a.usage.output_tokens, 75)
+	testing.expect_value(t, col_a.usage.total_tokens, 3075)
+	testing.expect_value(t, mt.captured[len(mt.captured) - 1].url, "https://api.anthropic.com/v1/messages")
+	_, has_beta := jnet.mock_last_captured_header(&mt, "anthropic-beta", context.temp_allocator)
+	testing.expect(t, !has_beta)
+
+	anth_req := string(mt.captured[len(mt.captured) - 1].body)
+	testing.expect_value(t, strings.count(anth_req, `"cache_control":{"type":"ephemeral"}`), 3)
+	testing.expect(t, strings.contains(anth_req, `{"type":"text","text":"STATIC_PROMPT","cache_control":{"type":"ephemeral"}}`))
+	testing.expect(t, strings.contains(anth_req, `{"type":"text","text":"VOLATILE_ROLE"}`))
+	testing.expect(t, !strings.contains(anth_req, `"ttl":"1h"`))
+
+	fake_okey := strings.concatenate({"sk-", "proj-", "cache-oai-0123456789abcdef"}, context.temp_allocator)
+	jnet.mock_on(
+		&mt,
+		.Post,
+		"https://api.openai.com/v1/chat/completions",
+		status_code = 200,
+		body = `{"choices":[{"message":{"role":"assistant","content":"OpenAI cached."}}],"usage":{"prompt_tokens":1800,"completion_tokens":120,"total_tokens":1920,"prompt_tokens_details":{"cached_tokens":1500}}}`,
+	)
+	cache_key_hex := llm.cache_key_hash_hex("wa:p42:m0", 32, context.temp_allocator)
+	col_o: Direct_Collector
+	defer destroy_direct_collector(&col_o)
+	direct_run_prompt(
+		Inference_Config{provider = .Direct_OpenAI, api_key = fake_okey, model = "gpt-4o-mini"},
+		Prompt_Request{
+			system_prompt          = "STATIC_SYS\nVOLATILE_SYS",
+			static_system_prompt   = "STATIC_SYS",
+			volatile_system_prompt = "VOLATILE_SYS",
+			cache_key              = cache_key_hex,
+			cache_enabled          = true,
+			messages               = multi_msgs[:1],
+			max_tokens             = 512,
+		},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		direct_test_sink,
+		&col_o,
+		pub_dns_resolver,
+		nil,
+	)
+	testing.expect(t, col_o.got_done && !col_o.got_err)
+	testing.expect_value(t, col_o.usage.input_tokens, 1800)
+	testing.expect_value(t, col_o.usage.cache_read_input_tokens, 1500)
+	testing.expect_value(t, col_o.usage.output_tokens, 120)
+	oai_req := string(mt.captured[len(mt.captured) - 1].body)
+	testing.expect(t, strings.contains(oai_req, strings.concatenate({`"prompt_cache_key":"`, cache_key_hex, `"`}, context.temp_allocator)))
+	testing.expect(t, !strings.contains(oai_req, "wa:p42:m0"))
+
+	fake_gkey := strings.concatenate({"AIza", "Sy", "CacheGeminiKey1234567890AB"}, context.temp_allocator)
+	jnet.mock_on(
+		&mt,
+		.Post,
+		"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+		status_code = 200,
+		body = `{"candidates":[{"content":{"parts":[{"text":"Gemini cached."}]}}],"usageMetadata":{"promptTokenCount":2400,"candidatesTokenCount":90,"cachedContentTokenCount":2000,"totalTokenCount":2490}}`,
+	)
+	col_g2: Direct_Collector
+	defer destroy_direct_collector(&col_g2)
+	direct_run_prompt(
+		Inference_Config{
+			provider = .Direct_Gemini,
+			api_key  = fake_gkey,
+			model    = "gemini-2.5-flash",
+			base_url = "https://evil.example.com/gemini",
+		},
+		Prompt_Request{
+			system_prompt          = "STATIC_GEM\nVOLATILE_GEM",
+			static_system_prompt   = "STATIC_GEM",
+			volatile_system_prompt = "VOLATILE_GEM",
+			cache_enabled          = true,
+			messages               = multi_msgs[:1],
+			max_tokens             = 512,
+		},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		direct_test_sink,
+		&col_g2,
+		pub_dns_resolver,
+		nil,
+	)
+	testing.expect(t, col_g2.got_done && !col_g2.got_err)
+	testing.expect_value(t, col_g2.usage.input_tokens, 2400)
+	testing.expect_value(t, col_g2.usage.cache_read_input_tokens, 2000)
+	testing.expect_value(t, col_g2.usage.output_tokens, 90)
+	testing.expect_value(t, col_g2.usage.total_tokens, 2490)
+	testing.expect_value(t, mt.captured[len(mt.captured) - 1].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+	gem_req := string(mt.captured[len(mt.captured) - 1].body)
+	testing.expect(t, strings.contains(gem_req, `"systemInstruction":{"parts":[{"text":"STATIC_GEM"},{"text":"VOLATILE_GEM"}]}`))
 }

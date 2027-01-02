@@ -117,7 +117,7 @@ test_ask_avocado_drawer_stream_privacy_and_profile_isolation :: proc(t: ^testing
 		.Post,
 		"https://api.anthropic.com/v1/messages",
 		status_code = 200,
-		body = `{"content":[{"type":"text","text":"Northstar Cloud aligns well with your platform leadership."}]}`,
+		body = `{"content":[{"type":"text","text":"Northstar Cloud aligns well with your platform leadership."}],"usage":{"input_tokens":120,"cache_creation_input_tokens":800,"cache_read_input_tokens":1400,"output_tokens":64}}`,
 	)
 
 	st: App_State
@@ -174,6 +174,15 @@ test_ask_avocado_drawer_stream_privacy_and_profile_isolation :: proc(t: ^testing
 	testing.expect(t, len(mt.captured) >= 1)
 	req_body := string(mt.captured[len(mt.captured) - 1].body)
 	testing.expect(t, !strings.contains(req_body, private_canary))
+	testing.expect(t, strings.contains(req_body, `"cache_control":{"type":"ephemeral"}`))
+	testing.expect(t, strings.count(req_body, `"cache_control":{"type":"ephemeral"}`) <= 4)
+	_, has_beta := jnet.mock_last_captured_header(&mt, "anthropic-beta", context.temp_allocator)
+	testing.expect(t, !has_beta)
+	testing.expect_value(t, st.ai_last_usage.input_tokens, 2320)
+	testing.expect_value(t, st.ai_last_usage.cache_creation_input_tokens, 800)
+	testing.expect_value(t, st.ai_last_usage.cache_read_input_tokens, 1400)
+	testing.expect_value(t, st.ai_last_usage.output_tokens, 64)
+	testing.expect_value(t, st.ai_last_usage.total_tokens, 2384)
 
 	testing.expect(t, len(st.profiles) >= 2)
 	app_state_select_profile(&st, st.profiles[1].id)
@@ -192,6 +201,7 @@ test_ask_avocado_drawer_stream_privacy_and_profile_isolation :: proc(t: ^testing
 	jatelo.test_app_advance_ms(&ta, 16)
 	jatelo.test_app_step_frame(&ta)
 	testing.expect_value(t, len(st.ask_messages), 0)
+	testing.expect_value(t, st.ai_last_usage.total_tokens, 0)
 	clear_still_visible := false
 	for n in scene.a11y_cur_nodes(&ta.bundle.a11y) {
 		if n.id == clear_id {
@@ -257,7 +267,7 @@ test_cover_letter_ai_draft_encrypts_to_sqlite_and_copies :: proc(t: ^testing.T) 
 		.Post,
 		"https://api.anthropic.com/v1/messages",
 		status_code = 200,
-		body = strings.concatenate({`{"content":[{"type":"text","text":"`, letter_canary, `"}]}`}, context.temp_allocator),
+		body = strings.concatenate({`{"content":[{"type":"text","text":"`, letter_canary, `"}],"usage":{"input_tokens":80,"cache_creation_input_tokens":0,"cache_read_input_tokens":1100,"output_tokens":150}}`}, context.temp_allocator),
 	)
 
 	st: App_State
@@ -286,6 +296,15 @@ test_cover_letter_ai_draft_encrypts_to_sqlite_and_copies :: proc(t: ^testing.T) 
 
 	testing.expect_value(t, st.cover_letter_draft, letter_canary)
 	testing.expect_value(t, ta.clipboard, letter_canary)
+	testing.expect_value(t, st.ai_last_usage.input_tokens, 1180)
+	testing.expect_value(t, st.ai_last_usage.cache_read_input_tokens, 1100)
+	testing.expect_value(t, st.ai_last_usage.output_tokens, 150)
+	testing.expect_value(t, st.ai_last_usage.total_tokens, 1330)
+	testing.expect(t, len(mt.captured) >= 1)
+	cl_req_body := string(mt.captured[len(mt.captured) - 1].body)
+	testing.expect(t, strings.contains(cl_req_body, `"cache_control":{"type":"ephemeral"}`))
+	_, has_cl_beta := jnet.mock_last_captured_header(&mt, "anthropic-beta", context.temp_allocator)
+	testing.expect(t, !has_cl_beta)
 
 	jatelo.test_app_destroy(&ta)
 	app_state_destroy(&st)

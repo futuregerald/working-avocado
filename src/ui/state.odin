@@ -9,6 +9,7 @@ import "core:time"
 import jatelo "jatelo:."
 import cav "jatelo:cavendish"
 import "jatelo:db"
+import llm "jatelo:llm"
 import jnet "jatelo:net"
 import "jatelo:platform"
 import "jatelo:scene"
@@ -77,6 +78,7 @@ App_State :: struct {
 	op_runner_user:       rawptr,
 	ai_session:           ai.Async_Session,
 	ai_active_purpose:    AI_Run_Purpose,
+	ai_last_usage:        llm.Usage,
 	mcp_ipc:              sys.IPC_Server,
 	mcp_turn:             MCP_Turn_State,
 	acp_discovered_options: ai.ACP_Session_Options,
@@ -1972,6 +1974,7 @@ app_state_clear_ask_chat :: proc(st: ^App_State) {
 	st.ask_thought_expanded = false
 	st.ask_roles_saved_this_turn = 0
 	st.ask_is_job_search = false
+	st.ai_last_usage = {}
 	set_owned_str(&st.ask_search_target_label, "", st.allocator)
 	set_owned_str(&st.ask_error_text, "", st.allocator)
 }
@@ -2056,6 +2059,7 @@ app_state_send_ask_prompt_with_mode :: proc(st: ^App_State, prompt: string, prom
 	st.ask_started_ns = fc.sctx.now_ns if (fc != nil && fc.sctx.now_ns > 0) else time.now()._nsec
 	st.ask_busy = true
 	st.ai_active_purpose = .Ask_Chat
+	st.ai_last_usage = {}
 
 	prof, has_prof := active_profile(st)
 	role, has_role := selected_role(st)
@@ -2124,15 +2128,24 @@ app_state_send_ask_prompt_with_mode :: proc(st: ^App_State, prompt: string, prom
 
 	tool_exec := make_hybrid_app_tool_executor(st, tctx)
 	tools := ai.all_app_tool_defs(context.temp_allocator)
+	cache_key := llm.cache_key_hash_hex(
+		fmt.tprintf("wa:p%d:m%d", prof.id if has_prof else i64(0), int(prompt_mode)),
+		32,
+		context.temp_allocator,
+	)
 
 	ai.session_start_prompt(
 		&st.ai_session,
 		cfg,
 		ai.Prompt_Request{
-			system_prompt = built.system_prompt,
-			messages      = st.ask_messages[:],
-			tools         = tools,
-			max_tokens    = 1500,
+			system_prompt          = built.system_prompt,
+			static_system_prompt   = built.static_system_prompt,
+			volatile_system_prompt = built.volatile_system_prompt,
+			cache_key              = cache_key,
+			cache_enabled          = true,
+			messages               = st.ask_messages[:],
+			tools                  = tools,
+			max_tokens             = 1500,
 		},
 		st.ai_transport,
 		st.acp_override_cmd,
@@ -2636,14 +2649,26 @@ app_state_draft_cover_letter_ai :: proc(st: ^App_State) {
 	st.letter_target_profile_id = prof.id
 	st.letter_target_role_id = role.id
 	st.ai_active_purpose = .Cover_Letter
+	st.ai_last_usage = {}
+
+	is_direct := !ai.provider_is_acp(cfg.provider)
+	cl_cache_key := llm.cache_key_hash_hex(
+		fmt.tprintf("wa:p%d:m%d", prof.id, int(ai.Prompt_Mode.Cover_Letter)),
+		32,
+		context.temp_allocator,
+	) if is_direct else ""
 
 	ai.session_start_prompt(
 		&st.ai_session,
 		cfg,
 		ai.Prompt_Request{
-			system_prompt = built.system_prompt,
-			messages      = msgs[:],
-			max_tokens    = 1200,
+			system_prompt          = built.system_prompt,
+			static_system_prompt   = built.static_system_prompt if is_direct else "",
+			volatile_system_prompt = built.volatile_system_prompt if is_direct else "",
+			cache_key              = cl_cache_key,
+			cache_enabled          = is_direct,
+			messages               = msgs[:],
+			max_tokens             = 1200,
 		},
 		st.ai_transport,
 		st.acp_override_cmd,
@@ -2743,6 +2768,8 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 			case .Session_Options:
 				ai.destroy_acp_session_options(&st.acp_discovered_options, st.allocator)
 				st.acp_discovered_options = ai.clone_acp_session_options(ev.session_options, st.allocator)
+			case .Usage:
+				llm.usage_add(&st.ai_last_usage, ev.usage)
 			case .Done:
 				mcp_turn_mark_inactive(st)
 				if len(strings.trim_space(st.ask_streaming_reply)) > 0 {
@@ -2794,6 +2821,8 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 				}
 			case .Tool_Use:
 			case .Progress, .Session_Options:
+			case .Usage:
+				llm.usage_add(&st.ai_last_usage, ev.usage)
 			case .Done:
 				st.letter_generating = false
 				st.ai_active_purpose = .None
@@ -2828,7 +2857,7 @@ app_state_poll_ai :: proc(st: ^App_State, fc: ^ui.Frame_Ctx) {
 			case .Delta:
 				set_owned_str(&st.settings_conn_status, ev.text, st.allocator)
 			case .Tool_Use:
-			case .Progress, .Session_Options:
+			case .Progress, .Session_Options, .Usage:
 			case .Done:
 				st.settings_conn_testing = false
 				st.settings_conn_ok = true

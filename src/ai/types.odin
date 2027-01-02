@@ -2,6 +2,7 @@ package ai
 
 import "core:mem"
 import "core:strings"
+import llm "jatelo:llm"
 import "../sec"
 
 Provider_Kind :: enum u8 {
@@ -121,6 +122,7 @@ Stream_Event_Kind :: enum u8 {
 	Tool_Use,
 	Progress,
 	Session_Options,
+	Usage,
 	Done,
 	Error,
 }
@@ -133,6 +135,7 @@ Stream_Event :: struct {
 	tool_call:       Tool_Call,
 	action_summary:  string,
 	session_options: ACP_Session_Options,
+	usage:           llm.Usage,
 	err_msg:         string,
 }
 
@@ -148,10 +151,14 @@ Inference_Config :: struct {
 }
 
 Prompt_Request :: struct {
-	system_prompt: string,
-	messages:      []Chat_Message,
-	tools:         []Tool_Def,
-	max_tokens:    int,
+	system_prompt:          string,
+	static_system_prompt:   string,
+	volatile_system_prompt: string,
+	cache_key:              string,
+	cache_enabled:          bool,
+	messages:               []Chat_Message,
+	tools:                  []Tool_Def,
+	max_tokens:             int,
 }
 
 Event_Sink_Proc :: #type proc(user: rawptr, ev: Stream_Event)
@@ -362,6 +369,7 @@ clone_stream_event :: proc(ev: Stream_Event, alloc := context.allocator) -> Stre
 		},
 		action_summary  = strings.clone(ev.action_summary, alloc) if len(ev.action_summary) > 0 else "",
 		session_options = clone_acp_session_options(ev.session_options, alloc),
+		usage           = ev.usage,
 		err_msg         = strings.clone(ev.err_msg, alloc) if len(ev.err_msg) > 0 else "",
 	}
 }
@@ -391,8 +399,12 @@ destroy_inference_config :: proc(cfg: ^Inference_Config, alloc := context.alloca
 
 clone_prompt_request :: proc(req: Prompt_Request, alloc := context.allocator) -> Prompt_Request {
 	out := Prompt_Request{
-		system_prompt = strings.clone(req.system_prompt, alloc) if len(req.system_prompt) > 0 else "",
-		max_tokens    = req.max_tokens,
+		system_prompt          = strings.clone(req.system_prompt, alloc) if len(req.system_prompt) > 0 else "",
+		static_system_prompt   = strings.clone(req.static_system_prompt, alloc) if len(req.static_system_prompt) > 0 else "",
+		volatile_system_prompt = strings.clone(req.volatile_system_prompt, alloc) if len(req.volatile_system_prompt) > 0 else "",
+		cache_key              = strings.clone(req.cache_key, alloc) if len(req.cache_key) > 0 else "",
+		cache_enabled          = req.cache_enabled,
+		max_tokens             = req.max_tokens,
 	}
 	if len(req.messages) > 0 {
 		msgs := make([]Chat_Message, len(req.messages), alloc)
@@ -436,6 +448,10 @@ clone_prompt_request :: proc(req: Prompt_Request, alloc := context.allocator) ->
 destroy_prompt_request :: proc(req: ^Prompt_Request, alloc := context.allocator) {
 	if req == nil { return }
 	free_str(&req.system_prompt, alloc)
+	free_str(&req.static_system_prompt, alloc)
+	free_str(&req.volatile_system_prompt, alloc)
+	free_str(&req.cache_key, alloc)
+	req.cache_enabled = false
 	if len(req.messages) > 0 {
 		for i in 0 ..< len(req.messages) {
 			destroy_chat_message(&req.messages[i], alloc)

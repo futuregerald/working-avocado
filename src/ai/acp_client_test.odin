@@ -132,6 +132,7 @@ acp_test_sink :: proc(user: rawptr, ev: Stream_Event) {
 		}
 		c.opts = clone_acp_session_options(ev.session_options)
 		c.got_options = true
+	case .Usage:
 	case .Done:
 		c.got_done = true
 	case .Error:
