@@ -1,6 +1,7 @@
 package model
 
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:strings"
 import "core:unicode/utf8"
@@ -80,17 +81,21 @@ Role_Filter :: struct {
 }
 
 Profile :: struct {
-	id:                 i64,
-	slug:               string,
-	display_name:       string,
-	first_name:         string,
-	email:              string,
-	monogram:           string,
-	subtitle:           string,
-	agent_instructions: string,
-	quote_idx:          int,
-	created_at:         string,
-	updated_at:         string,
+	id:                     i64,
+	slug:                   string,
+	display_name:           string,
+	first_name:             string,
+	email:                  string,
+	monogram:               string,
+	subtitle:               string,
+	agent_instructions:     string,
+	target_role:            string,
+	target_location:        string,
+	target_min_comp:        string,
+	base_cover_letter_path: string,
+	quote_idx:              int,
+	created_at:             string,
+	updated_at:             string,
 }
 
 Role :: struct {
@@ -216,22 +221,61 @@ Job_Source_Kind :: enum u8 {
 	Ashby,
 	Greenhouse,
 	Lever,
+	SmartRecruiters,
+	Workable,
+	Recruitee,
+	Pinpoint,
 	HN_Algolia,
 	Careers_URL,
 	RSS_Blog,
 }
 
 Job_Source :: struct {
-	id:              i64,
-	profile_id:      i64,
-	kind:            Job_Source_Kind,
-	slug_or_url:     string,
-	label:           string,
-	enabled:         bool,
-	auto_discovered: bool,
-	last_checked_at: string,
-	last_error:      string,
-	created_at:      string,
+	id:                 i64,
+	profile_id:         i64,
+	kind:               Job_Source_Kind,
+	slug_or_url:        string,
+	label:              string,
+	enabled:            bool,
+	auto_discovered:    bool,
+	last_checked_at:    string,
+	last_error:         string,
+	last_posting_count: int,
+	created_at:         string,
+}
+
+Discovery_Memory_Status :: enum u8 {
+	Rejected,
+	Held_Reach,
+	Held_Runner_Up,
+	Closed,
+}
+
+Discovery_Lead :: struct {
+	id:                  i64,
+	profile_id:          i64,
+	lead_key:            string,
+	channel:             string,
+	source:              string,
+	title:               string,
+	url:                 string,
+	summary:             string,
+	companies_mentioned: string,
+	checked_at:          string,
+}
+
+Discovery_Memory_Entry :: struct {
+	id:            i64,
+	profile_id:    i64,
+	canonical_key: string,
+	company:       string,
+	title:         string,
+	url:           string,
+	status:        Discovery_Memory_Status,
+	reason:        string,
+	recheck_after: string,
+	evaluated_at:  string,
+	created_at:    string,
 }
 
 Blocklist_Scope :: enum u8 {
@@ -287,28 +331,39 @@ Feedback_Signal :: struct {
 	reason:   string,
 }
 
+Desk_Vibe :: enum u8 {
+	Sunshine,
+	Quiet_Linen,
+}
+
 App_Settings :: struct {
-	dark_theme:           bool,
-	reduced_motion:       bool,
-	cap_60hz:             bool,
-	active_profile_id:    i64,
-	open_resume_folder:   bool,
-	quote_collapsed:      bool,
-	vault_mode:           string,
-	ai_engine:            string,
-	provider_mode:        string,
-	ai_model:             string,
-	custom_acp_cmd:       string,
-	custom_base_url:      string,
-	allow_local_endpoint: bool,
-	op_secret_ref:        string,
-	backup_dir:           string,
-	last_backup_at:       string,
-	voice_stt_mode:       Voice_STT_Mode,
-	voice_model_preset:   Voice_Model_Preset,
-	voice_cloud_opt_in:   bool,
-	voice_cloud_provider: string,
-	voice_whisper_bin:    string,
+	dark_theme:             bool,
+	desk_vibe:              Desk_Vibe,
+	reduced_motion:         bool,
+	cap_60hz:               bool,
+	active_profile_id:      i64,
+	open_resume_folder:     bool,
+	quote_collapsed:        bool,
+	vault_mode:             string,
+	ai_engine:              string,
+	provider_mode:          string,
+	ai_model:               string,
+	ai_thinking_level:      string,
+	search_model:           string,
+	search_thinking_level:  string,
+	writing_model:          string,
+	writing_thinking_level: string,
+	custom_acp_cmd:         string,
+	custom_base_url:        string,
+	allow_local_endpoint:   bool,
+	op_secret_ref:          string,
+	backup_dir:             string,
+	last_backup_at:         string,
+	voice_stt_mode:         Voice_STT_Mode,
+	voice_model_preset:     Voice_Model_Preset,
+	voice_cloud_opt_in:     bool,
+	voice_cloud_provider:   string,
+	voice_whisper_bin:      string,
 }
 
 Schedule_Cadence :: enum u8 {
@@ -426,15 +481,17 @@ Role_Snapshot_Entry :: struct {
 }
 
 Workspace_Snapshot :: struct {
-	schema_version:  int,
-	exported_at:     string,
-	profile:         Profile,
-	resumes:         []Resume_Record,
-	job_sources:     []Job_Source,
-	blocklist_rules: []Blocklist_Rule,
-	taste:           Profile_Taste,
-	has_taste:       bool,
-	roles:           []Role_Snapshot_Entry,
+	schema_version:   int,
+	exported_at:      string,
+	profile:          Profile,
+	resumes:          []Resume_Record,
+	job_sources:      []Job_Source,
+	blocklist_rules:  []Blocklist_Rule,
+	taste:            Profile_Taste,
+	has_taste:        bool,
+	roles:            []Role_Snapshot_Entry,
+	discovery_leads:  []Discovery_Lead,
+	discovery_memory: []Discovery_Memory_Entry,
 }
 
 Stage_Counts :: struct {
@@ -453,33 +510,43 @@ Offer_Summary :: struct {
 	base_salary:  i64,
 	annual_bonus: i64,
 	sign_on:      i64,
+	equity:       string,
+	benefits:     string,
+	deadline:     string,
+	work_mode:    Work_Mode,
 	vault_total:  int,
 	vault_shared: int,
 }
 
 default_settings :: proc(allocator := context.allocator) -> App_Settings {
 	return App_Settings{
-		dark_theme           = false,
-		reduced_motion       = false,
-		cap_60hz             = false,
-		active_profile_id    = 0,
-		open_resume_folder   = true,
-		quote_collapsed      = false,
-		vault_mode           = strings.clone("keychain", allocator),
-		ai_engine            = strings.clone("acp-claude", allocator),
-		provider_mode        = strings.clone("acp", allocator),
-		ai_model             = "",
-		custom_acp_cmd       = "",
-		custom_base_url      = "",
-		allow_local_endpoint = false,
-		op_secret_ref        = "",
-		backup_dir           = "",
-		last_backup_at       = "",
-		voice_stt_mode       = .Local,
-		voice_model_preset   = .Tiny_En,
-		voice_cloud_opt_in   = false,
-		voice_cloud_provider = strings.clone("openai", allocator),
-		voice_whisper_bin    = "",
+		dark_theme             = false,
+		desk_vibe              = .Sunshine,
+		reduced_motion         = false,
+		cap_60hz               = false,
+		active_profile_id      = 0,
+		open_resume_folder     = true,
+		quote_collapsed        = false,
+		vault_mode             = strings.clone("keychain", allocator),
+		ai_engine              = strings.clone("acp-claude", allocator),
+		provider_mode          = strings.clone("acp", allocator),
+		ai_model               = "",
+		ai_thinking_level      = "",
+		search_model           = "",
+		search_thinking_level  = "",
+		writing_model          = "",
+		writing_thinking_level = "",
+		custom_acp_cmd         = "",
+		custom_base_url        = "",
+		allow_local_endpoint   = false,
+		op_secret_ref          = "",
+		backup_dir             = "",
+		last_backup_at         = "",
+		voice_stt_mode         = .Local,
+		voice_model_preset     = .Tiny_En,
+		voice_cloud_opt_in     = false,
+		voice_cloud_provider   = strings.clone("openai", allocator),
+		voice_whisper_bin      = "",
 	}
 }
 
@@ -622,6 +689,139 @@ offer_first_year_cash :: proc(o: Offer_Details) -> i64 {
 	return offer_total_annual_cash(o) + s
 }
 
+@(private="file")
+parse_first_usd_amount :: proc(raw: string, allow_plain_large: bool) -> (i64, bool) {
+	n := len(raw)
+	i := 0
+	for i < n {
+		has_dollar := false
+		if raw[i] == '$' {
+			has_dollar = true
+			i += 1
+			for i < n && raw[i] == ' ' {
+				i += 1
+			}
+		}
+		if i >= n || raw[i] < '0' || raw[i] > '9' {
+			if !has_dollar {
+				i += 1
+			}
+			continue
+		}
+		if !has_dollar && i > 0 {
+			prev := raw[i - 1]
+			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '.' {
+				i += 1
+				continue
+			}
+		}
+
+		int_part: f64 = 0
+		for i < n {
+			c := raw[i]
+			if c >= '0' && c <= '9' {
+				int_part = int_part * 10 + f64(c - '0')
+				i += 1
+			} else if c == ',' && i + 1 < n && raw[i + 1] >= '0' && raw[i + 1] <= '9' {
+				i += 1
+			} else {
+				break
+			}
+		}
+
+		frac_part: f64 = 0
+		frac_scale: f64 = 1
+		frac_digits := 0
+		if i < n && raw[i] == '.' && i + 1 < n && raw[i + 1] >= '0' && raw[i + 1] <= '9' {
+			i += 1
+			for i < n && raw[i] >= '0' && raw[i] <= '9' {
+				if frac_digits < 9 {
+					frac_part = frac_part * 10 + f64(raw[i] - '0')
+					frac_scale *= 10
+					frac_digits += 1
+				}
+				i += 1
+			}
+		}
+
+		val := int_part + (frac_part / frac_scale)
+		if i < n && raw[i] == '%' {
+			i += 1
+			continue
+		}
+
+		has_scale := false
+		if i < n && (raw[i] == 'k' || raw[i] == 'K') {
+			val *= 1000
+			has_scale = true
+			i += 1
+		} else if i < n && (raw[i] == 'm' || raw[i] == 'M') {
+			val *= 1_000_000
+			has_scale = true
+			i += 1
+		}
+
+		j := i
+		for j < n && raw[j] == ' ' {
+			j += 1
+		}
+		if !has_dollar && !has_scale && j < n {
+			rem := strings.to_lower(raw[j:], context.temp_allocator)
+			if strings.has_prefix(rem, "yr") || strings.has_prefix(rem, "year") || strings.has_prefix(rem, "mo") || strings.has_prefix(rem, "month") {
+				continue
+			}
+		}
+
+		if math.is_nan(val) || math.is_inf(val, 0) || val <= 0 || val > 1e12 {
+			continue
+		}
+		amt := i64(val + 0.5)
+		if amt <= 0 {
+			continue
+		}
+		if has_dollar || has_scale || (allow_plain_large && amt >= 1000) {
+			return amt, true
+		}
+	}
+	return 0, false
+}
+
+equity_string_is_annual :: proc(raw: string) -> bool {
+	lower := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	return strings.contains(lower, "/yr") ||
+		strings.contains(lower, "/year") ||
+		strings.contains(lower, "/ yr") ||
+		strings.contains(lower, "per year") ||
+		strings.contains(lower, "annually")
+}
+
+parse_annualized_equity_usd :: proc(raw: string) -> (annual_usd: i64, ok: bool) {
+	trimmed := strings.trim_space(raw)
+	if len(trimmed) == 0 {
+		return 0, false
+	}
+	amt, found := parse_first_usd_amount(trimmed, true)
+	if !found || amt <= 0 {
+		return 0, false
+	}
+	if equity_string_is_annual(trimmed) {
+		return amt, true
+	}
+	return amt / 4, true
+}
+
+parse_target_floor_usd :: proc(raw: string) -> (floor_usd: i64, ok: bool) {
+	trimmed := strings.trim_space(raw)
+	if len(trimmed) == 0 {
+		return 0, false
+	}
+	amt, found := parse_first_usd_amount(trimmed, true)
+	if !found || amt <= 0 {
+		return 0, false
+	}
+	return amt, true
+}
+
 format_usd :: proc(amount: i64, allocator := context.temp_allocator) -> string {
 	val := amount if amount > 0 else 0
 	raw := fmt.tprintf("%d", val)
@@ -691,6 +891,10 @@ destroy_profile :: proc(p: ^Profile, alloc := context.allocator) {
 	free_str(&p.monogram, alloc)
 	free_str(&p.subtitle, alloc)
 	free_str(&p.agent_instructions, alloc)
+	free_str(&p.target_role, alloc)
+	free_str(&p.target_location, alloc)
+	free_str(&p.target_min_comp, alloc)
+	free_str(&p.base_cover_letter_path, alloc)
 	free_str(&p.created_at, alloc)
 	free_str(&p.updated_at, alloc)
 }
@@ -776,6 +980,11 @@ destroy_settings :: proc(s: ^App_Settings, alloc := context.allocator) {
 	free_str(&s.ai_engine, alloc)
 	free_str(&s.provider_mode, alloc)
 	free_str(&s.ai_model, alloc)
+	free_str(&s.ai_thinking_level, alloc)
+	free_str(&s.search_model, alloc)
+	free_str(&s.search_thinking_level, alloc)
+	free_str(&s.writing_model, alloc)
+	free_str(&s.writing_thinking_level, alloc)
 	free_str(&s.custom_acp_cmd, alloc)
 	free_str(&s.custom_base_url, alloc)
 	free_str(&s.op_secret_ref, alloc)
@@ -804,6 +1013,18 @@ schedule_cadence_from_label :: proc(label: string) -> (Schedule_Cadence, bool) {
 	case "interval_hours", "interval":     return .Interval_Hours, true
 	}
 	return .Daily, false
+}
+
+desk_vibe_label :: proc(v: Desk_Vibe) -> string {
+	return "quiet_linen" if v == .Quiet_Linen else "sunshine"
+}
+
+desk_vibe_from_label :: proc(label: string) -> Desk_Vibe {
+	t := strings.to_lower(strings.trim_space(label), context.temp_allocator)
+	if t == "quiet_linen" || t == "quiet-linen" || t == "linen" {
+		return .Quiet_Linen
+	}
+	return .Sunshine
 }
 
 voice_stt_mode_label :: proc(m: Voice_STT_Mode) -> string {
@@ -915,22 +1136,39 @@ destroy_workspace_snapshot :: proc(snap: ^Workspace_Snapshot, alloc := context.a
 	}
 	if len(snap.roles) > 0 { delete(snap.roles, alloc) }
 	snap.roles = nil
+	for i in 0 ..< len(snap.discovery_leads) {
+		destroy_discovery_lead(&snap.discovery_leads[i], alloc)
+	}
+	if len(snap.discovery_leads) > 0 { delete(snap.discovery_leads, alloc) }
+	snap.discovery_leads = nil
+	for i in 0 ..< len(snap.discovery_memory) {
+		destroy_discovery_memory_entry(&snap.discovery_memory[i], alloc)
+	}
+	if len(snap.discovery_memory) > 0 { delete(snap.discovery_memory, alloc) }
+	snap.discovery_memory = nil
 }
 
 destroy_offer_summary :: proc(s: ^Offer_Summary, alloc := context.allocator) {
 	if s == nil { return }
 	free_str(&s.company, alloc)
 	free_str(&s.title, alloc)
+	free_str(&s.equity, alloc)
+	free_str(&s.benefits, alloc)
+	free_str(&s.deadline, alloc)
 }
 
 job_source_kind_label :: proc(k: Job_Source_Kind) -> string {
 	switch k {
-	case .Ashby:       return "ashby"
-	case .Greenhouse:  return "greenhouse"
-	case .Lever:       return "lever"
-	case .HN_Algolia:  return "hn_algolia"
-	case .Careers_URL: return "careers_url"
-	case .RSS_Blog:    return "rss_blog"
+	case .Ashby:           return "ashby"
+	case .Greenhouse:      return "greenhouse"
+	case .Lever:           return "lever"
+	case .SmartRecruiters: return "smartrecruiters"
+	case .Workable:        return "workable"
+	case .Recruitee:       return "recruitee"
+	case .Pinpoint:        return "pinpoint"
+	case .HN_Algolia:      return "hn_algolia"
+	case .Careers_URL:     return "careers_url"
+	case .RSS_Blog:        return "rss_blog"
 	}
 	return "ashby"
 }
@@ -938,13 +1176,62 @@ job_source_kind_label :: proc(k: Job_Source_Kind) -> string {
 job_source_kind_from_label :: proc(label: string) -> Job_Source_Kind {
 	t := strings.to_lower(strings.trim_space(label), context.temp_allocator)
 	switch t {
-	case "greenhouse":            return .Greenhouse
-	case "lever":                 return .Lever
-	case "hn_algolia", "hn":      return .HN_Algolia
-	case "careers_url", "careers": return .Careers_URL
+	case "greenhouse":              return .Greenhouse
+	case "lever":                   return .Lever
+	case "smartrecruiters":         return .SmartRecruiters
+	case "workable":                return .Workable
+	case "recruitee":               return .Recruitee
+	case "pinpoint":                return .Pinpoint
+	case "hn_algolia", "hn":        return .HN_Algolia
+	case "careers_url", "careers":  return .Careers_URL
 	case "rss_blog", "rss", "blog": return .RSS_Blog
-	case:                         return .Ashby
+	case:                           return .Ashby
 	}
+}
+
+discovery_memory_status_label :: proc(st: Discovery_Memory_Status) -> string {
+	switch st {
+	case .Rejected:       return "rejected"
+	case .Held_Reach:     return "held_reach"
+	case .Held_Runner_Up: return "held_runner_up"
+	case .Closed:         return "closed"
+	}
+	return "rejected"
+}
+
+discovery_memory_status_from_label :: proc(label: string) -> (Discovery_Memory_Status, bool) {
+	t := strings.to_lower(strings.trim_space(label), context.temp_allocator)
+	switch t {
+	case "rejected":       return .Rejected, true
+	case "held_reach":     return .Held_Reach, true
+	case "held_runner_up": return .Held_Runner_Up, true
+	case "closed":         return .Closed, true
+	}
+	return .Rejected, false
+}
+
+destroy_discovery_lead :: proc(l: ^Discovery_Lead, alloc := context.allocator) {
+	if l == nil { return }
+	free_str(&l.lead_key, alloc)
+	free_str(&l.channel, alloc)
+	free_str(&l.source, alloc)
+	free_str(&l.title, alloc)
+	free_str(&l.url, alloc)
+	free_str(&l.summary, alloc)
+	free_str(&l.companies_mentioned, alloc)
+	free_str(&l.checked_at, alloc)
+}
+
+destroy_discovery_memory_entry :: proc(e: ^Discovery_Memory_Entry, alloc := context.allocator) {
+	if e == nil { return }
+	free_str(&e.canonical_key, alloc)
+	free_str(&e.company, alloc)
+	free_str(&e.title, alloc)
+	free_str(&e.url, alloc)
+	free_str(&e.reason, alloc)
+	free_str(&e.recheck_after, alloc)
+	free_str(&e.evaluated_at, alloc)
+	free_str(&e.created_at, alloc)
 }
 
 destroy_job_source :: proc(js: ^Job_Source, alloc := context.allocator) {

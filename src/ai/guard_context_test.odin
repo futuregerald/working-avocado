@@ -119,11 +119,24 @@ test_ssrf_guard_matrix :: proc(t: ^testing.T) {
 	testing.expect(t, validate_model_id("gemini-2.5-flash"))
 	testing.expect(t, validate_model_id("claude-sonnet-4-20250514"))
 	testing.expect(t, validate_model_id("llama3.2:latest"))
+	testing.expect(t, validate_model_id("anthropic/claude-sonnet-4-5"))
 	testing.expect(t, !validate_model_id(""))
 	testing.expect(t, !validate_model_id("../evil"))
 	testing.expect(t, !validate_model_id("model?key=abc"))
-	testing.expect(t, !validate_model_id("model/path"))
+	testing.expect(t, !validate_model_id("/leading/slash"))
+	testing.expect(t, !validate_model_id("trailing/"))
+	testing.expect(t, !validate_model_id("a//b"))
 	testing.expect(t, !validate_model_id("model with spaces"))
+
+	testing.expect(t, validate_thinking_level(""))
+	testing.expect(t, validate_thinking_level("default"))
+	testing.expect(t, validate_thinking_level("off"))
+	testing.expect(t, validate_thinking_level("low"))
+	testing.expect(t, validate_thinking_level("medium"))
+	testing.expect(t, validate_thinking_level("high"))
+	testing.expect(t, validate_thinking_level("xhigh"))
+	testing.expect(t, !validate_thinking_level("ultra"))
+	testing.expect(t, !validate_thinking_level("high;rm"))
 }
 
 @(test)
@@ -241,7 +254,109 @@ test_job_search_prompt_includes_playbook_instructions_and_blocklist :: proc(t: ^
 	testing.expect(t, strings.contains(built.system_prompt, "Remote preferred, target comp floor, product-led teams"))
 	testing.expect(t, strings.contains(built.system_prompt, "*.staffing.com"))
 	testing.expect(t, strings.contains(built.system_prompt, "search_app_docs"))
+	testing.expect(t, strings.contains(built.system_prompt, "search_discovery_memory"))
+	testing.expect(t, strings.contains(built.system_prompt, "record_discovery_memory"))
+	testing.expect(t, strings.contains(built.system_prompt, "SmartRecruiters"))
+	testing.expect(t, strings.contains(built.system_prompt, "Pinpoint"))
 	testing.expect(t, strings.contains(built.system_prompt, "inspect_import_file"))
 	testing.expect(t, strings.contains(built.system_prompt, "Devon_Resume.pdf"))
 	testing.expect(t, strings.contains(built.system_prompt, "Devon_Cover.pdf"))
+	testing.expect(t, !strings.contains(built.system_prompt, "working_avocado_action"))
+
+	t1 := build_acp_turn_prompt("SYS_CTX_V6", "Find director roles", true, "", context.allocator)
+	defer delete(t1)
+	testing.expect(t, strings.contains(t1, "<workspace_context>"))
+	testing.expect(t, strings.contains(t1, "SYS_CTX_V6"))
+	testing.expect(t, strings.contains(t1, "Find director roles"))
+
+	t2 := build_acp_turn_prompt("SYS_CTX_V6", "Filter to remote", false, "Selected: Northstar", context.allocator)
+	defer delete(t2)
+	testing.expect(t, !strings.contains(t2, "SYS_CTX_V6"))
+	testing.expect(t, strings.contains(t2, "Selected: Northstar"))
+	testing.expect(t, strings.contains(t2, "Filter to remote"))
+}
+
+@(test)
+test_context_builder_static_volatile_split_identity_and_zero_leak :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	talloc := mem.tracking_allocator(&track)
+
+	bl := [1]model.Blocklist_Rule{{scope = .Company, pattern = "StaffingCo*", enabled = true}}
+	srcs := [1]model.Job_Source{{kind = .Ashby, slug_or_url = "northstar", label = "Northstar", enabled = true}}
+	notes_a := [1]model.Role_Note{{id = 1, body = "ROLE_A_NOTE_101", ai_learn = true}}
+	vault_a := [1]model.Offer_Vault_Item{{id = 1, kind = .Text, title = "Role A Offer", content = "ROLE_A_VAULT_202", ai_learn = true}}
+	notes_b := [1]model.Role_Note{{id = 2, body = "ROLE_B_NOTE_303", ai_learn = true}}
+	vault_b := [1]model.Offer_Vault_Item{{id = 2, kind = .Text, title = "Role B Offer", content = "ROLE_B_VAULT_404", ai_learn = true}}
+
+	base_ctx := Role_Prompt_Context{
+		profile                     = model.Profile{display_name = "Devon Park", subtitle = "Director", target_role = "Engineering Director"},
+		agent_instructions          = "Focus on remote distributed systems teams",
+		blocklist_rules             = bl[:],
+		job_sources                 = srcs[:],
+		resume                      = model.Resume_Record{body_text = "STATIC_RESUME_BODY_XYZ"},
+		has_resume                  = true,
+		resume_file_name            = "Devon_Resume.pdf",
+		base_cover_letter_file_name = "Base_Letter.pdf",
+		taste_summary               = "High ownership infrastructure orgs",
+	}
+
+	ctx_a := base_ctx
+	ctx_a.role = model.Role{company = "Northstar Cloud", title = "Director of Platform", full_jd_mandate = "Scale multi-region control plane"}
+	ctx_a.has_role = true
+	ctx_a.cover_letter = model.Cover_Letter{body = "Dear Northstar Team"}
+	ctx_a.has_cover_letter = true
+	ctx_a.cover_letter_file_name = "Northstar_CL.pdf"
+	ctx_a.notes = notes_a[:]
+	ctx_a.vault_items = vault_a[:]
+
+	ctx_b := base_ctx
+	ctx_b.role = model.Role{company = "Redwood Data", title = "VP of Infrastructure", full_jd_mandate = "Build lakehouse engine"}
+	ctx_b.has_role = true
+	ctx_b.cover_letter = model.Cover_Letter{body = "Dear Redwood Team"}
+	ctx_b.has_cover_letter = true
+	ctx_b.cover_letter_file_name = "Redwood_CL.pdf"
+	ctx_b.notes = notes_b[:]
+	ctx_b.vault_items = vault_b[:]
+
+	built_a := build_role_prompt_context(ctx_a, .Job_Search, talloc)
+	built_b := build_role_prompt_context(ctx_b, .Job_Search, talloc)
+
+	testing.expect_value(t, built_a.static_system_prompt, built_b.static_system_prompt)
+	testing.expect(t, built_a.volatile_system_prompt != built_b.volatile_system_prompt)
+
+	testing.expect(t, strings.contains(built_a.static_system_prompt, "Non-Board Effort Floor"))
+	testing.expect(t, strings.contains(built_a.static_system_prompt, "SECURITY RULE"))
+	testing.expect(t, strings.contains(built_a.static_system_prompt, "Devon Park"))
+	testing.expect(t, strings.contains(built_a.static_system_prompt, "Focus on remote distributed systems teams"))
+	testing.expect(t, strings.contains(built_a.static_system_prompt, "StaffingCo*"))
+	testing.expect(t, strings.contains(built_a.static_system_prompt, "northstar"))
+	testing.expect(t, strings.contains(built_a.static_system_prompt, "High ownership infrastructure orgs"))
+	testing.expect(t, strings.contains(built_a.static_system_prompt, "Devon_Resume.pdf"))
+	testing.expect(t, strings.contains(built_a.static_system_prompt, "Base_Letter.pdf"))
+	testing.expect(t, strings.contains(built_a.static_system_prompt, "STATIC_RESUME_BODY_XYZ"))
+
+	testing.expect(t, !strings.contains(built_a.static_system_prompt, "Northstar_CL.pdf"))
+	testing.expect(t, !strings.contains(built_a.static_system_prompt, "Dear Northstar Team"))
+	testing.expect(t, !strings.contains(built_a.static_system_prompt, "<untrusted_role_data>"))
+	testing.expect(t, !strings.contains(built_a.static_system_prompt, "ROLE_A_NOTE_101"))
+	testing.expect(t, !strings.contains(built_a.static_system_prompt, "ROLE_A_VAULT_202"))
+
+	testing.expect(t, strings.contains(built_a.volatile_system_prompt, "Northstar_CL.pdf"))
+	testing.expect(t, strings.contains(built_a.volatile_system_prompt, "Dear Northstar Team"))
+	testing.expect(t, strings.contains(built_a.volatile_system_prompt, "<untrusted_role_data>"))
+	testing.expect(t, strings.contains(built_a.volatile_system_prompt, "Northstar Cloud"))
+	testing.expect(t, strings.contains(built_a.volatile_system_prompt, "ROLE_A_NOTE_101"))
+	testing.expect(t, strings.contains(built_a.volatile_system_prompt, "ROLE_A_VAULT_202"))
+
+	testing.expect(t, strings.contains(built_a.system_prompt, built_a.static_system_prompt))
+	testing.expect(t, strings.contains(built_a.system_prompt, built_a.volatile_system_prompt))
+
+	delete(built_a.system_prompt, talloc)
+	delete(built_b.system_prompt, talloc)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
 }

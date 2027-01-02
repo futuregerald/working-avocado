@@ -19,8 +19,9 @@ Runner_Status :: enum u8 {
 }
 
 Source_Run_Outcome :: struct {
-	source_id: i64,
-	err_msg:   string,
+	source_id:     i64,
+	err_msg:       string,
+	posting_count: int,
 }
 
 Hunt_Batch_Result :: struct {
@@ -104,22 +105,30 @@ destroy_jd_fetch_outcome :: proc(o: ^JD_Fetch_Outcome, alloc := context.allocato
 	o^ = {}
 }
 
+@(private="file")
+Streamed_Hunt_Role :: struct {
+	profile_id: i64,
+	generation: u64,
+	role:       model.Role,
+}
+
 Async_Runner :: struct {
-	mu:               sync.Mutex,
-	worker:           ^thread.Thread,
-	generation:       u64,
-	status:           Runner_Status,
-	cancel_flag:      bool,
-	audit_checked:    int,
-	audit_total:      int,
-	wake_cb:          proc(user: rawptr),
-	wake_user:        rawptr,
-	has_hunt_result:  bool,
-	hunt_result:      Hunt_Batch_Result,
-	has_jd_result:    bool,
-	jd_result:        JD_Fetch_Outcome,
-	has_prep_result:  bool,
-	prep_result:      Prep_Research_Outcome,
+	mu:                    sync.Mutex,
+	worker:                ^thread.Thread,
+	generation:            u64,
+	status:                Runner_Status,
+	cancel_flag:           bool,
+	audit_checked:         int,
+	audit_total:           int,
+	wake_cb:               proc(user: rawptr),
+	wake_user:             rawptr,
+	streamed_roles:        [dynamic]Streamed_Hunt_Role,
+	has_hunt_result:       bool,
+	hunt_result:           Hunt_Batch_Result,
+	has_jd_result:         bool,
+	jd_result:             JD_Fetch_Outcome,
+	has_prep_result:       bool,
+	prep_result:           Prep_Research_Outcome,
 	has_audit_result:      bool,
 	audit_result:          Stale_Audit_Outcome,
 	has_url_import_result: bool,
@@ -152,6 +161,8 @@ Runner_Job :: struct {
 	custom_queries:   []string,
 	existing_urls:    []string,
 	existing_keys:    []string,
+	suppressed_urls:  []string,
+	suppressed_keys:  []string,
 	raw_url:          string,
 	prep_role:        model.Role,
 	prep_notes:       []model.Role_Note,
@@ -186,16 +197,17 @@ clone_job_sources :: proc(srcs: []model.Job_Source, alloc: mem.Allocator) -> []m
 	out := make([]model.Job_Source, len(srcs), alloc)
 	for s, i in srcs {
 		out[i] = model.Job_Source{
-			id              = s.id,
-			profile_id      = s.profile_id,
-			kind            = s.kind,
-			slug_or_url     = strings.clone(s.slug_or_url, alloc) if len(s.slug_or_url) > 0 else "",
-			label           = strings.clone(s.label, alloc) if len(s.label) > 0 else "",
-			enabled         = s.enabled,
-			auto_discovered = s.auto_discovered,
-			last_checked_at = strings.clone(s.last_checked_at, alloc) if len(s.last_checked_at) > 0 else "",
-			last_error      = strings.clone(s.last_error, alloc) if len(s.last_error) > 0 else "",
-			created_at      = strings.clone(s.created_at, alloc) if len(s.created_at) > 0 else "",
+			id                 = s.id,
+			profile_id         = s.profile_id,
+			kind               = s.kind,
+			slug_or_url        = strings.clone(s.slug_or_url, alloc) if len(s.slug_or_url) > 0 else "",
+			label              = strings.clone(s.label, alloc) if len(s.label) > 0 else "",
+			enabled            = s.enabled,
+			auto_discovered    = s.auto_discovered,
+			last_checked_at    = strings.clone(s.last_checked_at, alloc) if len(s.last_checked_at) > 0 else "",
+			last_error         = strings.clone(s.last_error, alloc) if len(s.last_error) > 0 else "",
+			last_posting_count = s.last_posting_count,
+			created_at         = strings.clone(s.created_at, alloc) if len(s.created_at) > 0 else "",
 		}
 	}
 	return out
@@ -256,6 +268,10 @@ destroy_runner_job :: proc(job: ^Runner_Job) {
 	delete(job.existing_urls, alloc)
 	for s in job.existing_keys { if len(s) > 0 { delete(s, alloc) } }
 	delete(job.existing_keys, alloc)
+	for s in job.suppressed_urls { if len(s) > 0 { delete(s, alloc) } }
+	delete(job.suppressed_urls, alloc)
+	for s in job.suppressed_keys { if len(s) > 0 { delete(s, alloc) } }
+	delete(job.suppressed_keys, alloc)
 	if len(job.raw_url) > 0 { delete(job.raw_url, alloc) }
 	model.destroy_role(&job.prep_role, alloc)
 	for i in 0 ..< len(job.prep_notes) {
@@ -306,13 +322,63 @@ clone_opted_in_notes :: proc(notes: []model.Role_Note, alloc: mem.Allocator) -> 
 	return out[:]
 }
 
+@(private="file")
+clone_role_full :: proc(r: model.Role, alloc: mem.Allocator) -> model.Role {
+	return model.Role{
+		id                       = r.id,
+		profile_id               = r.profile_id,
+		slug                     = strings.clone(r.slug, alloc) if len(r.slug) > 0 else "",
+		company                  = strings.clone(r.company, alloc) if len(r.company) > 0 else "",
+		title                    = strings.clone(r.title, alloc) if len(r.title) > 0 else "",
+		comp_display             = strings.clone(r.comp_display, alloc) if len(r.comp_display) > 0 else "",
+		pay_max_k                = r.pay_max_k,
+		location                 = strings.clone(r.location, alloc) if len(r.location) > 0 else "",
+		work_mode                = r.work_mode,
+		fit_score                = r.fit_score,
+		fit_tier                 = r.fit_tier,
+		age_label                = strings.clone(r.age_label, alloc) if len(r.age_label) > 0 else "",
+		age_days                 = r.age_days,
+		stage                    = r.stage,
+		stage_note               = strings.clone(r.stage_note, alloc) if len(r.stage_note) > 0 else "",
+		source                   = strings.clone(r.source, alloc) if len(r.source) > 0 else "",
+		org_note                 = strings.clone(r.org_note, alloc) if len(r.org_note) > 0 else "",
+		apply_url                = strings.clone(r.apply_url, alloc) if len(r.apply_url) > 0 else "",
+		why_fits                 = strings.clone(r.why_fits, alloc) if len(r.why_fits) > 0 else "",
+		vibe_source              = strings.clone(r.vibe_source, alloc) if len(r.vibe_source) > 0 else "",
+		vibe_text                = strings.clone(r.vibe_text, alloc) if len(r.vibe_text) > 0 else "",
+		stretch_note             = strings.clone(r.stretch_note, alloc) if len(r.stretch_note) > 0 else "",
+		full_jd_mandate          = strings.clone(r.full_jd_mandate, alloc) if len(r.full_jd_mandate) > 0 else "",
+		full_jd_responsibilities = strings.clone(r.full_jd_responsibilities, alloc) if len(r.full_jd_responsibilities) > 0 else "",
+		full_jd_requirements     = strings.clone(r.full_jd_requirements, alloc) if len(r.full_jd_requirements) > 0 else "",
+		full_jd_benefits         = strings.clone(r.full_jd_benefits, alloc) if len(r.full_jd_benefits) > 0 else "",
+		feedback                 = r.feedback,
+		is_new                   = r.is_new,
+		sort_order               = r.sort_order,
+		is_stale                 = r.is_stale,
+		last_checked_at          = strings.clone(r.last_checked_at, alloc) if len(r.last_checked_at) > 0 else "",
+		stale_reason             = strings.clone(r.stale_reason, alloc) if len(r.stale_reason) > 0 else "",
+		is_archived              = r.is_archived,
+		created_at               = strings.clone(r.created_at, alloc) if len(r.created_at) > 0 else "",
+		updated_at               = strings.clone(r.updated_at, alloc) if len(r.updated_at) > 0 else "",
+	}
+}
+
+@(private="file")
+clear_streamed_roles_locked :: proc(r: ^Async_Runner) {
+	for i in 0 ..< len(r.streamed_roles) {
+		model.destroy_role(&r.streamed_roles[i].role, r.allocator)
+	}
+	clear(&r.streamed_roles)
+}
+
 runner_init :: proc(r: ^Async_Runner, allocator := context.allocator) {
 	if r == nil {
 		return
 	}
 	r^ = Async_Runner{
-		status    = .Idle,
-		allocator = allocator,
+		status         = .Idle,
+		streamed_roles = make([dynamic]Streamed_Hunt_Role, 0, 16, allocator),
+		allocator      = allocator,
 	}
 }
 
@@ -346,6 +412,7 @@ runner_cancel :: proc(r: ^Async_Runner) {
 	sync.mutex_lock(&r.mu)
 	r.generation += 1
 	r.status = .Idle
+	clear_streamed_roles_locked(r)
 	sync.mutex_unlock(&r.mu)
 }
 
@@ -374,6 +441,9 @@ runner_destroy :: proc(r: ^Async_Runner) {
 
 	sync.mutex_lock(&r.mu)
 	alloc := r.allocator
+	clear_streamed_roles_locked(r)
+	delete(r.streamed_roles)
+	r.streamed_roles = nil
 	if r.has_hunt_result {
 		destroy_hunt_batch_result(&r.hunt_result, alloc)
 		r.has_hunt_result = false
@@ -411,18 +481,34 @@ run_hunt_sync :: proc(
 	schedule_id: i64 = 0,
 	allocator := context.allocator,
 	blocklist: []model.Blocklist_Rule = nil,
+	on_role_cb: proc(user: rawptr, role: model.Role) = nil,
+	on_role_user: rawptr = nil,
+	suppressed_urls: []string = nil,
+	suppressed_keys: []string = nil,
 ) -> Hunt_Batch_Result {
 	alloc := allocator
 
-	seen_urls := make(map[string]bool, len(existing_urls) + 32, context.temp_allocator)
+	seen_urls := make(map[string]bool, len(existing_urls) + len(suppressed_urls) + 32, context.temp_allocator)
 	for u in existing_urls {
 		cu := canonicalize_job_url(u, context.temp_allocator)
 		if len(cu) > 0 {
 			seen_urls[cu] = true
 		}
 	}
-	seen_keys := make(map[string]bool, len(existing_keys) + 32, context.temp_allocator)
+	for u in suppressed_urls {
+		cu := canonicalize_job_url(u, context.temp_allocator)
+		if len(cu) > 0 {
+			seen_urls[cu] = true
+		}
+	}
+	seen_keys := make(map[string]bool, len(existing_keys) + len(suppressed_keys) + 32, context.temp_allocator)
 	for k in existing_keys {
+		lk := strings.to_lower(strings.trim_space(k), context.temp_allocator)
+		if len(lk) > 0 {
+			seen_keys[lk] = true
+		}
+	}
+	for k in suppressed_keys {
 		lk := strings.to_lower(strings.trim_space(k), context.temp_allocator)
 		if len(lk) > 0 {
 			seen_keys[lk] = true
@@ -480,6 +566,14 @@ run_hunt_sync :: proc(
 			disc_roles, err_msg, ok = fetch_greenhouse_board(src.slug_or_url, src.label, opts, context.temp_allocator)
 		case .Lever:
 			disc_roles, err_msg, ok = fetch_lever_board(src.slug_or_url, src.label, opts, context.temp_allocator)
+		case .SmartRecruiters:
+			disc_roles, err_msg, ok = fetch_smartrecruiters_board(src.slug_or_url, src.label, opts, context.temp_allocator)
+		case .Workable:
+			disc_roles, err_msg, ok = fetch_workable_board(src.slug_or_url, src.label, opts, context.temp_allocator)
+		case .Recruitee:
+			disc_roles, err_msg, ok = fetch_recruitee_board(src.slug_or_url, src.label, opts, context.temp_allocator)
+		case .Pinpoint:
+			disc_roles, err_msg, ok = fetch_pinpoint_board(src.slug_or_url, src.label, opts, context.temp_allocator)
 		case .HN_Algolia:
 			disc_roles, disc_srcs, err_msg, ok = fetch_hn_algolia(src.slug_or_url, opts, context.temp_allocator)
 		case .Careers_URL, .RSS_Blog:
@@ -488,8 +582,9 @@ run_hunt_sync :: proc(
 
 		if src.id > 0 {
 			append(&outcomes, Source_Run_Outcome{
-				source_id = src.id,
-				err_msg   = strings.clone(err_msg, alloc) if (!ok && len(err_msg) > 0) else "",
+				source_id     = src.id,
+				err_msg       = strings.clone(err_msg, alloc) if (!ok && len(err_msg) > 0) else "",
+				posting_count = len(disc_roles) if ok else 0,
 			})
 		}
 
@@ -582,6 +677,9 @@ run_hunt_sync :: proc(
 				full_jd_benefits         = strings.clone(dr.full_jd_benefits, alloc) if len(dr.full_jd_benefits) > 0 else "",
 				is_new                   = true,
 			})
+			if on_role_cb != nil {
+				on_role_cb(on_role_user, roles_out[len(roles_out) - 1])
+			}
 		}
 	}
 
@@ -592,6 +690,34 @@ run_hunt_sync :: proc(
 		discovered_sources = srcs_out[:],
 		source_outcomes    = outcomes[:],
 		checked_count      = checked,
+	}
+}
+
+@(private="file")
+runner_on_streamed_role :: proc(user: rawptr, role: model.Role) {
+	job := cast(^Runner_Job)user
+	if job == nil || job.runner == nil {
+		return
+	}
+	r := job.runner
+	if sync.atomic_load(&r.cancel_flag) {
+		return
+	}
+	wake_cb: proc(user: rawptr) = nil
+	wake_user: rawptr = nil
+	sync.mutex_lock(&r.mu)
+	if job.generation == r.generation && !sync.atomic_load(&r.cancel_flag) {
+		append(&r.streamed_roles, Streamed_Hunt_Role{
+			profile_id = job.profile_id,
+			generation = job.generation,
+			role       = clone_role_full(role, r.allocator),
+		})
+		wake_cb = r.wake_cb
+		wake_user = r.wake_user
+	}
+	sync.mutex_unlock(&r.mu)
+	if wake_cb != nil {
+		wake_cb(wake_user)
 	}
 }
 
@@ -612,6 +738,10 @@ execute_hunt_job :: proc(job: ^Runner_Job) -> Hunt_Batch_Result {
 		job.schedule_id,
 		job.allocator,
 		job.blocklist,
+		runner_on_streamed_role,
+		job,
+		job.suppressed_urls,
+		job.suppressed_keys,
 	)
 }
 
@@ -717,7 +847,8 @@ runner_worker_proc :: proc(t: ^thread.Thread) {
 	case .Audit_Links:
 		opts := job.opts
 		opts.cancel_flag = &r.cancel_flag
-		updates := audit_stale_links(job.audit_roles, opts, &r.audit_checked, r.allocator)
+		manual_cnt := 0
+		updates := audit_stale_links(job.audit_roles, opts, &r.audit_checked, r.allocator, &manual_cnt)
 		stale_cnt := 0
 		for u in updates {
 			if u.is_stale {
@@ -725,10 +856,11 @@ runner_worker_proc :: proc(t: ^thread.Thread) {
 			}
 		}
 		outcome := Stale_Audit_Outcome{
-			profile_id    = job.profile_id,
-			checked_count = len(updates),
-			stale_count   = stale_cnt,
-			updates       = updates,
+			profile_id         = job.profile_id,
+			checked_count      = len(updates),
+			stale_count        = stale_cnt,
+			manual_check_count = manual_cnt,
+			updates            = updates,
 		}
 		wake_cb: proc(user: rawptr) = nil
 		wake_user: rawptr = nil
@@ -824,6 +956,8 @@ runner_start_hunt :: proc(
 	custom_queries: []string = nil,
 	schedule_id: i64 = 0,
 	blocklist: []model.Blocklist_Rule = nil,
+	suppressed_urls: []string = nil,
+	suppressed_keys: []string = nil,
 ) -> bool {
 	if r == nil {
 		return false
@@ -835,6 +969,7 @@ runner_start_hunt :: proc(
 	r.generation += 1
 	gen := r.generation
 	alloc := r.allocator
+	clear_streamed_roles_locked(r)
 	if r.has_hunt_result {
 		destroy_hunt_batch_result(&r.hunt_result, alloc)
 		r.has_hunt_result = false
@@ -858,6 +993,8 @@ runner_start_hunt :: proc(
 		custom_queries   = clone_string_slice(custom_queries, alloc),
 		existing_urls    = clone_string_slice(existing_urls, alloc),
 		existing_keys    = clone_string_slice(existing_keys, alloc),
+		suppressed_urls  = clone_string_slice(suppressed_urls, alloc),
+		suppressed_keys  = clone_string_slice(suppressed_keys, alloc),
 		opts             = opts,
 		allocator        = alloc,
 	}
@@ -901,6 +1038,29 @@ runner_start_fetch_jd :: proc(
 		allocator  = alloc,
 	}
 	return launch_runner_job(r, job, .Fetching_JD)
+}
+
+runner_poll_streamed_roles :: proc(
+	r: ^Async_Runner,
+	out: ^[dynamic]model.Role,
+	expected_profile_id: i64 = 0,
+	allocator := context.allocator,
+) -> int {
+	if r == nil {
+		return 0
+	}
+	sync.mutex_lock(&r.mu)
+	defer sync.mutex_unlock(&r.mu)
+	count := 0
+	for &sr in r.streamed_roles {
+		if sr.generation == r.generation && (expected_profile_id <= 0 || sr.profile_id == expected_profile_id) && out != nil {
+			append(out, clone_role_full(sr.role, allocator))
+			count += 1
+		}
+		model.destroy_role(&sr.role, r.allocator)
+	}
+	clear(&r.streamed_roles)
+	return count
 }
 
 runner_poll_hunt :: proc(r: ^Async_Runner) -> (Hunt_Batch_Result, bool) {

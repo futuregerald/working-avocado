@@ -2,7 +2,7 @@ package wa_store
 
 import "jatelo:db"
 
-CURRENT_SCHEMA_VERSION :: 5
+CURRENT_SCHEMA_VERSION :: 7
 
 @(private="file")
 DDL_MIGRATIONS_TABLE :: `
@@ -335,6 +335,52 @@ CREATE INDEX IF NOT EXISTS idx_blocklist_rules_profile
 CREATE UNIQUE INDEX IF NOT EXISTS idx_blocklist_rules_unique_ci
 	ON blocklist_rules(profile_id, scope, LOWER(pattern));`
 
+@(private="file")
+DDL_V6 :: `
+ALTER TABLE profiles ADD COLUMN target_role TEXT NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN target_location TEXT NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN target_min_comp TEXT NOT NULL DEFAULT '';
+ALTER TABLE profiles ADD COLUMN base_cover_letter_path TEXT NOT NULL DEFAULT '';`
+
+@(private="file")
+DDL_V7 :: `
+ALTER TABLE job_sources ADD COLUMN last_posting_count INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS discovery_leads (
+	id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id          INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+	lead_key            TEXT NOT NULL,
+	channel             TEXT NOT NULL DEFAULT '',
+	source              TEXT NOT NULL DEFAULT '',
+	title               TEXT NOT NULL DEFAULT '',
+	url                 TEXT NOT NULL DEFAULT '',
+	summary             TEXT NOT NULL DEFAULT '',
+	companies_mentioned TEXT NOT NULL DEFAULT '',
+	checked_at          TEXT NOT NULL DEFAULT '',
+	UNIQUE(profile_id, lead_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_discovery_leads_profile
+	ON discovery_leads(profile_id, checked_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS discovery_memory (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	profile_id    INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+	canonical_key TEXT NOT NULL,
+	company       TEXT NOT NULL DEFAULT '',
+	title         TEXT NOT NULL DEFAULT '',
+	url           TEXT NOT NULL DEFAULT '',
+	status        TEXT NOT NULL DEFAULT 'rejected' CHECK (status IN ('rejected', 'held_reach', 'held_runner_up', 'closed')),
+	reason        TEXT NOT NULL DEFAULT '',
+	recheck_after TEXT NOT NULL DEFAULT '',
+	evaluated_at  TEXT NOT NULL DEFAULT '',
+	created_at    TEXT NOT NULL DEFAULT '',
+	UNIQUE(profile_id, canonical_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_discovery_memory_profile_recheck
+	ON discovery_memory(profile_id, status, recheck_after);`
+
 schema_version :: proc(conn: ^db.DB) -> (int, db.Error) {
 	if conn == nil {
 		return 0, db.make_error(.Closed, "database connection is nil")
@@ -390,6 +436,16 @@ migrate_schema :: proc(conn: ^db.DB) -> db.Error {
 		}
 		if inside_ver < 5 {
 			if err := db.exec_ddl(c, DDL_V5); !db.error_ok(err) {
+				return err
+			}
+		}
+		if inside_ver < 6 {
+			if err := db.exec_ddl(c, DDL_V6); !db.error_ok(err) {
+				return err
+			}
+		}
+		if inside_ver < 7 {
+			if err := db.exec_ddl(c, DDL_V7); !db.error_ok(err) {
 				return err
 			}
 		}

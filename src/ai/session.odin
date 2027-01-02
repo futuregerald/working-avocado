@@ -31,6 +31,7 @@ Async_Session :: struct {
 	wake_user:         rawptr,
 	dns_resolver:      DNS_Resolver_Proc,
 	dns_resolver_user: rawptr,
+	acp_persistent:    ACP_Persistent_Session,
 	allocator:         mem.Allocator,
 }
 
@@ -53,6 +54,9 @@ Worker_Job :: struct {
 	dns_resolver_user: rawptr,
 	tool_executor:     Tool_Executor,
 	max_tool_rounds:   int,
+	persistent:        bool,
+	mcp_servers:       []ACP_MCP_Server_Spec,
+	selection_delta:   string,
 	allocator:         mem.Allocator,
 }
 
@@ -101,6 +105,23 @@ session_cancel :: proc(s: ^Async_Session) {
 	sync.mutex_unlock(&s.mu)
 }
 
+session_wait_idle :: proc(s: ^Async_Session) {
+	if s == nil {
+		return
+	}
+	sync.atomic_store(&s.cancel_flag, true)
+	join_worker_if_any(s)
+}
+
+session_reset_acp :: proc(s: ^Async_Session) {
+	if s == nil {
+		return
+	}
+	sync.atomic_store(&s.cancel_flag, true)
+	join_worker_if_any(s)
+	acp_persistent_destroy(&s.acp_persistent)
+}
+
 session_destroy :: proc(s: ^Async_Session) {
 	if s == nil {
 		return
@@ -112,6 +133,7 @@ session_destroy :: proc(s: ^Async_Session) {
 	sync.mutex_unlock(&s.mu)
 
 	join_worker_if_any(s)
+	acp_persistent_destroy(&s.acp_persistent)
 
 	sync.mutex_lock(&s.mu)
 	alloc := s.allocator
@@ -171,6 +193,10 @@ destroy_worker_job :: proc(job: ^Worker_Job) {
 		}
 		delete(job.acp_override_argv, alloc)
 	}
+	destroy_mcp_server_specs(&job.mcp_servers, alloc)
+	if len(job.selection_delta) > 0 {
+		delete(job.selection_delta, alloc)
+	}
 	if job.tool_executor.destroy_user != nil && job.tool_executor.user != nil {
 		job.tool_executor.destroy_user(job.tool_executor.user, alloc)
 		job.tool_executor.user = nil
@@ -192,16 +218,29 @@ session_worker_proc :: proc(t: ^thread.Thread) {
 	switch job.kind {
 	case .Prompt:
 		if provider_is_acp(job.cfg.provider) {
-			acp_run_prompt(
-				job.cfg,
-				job.req,
-				&s.cancel_flag,
-				worker_sink_cb,
-				job,
-				job.acp_override_argv,
-				job.tool_executor,
-				job.max_tool_rounds,
-			)
+			if job.persistent {
+				acp_run_prompt_persistent(
+					&s.acp_persistent,
+					job.cfg,
+					job.req,
+					&s.cancel_flag,
+					worker_sink_cb,
+					job,
+					job.acp_override_argv,
+					job.mcp_servers,
+					job.selection_delta,
+					s.allocator,
+				)
+			} else {
+				acp_run_prompt_oneshot(
+					job.cfg,
+					job.req,
+					&s.cancel_flag,
+					worker_sink_cb,
+					job,
+					job.acp_override_argv,
+				)
+			}
 		} else {
 			direct_run_prompt_with_tools(
 				job.cfg,
@@ -262,6 +301,9 @@ session_launch_job :: proc(
 	acp_override_argv: []string,
 	tool_executor: Tool_Executor = {},
 	max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
+	persistent: bool = false,
+	mcp_servers: []ACP_MCP_Server_Spec = nil,
+	selection_delta: string = "",
 ) {
 	if s == nil {
 		if tool_executor.destroy_user != nil && tool_executor.user != nil {
@@ -300,6 +342,9 @@ session_launch_job :: proc(
 		dns_resolver_user = dns_usr,
 		tool_executor     = tool_executor,
 		max_tool_rounds   = max_tool_rounds,
+		persistent        = persistent,
+		mcp_servers       = clone_mcp_server_specs(mcp_servers, alloc),
+		selection_delta   = strings.clone(selection_delta, alloc) if len(selection_delta) > 0 else "",
 		allocator         = alloc,
 	}
 
@@ -324,8 +369,11 @@ session_start_prompt :: proc(
 	acp_override_argv: []string = nil,
 	tool_executor: Tool_Executor = {},
 	max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
+	persistent: bool = false,
+	mcp_servers: []ACP_MCP_Server_Spec = nil,
+	selection_delta: string = "",
 ) {
-	session_launch_job(s, .Prompt, cfg, req, transport, acp_override_argv, tool_executor, max_tool_rounds)
+	session_launch_job(s, .Prompt, cfg, req, transport, acp_override_argv, tool_executor, max_tool_rounds, persistent, mcp_servers, selection_delta)
 }
 
 session_start_health_check :: proc(

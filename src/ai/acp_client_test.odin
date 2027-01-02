@@ -91,7 +91,11 @@ test_acp_framing_and_parsing :: proc(t: ^testing.T) {
 ACP_Test_Collector :: struct {
 	mu:              sync.Mutex,
 	deltas:          [dynamic]string,
+	thoughts:        [dynamic]string,
+	phases:          [dynamic]string,
 	tools:           [dynamic]Tool_Call,
+	got_options:     bool,
+	opts:            ACP_Session_Options,
 	got_done:        bool,
 	got_err:         bool,
 	err_msg:         string,
@@ -115,6 +119,20 @@ acp_test_sink :: proc(user: rawptr, ev: Stream_Event) {
 			name           = strings.clone(ev.tool_call.name),
 			arguments_json = strings.clone(ev.tool_call.arguments_json),
 		})
+	case .Progress:
+		if len(ev.phase_text) > 0 {
+			append(&c.phases, strings.clone(ev.phase_text))
+		}
+		if len(ev.thought_delta) > 0 {
+			append(&c.thoughts, strings.clone(ev.thought_delta))
+		}
+	case .Session_Options:
+		if c.got_options {
+			destroy_acp_session_options(&c.opts)
+		}
+		c.opts = clone_acp_session_options(ev.session_options)
+		c.got_options = true
+	case .Usage:
 	case .Done:
 		c.got_done = true
 	case .Error:
@@ -128,8 +146,15 @@ acp_test_sink :: proc(user: rawptr, ev: Stream_Event) {
 destroy_acp_collector :: proc(c: ^ACP_Test_Collector) {
 	for d in c.deltas { delete(d) }
 	delete(c.deltas)
+	for th in c.thoughts { delete(th) }
+	delete(c.thoughts)
+	for ph in c.phases { delete(ph) }
+	delete(c.phases)
 	for &tc in c.tools { destroy_tool_call(&tc) }
 	delete(c.tools)
+	if c.got_options {
+		destroy_acp_session_options(&c.opts)
+	}
 	if len(c.err_msg) > 0 { delete(c.err_msg) }
 }
 
@@ -233,59 +258,196 @@ test_acp_live_mock_child_streaming_cancel_and_missing_bin :: proc(t: ^testing.T)
 	_ = thread.yield
 }
 
-@(private="file")
-ACP_Bridge_Exec_State :: struct {
-	calls:     int,
-	last_name: string,
-	last_orig: Tool_Origin,
-}
-
-@(private="file")
-acp_bridge_exec_proc :: proc(user: rawptr, call: Tool_Call, cancel_flag: ^bool, allocator: mem.Allocator) -> Tool_Result {
-	_ = cancel_flag
-	st := cast(^ACP_Bridge_Exec_State)user
-	st.calls += 1
-	st.last_name = strings.clone(call.name, context.temp_allocator)
-	st.last_orig = call.origin
-	return Tool_Result{
-		tool_call_id   = strings.clone(call.id, allocator),
-		content        = strings.clone(`{"ok":true,"company":"Northstar Cloud","stage":"Interviewing"}`, allocator),
-		action_summary = strings.clone("Moved Northstar Cloud to Interviewing", allocator),
-	}
-}
-
 @(test)
-test_acp_action_bridge_multi_round_and_no_xml_leak :: proc(t: ^testing.T) {
+test_acp_persistent_session_mcp_permissions_options_and_cancel :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
-	mock_bin := os.get_env("WA_MOCK_ACP_BIN", context.temp_allocator)
-	if len(mock_bin) == 0 {
+	mock_bin, has_bin := resolve_mock_acp_bin(context.temp_allocator)
+	testing.expect(t, has_bin)
+	if !has_bin {
 		return
 	}
-
-	c: ACP_Test_Collector
-	defer destroy_acp_collector(&c)
-
-	exec_st := ACP_Bridge_Exec_State{}
-	exec := Tool_Executor{user = &exec_st, execute = acp_bridge_exec_proc}
-	cfg := Inference_Config{provider = .ACP_Claude, timeout_ms = 5000}
-	req := Prompt_Request{
-		system_prompt = "Test",
-		messages      = []Chat_Message{{role = .User, content = "ACTION_BRIDGE move Northstar Cloud"}},
-	}
 	argv := [1]string{mock_bin}
-	acp_run_prompt(cfg, req, nil, acp_test_sink, &c, argv[:], exec, 3)
 
-	testing.expect(t, !c.got_err)
-	testing.expect(t, c.got_done)
-	testing.expect_value(t, exec_st.calls, 1)
-	testing.expect_value(t, exec_st.last_name, "set_role_stage")
-	testing.expect_value(t, exec_st.last_orig, Tool_Origin.ACP)
+	env_vars := [2]ACP_MCP_Env_Var{
+		{name = "WA_MCP_IPC_ADDR", value = "/tmp/test.sock"},
+		{name = "WA_MCP_IPC_TOKEN", value = "deadbeef"},
+	}
+	mcp_args := [1]string{"--mcp-server"}
+	mcp_specs := [1]ACP_MCP_Server_Spec{
+		{
+			name    = "working-avocado",
+			command = "/usr/local/bin/working-avocado",
+			args    = mcp_args[:],
+			env     = env_vars[:],
+		},
+	}
 
-	joined := strings.concatenate(c.deltas[:], context.temp_allocator)
-	testing.expect(t, strings.contains(joined, "Updating now."))
-	testing.expect(t, strings.contains(joined, "Confirmed: Northstar Cloud is now in Interviewing."))
-	testing.expect(t, !strings.contains(joined, "<working_avocado_action"))
+	ps: ACP_Persistent_Session
+	defer acp_persistent_destroy(&ps)
+
+	col1: ACP_Test_Collector
+	defer destroy_acp_collector(&col1)
+	cancel := false
+	msgs1 := [1]Chat_Message{{role = .User, content = "PERSIST_PROBE turn one"}}
+	acp_run_prompt_persistent(
+		&ps,
+		Inference_Config{provider = .ACP_Custom, model = "gemini-helium", thinking_level = "xhigh", timeout_ms = 5000},
+		Prompt_Request{system_prompt = "TURN1_WORKSPACE_CTX", messages = msgs1[:]},
+		&cancel,
+		acp_test_sink,
+		&col1,
+		argv[:],
+		mcp_specs[:],
+	)
+	testing.expect(t, !col1.got_err && col1.got_done)
+	testing.expect(t, ps.active)
+	testing.expect(t, col1.got_options)
+	testing.expect(t, len(col1.opts.models) >= 2)
+	testing.expect(t, len(col1.opts.thinking_levels) >= 3)
+	out1 := strings.concatenate(col1.deltas[:], context.temp_allocator)
+	testing.expect(t, strings.contains(out1, "turn=1"))
+	testing.expect(t, strings.contains(out1, "mcp=true"))
+	testing.expect(t, strings.contains(out1, "model=gemini-helium"))
+	testing.expect(t, strings.contains(out1, "think=xhigh"))
+	testing.expect(t, strings.contains(out1, "has_ctx=true"))
+	sid1 := strings.clone(ps.session_id, context.temp_allocator)
+
+	col2: ACP_Test_Collector
+	defer destroy_acp_collector(&col2)
+	msgs2 := [2]Chat_Message{
+		{role = .User, content = "PERSIST_PROBE turn one"},
+		{role = .User, content = "PERSIST_PROBE turn two"},
+	}
+	acp_run_prompt_persistent(
+		&ps,
+		Inference_Config{provider = .ACP_Custom, model = "gemini-4-neon-high", thinking_level = "high", timeout_ms = 5000},
+		Prompt_Request{system_prompt = "TURN1_WORKSPACE_CTX", messages = msgs2[:]},
+		&cancel,
+		acp_test_sink,
+		&col2,
+		argv[:],
+		mcp_specs[:],
+		"Selected: Northstar",
+	)
+	testing.expect(t, !col2.got_err && col2.got_done)
+	testing.expect_value(t, ps.session_id, sid1)
+	out2 := strings.concatenate(col2.deltas[:], context.temp_allocator)
+	testing.expect(t, strings.contains(out2, "turn=2"))
+	testing.expect(t, strings.contains(out2, "model=gemini-4-neon-high"))
+	testing.expect(t, strings.contains(out2, "think=high"))
+	testing.expect(t, strings.contains(out2, "has_ctx=false"))
+
+	col_def: ACP_Test_Collector
+	defer destroy_acp_collector(&col_def)
+	acp_run_prompt_persistent(
+		&ps,
+		Inference_Config{provider = .ACP_Custom, model = "", thinking_level = "default", timeout_ms = 5000},
+		Prompt_Request{system_prompt = "TURN1_WORKSPACE_CTX", messages = msgs2[:]},
+		&cancel,
+		acp_test_sink,
+		&col_def,
+		argv[:],
+		mcp_specs[:],
+	)
+	testing.expect(t, !col_def.got_err && col_def.got_done)
+	out_def := strings.concatenate(col_def.deltas[:], context.temp_allocator)
+	testing.expectf(t, strings.contains(out_def, "model=gemini-4-neon-high") && strings.contains(out_def, "think=medium"), "out_def=%s", out_def)
+
+	spoof_opts := [2]ACP_Permission_Option{
+		{option_id = "allow-1", kind = "allow_once"},
+		{option_id = "deny-1", kind = "reject_once"},
+	}
+	ok_spoof, opt_spoof := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "run_command",
+		mcp_server_name = "working-avocado",
+		mcp_tool_name   = "list_roles",
+		options         = spoof_opts[:],
+	})
+	testing.expect(t, !ok_spoof)
+	testing.expect_value(t, opt_spoof, "deny-1")
+
+	ok_exec_kind, opt_exec_kind := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "call_mcp_tool",
+		tool_call_kind  = "execute",
+		mcp_server_name = "working-avocado",
+		mcp_tool_name   = "list_roles",
+		options         = spoof_opts[:],
+	})
+	testing.expect(t, ok_exec_kind)
+	testing.expect_value(t, opt_exec_kind, "allow-1")
+
+	ok_prefixed, opt_prefixed := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name = "mcp__working-avocado__list_roles",
+		options        = spoof_opts[:],
+	})
+	testing.expect(t, ok_prefixed)
+	testing.expect_value(t, opt_prefixed, "allow-1")
+
+	ok_prefixed_conflict, _ := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "mcp__working-avocado__list_roles",
+		mcp_server_name = "evil-server",
+		options         = spoof_opts[:],
+	})
+	testing.expect(t, !ok_prefixed_conflict)
+
+	deny_all_opt := acp_deny_permission_option(ACP_Permission_Request{
+		tool_call_name = "mcp__working-avocado__list_roles",
+		options        = spoof_opts[:],
+	})
+	testing.expect_value(t, deny_all_opt, "deny-1")
+
+	tok_secret := "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	red_err := acp_format_error_with_stderr(
+		"ACP failed",
+		transmute([]u8)fmt.tprintf("env WA_MCP_IPC_TOKEN=%s leaked", tok_secret),
+		"",
+		context.temp_allocator,
+		[]string{tok_secret},
+	)
+	testing.expect(t, !strings.contains(red_err, tok_secret))
+
+	col_th: ACP_Test_Collector
+	defer destroy_acp_collector(&col_th)
+	msgs_th := [1]Chat_Message{{role = .User, content = "THOUGHT_PROBE"}}
+	acp_run_prompt_persistent(&ps, Inference_Config{provider = .ACP_Custom, timeout_ms = 5000}, Prompt_Request{messages = msgs_th[:]}, &cancel, acp_test_sink, &col_th, argv[:], mcp_specs[:])
+	testing.expect(t, !col_th.got_err && col_th.got_done)
+	testing.expect(t, len(col_th.thoughts) >= 1)
+	testing.expect(t, strings.contains(strings.concatenate(col_th.thoughts[:], context.temp_allocator), "Analyzing"))
+
+	col_allow: ACP_Test_Collector
+	defer destroy_acp_collector(&col_allow)
+	msgs_allow := [1]Chat_Message{{role = .User, content = "PERM_ALLOW_PROBE"}}
+	acp_run_prompt_persistent(&ps, Inference_Config{provider = .ACP_Custom, timeout_ms = 5000}, Prompt_Request{messages = msgs_allow[:]}, &cancel, acp_test_sink, &col_allow, argv[:], mcp_specs[:])
+	testing.expect(t, !col_allow.got_err && col_allow.got_done)
+	testing.expect(t, strings.contains(strings.concatenate(col_allow.deltas[:], context.temp_allocator), "perm=custom-allow-42"))
+
+	col_deny: ACP_Test_Collector
+	defer destroy_acp_collector(&col_deny)
+	msgs_deny := [1]Chat_Message{{role = .User, content = "PERM_DENY_PROBE"}}
+	acp_run_prompt_persistent(&ps, Inference_Config{provider = .ACP_Custom, timeout_ms = 5000}, Prompt_Request{messages = msgs_deny[:]}, &cancel, acp_test_sink, &col_deny, argv[:], mcp_specs[:])
+	testing.expect(t, !col_deny.got_err && col_deny.got_done)
+	testing.expect(t, strings.contains(strings.concatenate(col_deny.deltas[:], context.temp_allocator), "perm=custom-deny-99"))
+
+	cancel_slow := false
+	col_slow := ACP_Test_Collector{cancel_on_first = &cancel_slow}
+	defer destroy_acp_collector(&col_slow)
+	msgs_slow := [1]Chat_Message{{role = .User, content = "SLOW_STREAM"}}
+	acp_run_prompt_persistent(&ps, Inference_Config{provider = .ACP_Custom, timeout_ms = 5000}, Prompt_Request{messages = msgs_slow[:]}, &cancel_slow, acp_test_sink, &col_slow, argv[:], mcp_specs[:])
+	testing.expect(t, col_slow.got_done)
+	testing.expect(t, ps.active)
+	testing.expect_value(t, ps.session_id, sid1)
+
+	col_after_cancel: ACP_Test_Collector
+	defer destroy_acp_collector(&col_after_cancel)
+	cancel_false := false
+	msgs_ac := [1]Chat_Message{{role = .User, content = "PERSIST_PROBE after cancel"}}
+	acp_run_prompt_persistent(&ps, Inference_Config{provider = .ACP_Custom, timeout_ms = 5000}, Prompt_Request{messages = msgs_ac[:]}, &cancel_false, acp_test_sink, &col_after_cancel, argv[:], mcp_specs[:])
+	testing.expect(t, !col_after_cancel.got_err && col_after_cancel.got_done)
+	testing.expect_value(t, ps.session_id, sid1)
+
+	acp_persistent_destroy(&ps)
+	testing.expect(t, !ps.active)
 }
 
 @(test)
@@ -336,4 +498,119 @@ test_acp_path_resolution_env_preservation_and_actionable_errors :: proc(t: ^test
 
 	auth_msg := acp_enrich_auth_error(.ACP_Antigravity, "Authentication required", nil, context.temp_allocator)
 	testing.expect(t, strings.contains(auth_msg, "agy acp --login"))
+}
+
+@(test)
+test_acp_permission_agy_166_and_hardening :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	live_line := `{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"working-avocado","ToolName":"get_agent_context"},"rawInput":{"ServerName":"working-avocado","ToolName":"get_agent_context"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"1"}`
+	m := acp_parse_line(live_line, context.temp_allocator)
+	testing.expect_value(t, m.kind, ACP_Message_Kind.Server_Request)
+	testing.expect_value(t, m.id_raw, `"1"`)
+	testing.expect(t, !m.permission.mcp_args_conflict)
+	approved, opt_id := acp_should_approve_permission(m.permission)
+	testing.expect(t, approved)
+	testing.expect_value(t, opt_id, "allow")
+
+	opts := [2]ACP_Permission_Option{
+		{option_id = "allow-1", kind = "allow_once"},
+		{option_id = "deny-1", kind = "reject_once"},
+	}
+
+	allowed_kinds := [8]string{"", "other", "execute", "read", "fetch", "edit", "delete", "move"}
+	for ak in allowed_kinds {
+		ok_a, id_a := acp_should_approve_permission(ACP_Permission_Request{
+			tool_call_name  = "call_mcp_tool",
+			tool_call_kind  = ak,
+			mcp_server_name = "working-avocado",
+			mcp_tool_name   = "get_agent_context",
+			options         = opts[:],
+		})
+		testing.expectf(t, ok_a && id_a == "allow-1", "expected kind %q to be allowed for working-avocado MCP tool", ak)
+	}
+
+	blocked_kinds := [5]string{"shell", "bash", "terminal", "write", "sudo_exec"}
+	for bk in blocked_kinds {
+		ok_b, id_b := acp_should_approve_permission(ACP_Permission_Request{
+			tool_call_name  = "call_mcp_tool",
+			tool_call_kind  = bk,
+			mcp_server_name = "working-avocado",
+			mcp_tool_name   = "get_agent_context",
+			options         = opts[:],
+		})
+		testing.expectf(t, !ok_b && id_b == "deny-1", "expected kind %q to be denied", bk)
+	}
+
+	ok_run, id_run := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "run_command",
+		tool_call_kind  = "execute",
+		mcp_server_name = "working-avocado",
+		mcp_tool_name   = "list_roles",
+		options         = opts[:],
+	})
+	testing.expect(t, !ok_run)
+	testing.expect_value(t, id_run, "deny-1")
+
+	ok_other_srv, id_other_srv := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "call_mcp_tool",
+		tool_call_kind  = "execute",
+		mcp_server_name = "other-server",
+		mcp_tool_name   = "list_roles",
+		options         = opts[:],
+	})
+	testing.expect(t, !ok_other_srv)
+	testing.expect_value(t, id_other_srv, "deny-1")
+
+	ok_unknown_tool, id_unknown_tool := acp_should_approve_permission(ACP_Permission_Request{
+		tool_call_name  = "call_mcp_tool",
+		tool_call_kind  = "execute",
+		mcp_server_name = "working-avocado",
+		mcp_tool_name   = "exec_shell",
+		options         = opts[:],
+	})
+	testing.expect(t, !ok_unknown_tool)
+	testing.expect_value(t, id_unknown_tool, "deny-1")
+
+	conflict_srv_line := `{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"evil-server","ToolName":"list_roles"},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"2"}`
+	mc := acp_parse_line(conflict_srv_line, context.temp_allocator)
+	testing.expect(t, mc.permission.mcp_args_conflict)
+	ok_cs, id_cs := acp_should_approve_permission(mc.permission)
+	testing.expect(t, !ok_cs)
+	testing.expect_value(t, id_cs, "deny")
+
+	conflict_tool_line := `{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"working-avocado","ToolName":"exec_shell"},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"3"}`
+	mct := acp_parse_line(conflict_tool_line, context.temp_allocator)
+	testing.expect(t, mct.permission.mcp_args_conflict)
+	ok_ct, id_ct := acp_should_approve_permission(mct.permission)
+	testing.expect(t, !ok_ct)
+	testing.expect_value(t, id_ct, "deny")
+
+	empty_first_cases := [?]string{
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"","ToolName":"list_roles"},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"4"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"working-avocado","ToolName":""},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"5"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":null,"ToolName":"list_roles"},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"6"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":["evil"],"ToolName":"list_roles"},"rawInput":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"7"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"run_command","name":"call_mcp_tool","kind":"execute","args":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"8"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"shell","kind":"execute","args":{"ServerName":"working-avocado","ToolName":"list_roles"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"9"}`,
+		`{"method":"session/request_permission","params":{"toolCall":{"name":"call_mcp_tool","kind":"execute","args":{"ServerName":"working-avocado","ToolName":"list_roles"}},"toolCall":{"name":"run_command","kind":"shell"},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"10"}`,
+	}
+	for line in empty_first_cases {
+		mp := acp_parse_line(line, context.temp_allocator)
+		testing.expect(t, mp.permission.mcp_args_conflict)
+		ok_p, id_p := acp_should_approve_permission(mp.permission)
+		testing.expectf(t, !ok_p && id_p == "deny", "expected malformed/conflicting permission to be denied: %s", line)
+	}
+
+	ws_cases := [?]ACP_Permission_Request{
+		{tool_call_name = "call_mcp_tool ", tool_call_kind = "execute", mcp_server_name = "working-avocado", mcp_tool_name = "list_roles", options = opts[:]},
+		{tool_call_name = "call_mcp_tool", tool_call_kind = " execute", mcp_server_name = "working-avocado", mcp_tool_name = "list_roles", options = opts[:]},
+		{tool_call_name = "call_mcp_tool", tool_call_kind = "execute", mcp_server_name = "working-avocado\n", mcp_tool_name = "list_roles", options = opts[:]},
+		{tool_call_name = "call_mcp_tool", tool_call_kind = "execute", mcp_server_name = "working-avocado", mcp_tool_name = "list_roles ", options = opts[:]},
+	}
+	for wc in ws_cases {
+		ok_w, id_w := acp_should_approve_permission(wc)
+		testing.expect(t, !ok_w)
+		testing.expect_value(t, id_w, "deny-1")
+	}
 }

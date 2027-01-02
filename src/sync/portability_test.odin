@@ -310,3 +310,153 @@ test_json_cover_letter_file_path_roundtrip_and_traversal_reject :: proc(t: ^test
 	defer if len(bcl_err) > 0 { delete(bcl_err) }
 	testing.expect(t, !bcl_ok)
 }
+
+@(test)
+test_json_v6_profile_fields_roundtrip_and_path_traversal_reject :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	snap := model.Workspace_Snapshot{
+		schema_version = 0,
+		exported_at    = "2026-12-31T10:00:00Z",
+		profile = model.Profile{
+			slug                   = "devon",
+			display_name           = "Devon Park",
+			target_role            = "Director of Engineering",
+			target_location        = "Remote (US)",
+			target_min_comp        = "$260k+",
+			base_cover_letter_path = "~/Documents/BaseLetter.pdf",
+		},
+	}
+
+	encoded, eok := encode_workspace_json(snap, context.allocator)
+	testing.expect(t, eok && len(encoded) > 0)
+	defer delete(encoded)
+
+	decoded, derr, dok := decode_workspace_json(encoded, context.allocator)
+	defer model.destroy_workspace_snapshot(&decoded)
+	defer if len(derr) > 0 { delete(derr) }
+	testing.expectf(t, dok, "decode failed: %s", derr)
+	testing.expect_value(t, decoded.schema_version, 7)
+	testing.expect_value(t, decoded.profile.target_role, "Director of Engineering")
+	testing.expect_value(t, decoded.profile.target_location, "Remote (US)")
+	testing.expect_value(t, decoded.profile.target_min_comp, "$260k+")
+	testing.expect_value(t, decoded.profile.base_cover_letter_path, "~/Documents/BaseLetter.pdf")
+
+	bad_base, bb_err, bb_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":6,"profile":{"slug":"a","base_cover_letter_path":"../../etc/shadow"}}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_base)
+	defer if len(bb_err) > 0 { delete(bb_err) }
+	testing.expect(t, !bb_ok)
+
+	long_role := strings.repeat("x", 300, context.temp_allocator)
+	bad_len_json := strings.concatenate([]string{`{"format":"wa_export_v1","schema_version":6,"profile":{"slug":"a","target_role":"`, long_role, `"}}`}, context.temp_allocator)
+	bad_len, bl_err, bl_ok := decode_workspace_json(bad_len_json, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_len)
+	defer if len(bl_err) > 0 { delete(bl_err) }
+	testing.expect(t, !bl_ok)
+}
+
+@(test)
+test_json_v7_discovery_memory_and_7ats_validation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	srcs := [4]model.Job_Source{
+		{kind = .SmartRecruiters, slug_or_url = "northstar-co", label = "Northstar SR", enabled = true},
+		{kind = .Workable, slug_or_url = "cedar-labs", label = "Cedar Workable", enabled = true},
+		{kind = .Recruitee, slug_or_url = "harbor-team", label = "Harbor Recruitee", enabled = true},
+		{kind = .Pinpoint, slug_or_url = "meadow-hq", label = "Meadow Pinpoint", enabled = true},
+	}
+	leads := [1]model.Discovery_Lead{
+		{
+			lead_key            = "hn-2027-01",
+			channel             = "hn",
+			source              = "HN Who is Hiring",
+			title               = "Jan 2027 Thread",
+			url                 = "https://news.ycombinator.com/item?id=5555",
+			summary             = "Reviewed remote listings",
+			companies_mentioned = "Northstar, Cedar",
+			checked_at          = "2027-01-01 12:00:00",
+		},
+	}
+	mem_entries := [2]model.Discovery_Memory_Entry{
+		{
+			canonical_key = "https://meadow-hq.pinpointhq.com/postings/44",
+			company       = "Meadow",
+			title         = "Director Platform",
+			url           = "https://meadow-hq.pinpointhq.com/postings/44",
+			status        = .Held_Reach,
+			reason        = "Review next week",
+			recheck_after = "2027-01-15 12:00:00",
+			evaluated_at  = "2027-01-01 12:00:00",
+			created_at    = "2027-01-01 10:00:00",
+		},
+		{
+			canonical_key = "cedar|vp eng",
+			company       = "Cedar",
+			title         = "VP Eng",
+			url           = "",
+			status        = .Closed,
+			reason        = "HTTP 404",
+			recheck_after = "",
+			evaluated_at  = "2027-01-01 12:00:00",
+			created_at    = "2027-01-01 09:00:00",
+		},
+	}
+
+	snap := model.Workspace_Snapshot{
+		schema_version   = 7,
+		exported_at      = "2027-01-01T12:00:00Z",
+		profile          = model.Profile{slug = "devon", display_name = "Devon Park"},
+		job_sources      = srcs[:],
+		discovery_leads  = leads[:],
+		discovery_memory = mem_entries[:],
+	}
+
+	encoded, eok := encode_workspace_json(snap, context.allocator)
+	testing.expect(t, eok && len(encoded) > 0)
+	defer delete(encoded)
+
+	decoded, derr, dok := decode_workspace_json(encoded, context.allocator)
+	defer model.destroy_workspace_snapshot(&decoded)
+	defer if len(derr) > 0 { delete(derr) }
+	testing.expectf(t, dok, "v7 decode failed: %s", derr)
+	testing.expect_value(t, len(decoded.job_sources), 4)
+	testing.expect_value(t, decoded.job_sources[0].kind, model.Job_Source_Kind.SmartRecruiters)
+	testing.expect_value(t, decoded.job_sources[1].kind, model.Job_Source_Kind.Workable)
+	testing.expect_value(t, decoded.job_sources[2].kind, model.Job_Source_Kind.Recruitee)
+	testing.expect_value(t, decoded.job_sources[3].kind, model.Job_Source_Kind.Pinpoint)
+	testing.expect_value(t, len(decoded.discovery_leads), 1)
+	testing.expect_value(t, decoded.discovery_leads[0].lead_key, "hn-2027-01")
+	testing.expect_value(t, len(decoded.discovery_memory), 2)
+	testing.expect_value(t, decoded.discovery_memory[0].status, model.Discovery_Memory_Status.Held_Reach)
+	testing.expect_value(t, decoded.discovery_memory[1].status, model.Discovery_Memory_Status.Closed)
+
+	bad_rec, br_err, br_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":7,"job_sources":[{"kind":"recruitee","slug_or_url":"evil.attacker","label":"Bad","enabled":true,"auto_discovered":false}]}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_rec)
+	defer if len(br_err) > 0 { delete(br_err) }
+	testing.expect(t, !br_ok)
+
+	bad_pin, bp_err, bp_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":7,"job_sources":[{"kind":"pinpoint","slug_or_url":"bad_underscore","label":"Bad","enabled":true,"auto_discovered":false}]}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_pin)
+	defer if len(bp_err) > 0 { delete(bp_err) }
+	testing.expect(t, !bp_ok)
+
+	bad_mem_st, bms_err, bms_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":7,"discovery_memory":[{"company":"A","title":"B","status":"unknown_status"}]}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_mem_st)
+	defer if len(bms_err) > 0 { delete(bms_err) }
+	testing.expect(t, !bms_ok)
+
+	bad_mem_url, bmu_err, bmu_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":7,"discovery_memory":[{"company":"A","title":"B","url":"javascript:alert(1)","status":"rejected"}]}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_mem_url)
+	defer if len(bmu_err) > 0 { delete(bmu_err) }
+	testing.expect(t, !bmu_ok)
+
+	bad_ats, ba_err, ba_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":7,"job_sources":[{"kind":"ashby","slug_or_url":"acme?evil=1","label":"Bad","enabled":true,"auto_discovered":false}]}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_ats)
+	defer if len(ba_err) > 0 { delete(ba_err) }
+	testing.expect(t, !ba_ok)
+
+	bad_esc, be_err, be_ok := decode_workspace_json(`{"format":"wa_export_v1","schema_version":7,"discovery_memory":[{"company":"A","title":"B","reason":"ansi \u001b[31m","status":"rejected"}]}`, context.allocator)
+	defer model.destroy_workspace_snapshot(&bad_esc)
+	defer if len(be_err) > 0 { delete(be_err) }
+	testing.expect(t, !be_ok)
+}

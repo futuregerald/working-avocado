@@ -18,6 +18,8 @@ MAX_JSON_IMPORT_RESUMES :: 256
 MAX_JSON_IMPORT_SOURCES         :: 2_000
 MAX_JSON_IMPORT_BLOCKLIST_RULES :: 500
 MAX_JSON_ITEMS_PER_ROLE         :: 2_000
+MAX_JSON_IMPORT_LEADS           :: 2_000
+MAX_JSON_IMPORT_MEMORY          :: 5_000
 
 @(private="file")
 strip_utf8_bom :: proc(s: string) -> string {
@@ -595,6 +597,56 @@ is_safe_import_file_path :: proc(path: string) -> bool {
 }
 
 @(private="file")
+is_valid_dns_label :: proc(s: string) -> bool {
+	if len(s) == 0 || len(s) > 63 {
+		return false
+	}
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		is_alnum := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+		if i == 0 || i == len(s) - 1 {
+			if !is_alnum {
+				return false
+			}
+		} else {
+			if !is_alnum && ch != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+@(private="file")
+is_valid_board_slug_import :: proc(s: string) -> bool {
+	if len(s) == 0 || len(s) > 80 {
+		return false
+	}
+	if s == "." || s[0] == '.' || s[len(s) - 1] == '.' || strings.contains(s, "..") {
+		return false
+	}
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+@(private="file")
+has_non_newline_control_bytes :: proc(s: string) -> bool {
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		if ch == 0x7F || (ch < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') {
+			return true
+		}
+	}
+	return false
+}
+
+@(private="file")
 is_safe_import_job_source :: proc(kind: model.Job_Source_Kind, raw: string) -> bool {
 	t := strings.trim_space(raw)
 	if len(t) == 0 || len(t) > 1024 || sys.has_control_bytes(t) {
@@ -603,11 +655,10 @@ is_safe_import_job_source :: proc(kind: model.Job_Source_Kind, raw: string) -> b
 	switch kind {
 	case .Careers_URL, .RSS_Blog:
 		return sys.validate_external_url(t)
-	case .Ashby, .Greenhouse, .Lever:
-		if len(t) > 120 || sys.has_dotdot_segment(t) || strings.index_byte(t, '/') >= 0 || strings.index_byte(t, '\\') >= 0 {
-			return false
-		}
-		return true
+	case .Ashby, .Greenhouse, .Lever, .SmartRecruiters, .Workable:
+		return is_valid_board_slug_import(t)
+	case .Recruitee, .Pinpoint:
+		return is_valid_dns_label(t)
 	case .HN_Algolia:
 		return len(t) <= 256
 	}
@@ -622,7 +673,7 @@ encode_workspace_json :: proc(
 	strings.builder_init_len_cap(&sb, 0, len(snap.roles) * 512 + 1024, allocator)
 	strings.write_byte(&sb, '{')
 	jnet.json_write_string_field(&sb, "format", EXPORT_JSON_VERSION, false)
-	jnet.json_write_int_field(&sb, "schema_version", i64(snap.schema_version if snap.schema_version > 0 else 5), true)
+	jnet.json_write_int_field(&sb, "schema_version", i64(snap.schema_version if snap.schema_version > 0 else 7), true)
 	jnet.json_write_string_field(&sb, "exported_at", snap.exported_at, true)
 
 	strings.write_string(&sb, `,"profile":{`)
@@ -633,6 +684,10 @@ encode_workspace_json :: proc(
 	jnet.json_write_string_field(&sb, "monogram", snap.profile.monogram, true)
 	jnet.json_write_string_field(&sb, "subtitle", snap.profile.subtitle, true)
 	jnet.json_write_string_field(&sb, "agent_instructions", snap.profile.agent_instructions, true)
+	jnet.json_write_string_field(&sb, "target_role", snap.profile.target_role, true)
+	jnet.json_write_string_field(&sb, "target_location", snap.profile.target_location, true)
+	jnet.json_write_string_field(&sb, "target_min_comp", snap.profile.target_min_comp, true)
+	jnet.json_write_string_field(&sb, "base_cover_letter_path", snap.profile.base_cover_letter_path, true)
 	jnet.json_write_int_field(&sb, "quote_idx", i64(snap.profile.quote_idx), true)
 	strings.write_byte(&sb, '}')
 
@@ -789,6 +844,39 @@ encode_workspace_json :: proc(
 			strings.write_byte(&sb, '}')
 		}
 		strings.write_byte(&sb, ']')
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_byte(&sb, ']')
+
+	strings.write_string(&sb, `,"discovery_leads":[`)
+	for dl, di in snap.discovery_leads {
+		if di > 0 { strings.write_byte(&sb, ',') }
+		strings.write_byte(&sb, '{')
+		jnet.json_write_string_field(&sb, "lead_key", dl.lead_key, false)
+		jnet.json_write_string_field(&sb, "channel", dl.channel, true)
+		jnet.json_write_string_field(&sb, "source", dl.source, true)
+		jnet.json_write_string_field(&sb, "title", dl.title, true)
+		jnet.json_write_string_field(&sb, "url", dl.url, true)
+		jnet.json_write_string_field(&sb, "summary", dl.summary, true)
+		jnet.json_write_string_field(&sb, "companies_mentioned", dl.companies_mentioned, true)
+		jnet.json_write_string_field(&sb, "checked_at", dl.checked_at, true)
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_byte(&sb, ']')
+
+	strings.write_string(&sb, `,"discovery_memory":[`)
+	for dm, mi in snap.discovery_memory {
+		if mi > 0 { strings.write_byte(&sb, ',') }
+		strings.write_byte(&sb, '{')
+		jnet.json_write_string_field(&sb, "canonical_key", dm.canonical_key, false)
+		jnet.json_write_string_field(&sb, "company", dm.company, true)
+		jnet.json_write_string_field(&sb, "title", dm.title, true)
+		jnet.json_write_string_field(&sb, "url", dm.url, true)
+		jnet.json_write_string_field(&sb, "status", model.discovery_memory_status_label(dm.status), true)
+		jnet.json_write_string_field(&sb, "reason", dm.reason, true)
+		jnet.json_write_string_field(&sb, "recheck_after", dm.recheck_after, true)
+		jnet.json_write_string_field(&sb, "evaluated_at", dm.evaluated_at, true)
+		jnet.json_write_string_field(&sb, "created_at", dm.created_at, true)
 		strings.write_byte(&sb, '}')
 	}
 	strings.write_string(&sb, "]}")
@@ -1033,6 +1121,8 @@ decode_workspace_json :: proc(
 	sources := make([dynamic]model.Job_Source, 0, 0, allocator)
 	blocklist := make([dynamic]model.Blocklist_Rule, 0, 0, allocator)
 	roles := make([dynamic]model.Role_Snapshot_Entry, 0, 0, allocator)
+	discovery_leads := make([dynamic]model.Discovery_Lead, 0, 0, allocator)
+	discovery_memory := make([dynamic]model.Discovery_Memory_Entry, 0, 0, allocator)
 
 	cleanup := true
 	defer if cleanup {
@@ -1044,10 +1134,16 @@ decode_workspace_json :: proc(
 		delete(blocklist)
 		for i in 0 ..< len(roles) { model.destroy_role_snapshot_entry(&roles[i], allocator) }
 		delete(roles)
+		for i in 0 ..< len(discovery_leads) { model.destroy_discovery_lead(&discovery_leads[i], allocator) }
+		delete(discovery_leads)
+		for i in 0 ..< len(discovery_memory) { model.destroy_discovery_memory_entry(&discovery_memory[i], allocator) }
+		delete(discovery_memory)
 		snap.resumes = nil
 		snap.job_sources = nil
 		snap.blocklist_rules = nil
 		snap.roles = nil
+		snap.discovery_leads = nil
+		snap.discovery_memory = nil
 		model.destroy_workspace_snapshot(&snap, allocator)
 	}
 
@@ -1086,6 +1182,26 @@ decode_workspace_json :: proc(
 					if !read_owned_str_field(&sc, &snap.profile.agent_instructions, allocator) { return {}, strings.clone("Invalid agent_instructions", allocator), false }
 					if len(snap.profile.agent_instructions) > 8192 {
 						return {}, strings.clone("agent_instructions exceeds 8192 byte limit", allocator), false
+					}
+				case "target_role":
+					if !read_owned_str_field(&sc, &snap.profile.target_role, allocator) { return {}, strings.clone("Invalid target_role", allocator), false }
+					if len(snap.profile.target_role) > 256 || sys.has_control_bytes(snap.profile.target_role) {
+						return {}, strings.clone("Invalid target_role length or characters", allocator), false
+					}
+				case "target_location":
+					if !read_owned_str_field(&sc, &snap.profile.target_location, allocator) { return {}, strings.clone("Invalid target_location", allocator), false }
+					if len(snap.profile.target_location) > 256 || sys.has_control_bytes(snap.profile.target_location) {
+						return {}, strings.clone("Invalid target_location length or characters", allocator), false
+					}
+				case "target_min_comp":
+					if !read_owned_str_field(&sc, &snap.profile.target_min_comp, allocator) { return {}, strings.clone("Invalid target_min_comp", allocator), false }
+					if len(snap.profile.target_min_comp) > 256 || sys.has_control_bytes(snap.profile.target_min_comp) {
+						return {}, strings.clone("Invalid target_min_comp length or characters", allocator), false
+					}
+				case "base_cover_letter_path":
+					if !read_owned_str_field(&sc, &snap.profile.base_cover_letter_path, allocator) { return {}, strings.clone("Invalid base_cover_letter_path", allocator), false }
+					if !is_safe_import_file_path(snap.profile.base_cover_letter_path) {
+						return {}, strings.clone("Unsafe path traversal in profile base_cover_letter_path", allocator), false
 					}
 				case "quote_idx":          if v, vok := jnet.json_read_i64(&sc); vok { snap.profile.quote_idx = int(v) } else { return {}, strings.clone("Invalid quote_idx", allocator), false }
 				case:                if !jnet.json_skip_value(&sc) { return {}, strings.clone("Malformed profile field", allocator), false }
@@ -1231,6 +1347,108 @@ decode_workspace_json :: proc(
 				}
 				append(&roles, entry)
 			}
+		case "discovery_leads":
+			if !jnet.json_expect_byte(&sc, '[') { return {}, strings.clone("Invalid discovery_leads array", allocator), false }
+			fdl := true
+			for jnet.json_array_next(&sc, &fdl) {
+				if len(discovery_leads) >= MAX_JSON_IMPORT_LEADS {
+					return {}, strings.clone("JSON export exceeds maximum discovery leads count", allocator), false
+				}
+				if !jnet.json_expect_byte(&sc, '{') { return {}, strings.clone("Invalid discovery lead object", allocator), false }
+				dl: model.Discovery_Lead
+				fdlo := true
+				for dk, dh := jnet.json_object_next(&sc, &fdlo, context.temp_allocator); dh; dk, dh = jnet.json_object_next(&sc, &fdlo, context.temp_allocator) {
+					switch dk {
+					case "lead_key":            if !read_owned_str_field(&sc, &dl.lead_key, allocator) { model.destroy_discovery_lead(&dl, allocator); return {}, strings.clone("Invalid discovery lead_key", allocator), false }
+					case "channel":             if !read_owned_str_field(&sc, &dl.channel, allocator) { model.destroy_discovery_lead(&dl, allocator); return {}, strings.clone("Invalid discovery lead channel", allocator), false }
+					case "source":              if !read_owned_str_field(&sc, &dl.source, allocator) { model.destroy_discovery_lead(&dl, allocator); return {}, strings.clone("Invalid discovery lead source", allocator), false }
+					case "title":               if !read_owned_str_field(&sc, &dl.title, allocator) { model.destroy_discovery_lead(&dl, allocator); return {}, strings.clone("Invalid discovery lead title", allocator), false }
+					case "url":                 if !read_owned_str_field(&sc, &dl.url, allocator) { model.destroy_discovery_lead(&dl, allocator); return {}, strings.clone("Invalid discovery lead url", allocator), false }
+					case "summary":             if !read_owned_str_field(&sc, &dl.summary, allocator) { model.destroy_discovery_lead(&dl, allocator); return {}, strings.clone("Invalid discovery lead summary", allocator), false }
+					case "companies_mentioned": if !read_owned_str_field(&sc, &dl.companies_mentioned, allocator) { model.destroy_discovery_lead(&dl, allocator); return {}, strings.clone("Invalid discovery lead companies_mentioned", allocator), false }
+					case "checked_at":          if !read_owned_str_field(&sc, &dl.checked_at, allocator) { model.destroy_discovery_lead(&dl, allocator); return {}, strings.clone("Invalid discovery lead checked_at", allocator), false }
+					case:                       if !jnet.json_skip_value(&sc) { model.destroy_discovery_lead(&dl, allocator); return {}, strings.clone("Malformed discovery lead field", allocator), false }
+					}
+				}
+				if len(dl.lead_key) > 1024 || len(dl.channel) > 128 || len(dl.source) > 256 || len(dl.title) > 512 || len(dl.url) > 2048 || len(dl.summary) > 4096 || len(dl.companies_mentioned) > 2048 || len(dl.checked_at) > 64 {
+					model.destroy_discovery_lead(&dl, allocator)
+					return {}, strings.clone("Discovery lead field exceeds maximum length", allocator), false
+				}
+				if sys.has_control_bytes(dl.lead_key) || sys.has_control_bytes(dl.channel) || sys.has_control_bytes(dl.source) || sys.has_control_bytes(dl.title) || sys.has_control_bytes(dl.url) || sys.has_control_bytes(dl.checked_at) || has_non_newline_control_bytes(dl.summary) || has_non_newline_control_bytes(dl.companies_mentioned) {
+					model.destroy_discovery_lead(&dl, allocator)
+					return {}, strings.clone("Invalid control characters in discovery lead", allocator), false
+				}
+				if len(strings.trim_space(dl.url)) > 0 {
+					if !sys.validate_external_url(strings.trim_space(dl.url)) {
+						model.destroy_discovery_lead(&dl, allocator)
+						return {}, strings.clone("Invalid URL in discovery lead", allocator), false
+					}
+					canon := model.canonicalize_job_url(dl.url, allocator)
+					delete(dl.url, allocator)
+					dl.url = canon
+				}
+				append(&discovery_leads, dl)
+			}
+		case "discovery_memory":
+			if !jnet.json_expect_byte(&sc, '[') { return {}, strings.clone("Invalid discovery_memory array", allocator), false }
+			fdm := true
+			for jnet.json_array_next(&sc, &fdm) {
+				if len(discovery_memory) >= MAX_JSON_IMPORT_MEMORY {
+					return {}, strings.clone("JSON export exceeds maximum discovery memory count", allocator), false
+				}
+				if !jnet.json_expect_byte(&sc, '{') { return {}, strings.clone("Invalid discovery memory object", allocator), false }
+				dm: model.Discovery_Memory_Entry
+				has_status := false
+				fdmo := true
+				for mk, mh := jnet.json_object_next(&sc, &fdmo, context.temp_allocator); mh; mk, mh = jnet.json_object_next(&sc, &fdmo, context.temp_allocator) {
+					switch mk {
+					case "canonical_key": if !read_owned_str_field(&sc, &dm.canonical_key, allocator) { model.destroy_discovery_memory_entry(&dm, allocator); return {}, strings.clone("Invalid discovery memory canonical_key", allocator), false }
+					case "company":       if !read_owned_str_field(&sc, &dm.company, allocator) { model.destroy_discovery_memory_entry(&dm, allocator); return {}, strings.clone("Invalid discovery memory company", allocator), false }
+					case "title":         if !read_owned_str_field(&sc, &dm.title, allocator) { model.destroy_discovery_memory_entry(&dm, allocator); return {}, strings.clone("Invalid discovery memory title", allocator), false }
+					case "url":           if !read_owned_str_field(&sc, &dm.url, allocator) { model.destroy_discovery_memory_entry(&dm, allocator); return {}, strings.clone("Invalid discovery memory url", allocator), false }
+					case "status":
+						if s, sok := jnet.json_read_string(&sc, context.temp_allocator); sok {
+							parsed_st, st_ok := model.discovery_memory_status_from_label(s)
+							if !st_ok {
+								model.destroy_discovery_memory_entry(&dm, allocator)
+								return {}, strings.clone("Invalid discovery memory status", allocator), false
+							}
+							dm.status = parsed_st
+							has_status = true
+						} else {
+							model.destroy_discovery_memory_entry(&dm, allocator)
+							return {}, strings.clone("Invalid discovery memory status", allocator), false
+						}
+					case "reason":        if !read_owned_str_field(&sc, &dm.reason, allocator) { model.destroy_discovery_memory_entry(&dm, allocator); return {}, strings.clone("Invalid discovery memory reason", allocator), false }
+					case "recheck_after": if !read_owned_str_field(&sc, &dm.recheck_after, allocator) { model.destroy_discovery_memory_entry(&dm, allocator); return {}, strings.clone("Invalid discovery memory recheck_after", allocator), false }
+					case "evaluated_at":  if !read_owned_str_field(&sc, &dm.evaluated_at, allocator) { model.destroy_discovery_memory_entry(&dm, allocator); return {}, strings.clone("Invalid discovery memory evaluated_at", allocator), false }
+					case "created_at":    if !read_owned_str_field(&sc, &dm.created_at, allocator) { model.destroy_discovery_memory_entry(&dm, allocator); return {}, strings.clone("Invalid discovery memory created_at", allocator), false }
+					case:                 if !jnet.json_skip_value(&sc) { model.destroy_discovery_memory_entry(&dm, allocator); return {}, strings.clone("Malformed discovery memory field", allocator), false }
+					}
+				}
+				if !has_status {
+					model.destroy_discovery_memory_entry(&dm, allocator)
+					return {}, strings.clone("Discovery memory entry missing status", allocator), false
+				}
+				if len(dm.canonical_key) > 1024 || len(dm.company) > 256 || len(dm.title) > 512 || len(dm.url) > 2048 || len(dm.reason) > 2048 || len(dm.recheck_after) > 64 || len(dm.evaluated_at) > 64 || len(dm.created_at) > 64 {
+					model.destroy_discovery_memory_entry(&dm, allocator)
+					return {}, strings.clone("Discovery memory field exceeds maximum length", allocator), false
+				}
+				if sys.has_control_bytes(dm.canonical_key) || sys.has_control_bytes(dm.company) || sys.has_control_bytes(dm.title) || sys.has_control_bytes(dm.url) || sys.has_control_bytes(dm.recheck_after) || sys.has_control_bytes(dm.evaluated_at) || sys.has_control_bytes(dm.created_at) || has_non_newline_control_bytes(dm.reason) {
+					model.destroy_discovery_memory_entry(&dm, allocator)
+					return {}, strings.clone("Invalid control characters in discovery memory entry", allocator), false
+				}
+				if len(strings.trim_space(dm.url)) > 0 {
+					if !sys.validate_external_url(strings.trim_space(dm.url)) {
+						model.destroy_discovery_memory_entry(&dm, allocator)
+						return {}, strings.clone("Invalid URL in discovery memory entry", allocator), false
+					}
+					canon := model.canonicalize_job_url(dm.url, allocator)
+					delete(dm.url, allocator)
+					dm.url = canon
+				}
+				append(&discovery_memory, dm)
+			}
 		case:
 			if !jnet.json_skip_value(&sc) {
 				return {}, strings.clone("Malformed root JSON field", allocator), false
@@ -1249,6 +1467,8 @@ decode_workspace_json :: proc(
 	if len(sources) > 0 { snap.job_sources = sources[:] } else { delete(sources) }
 	if len(blocklist) > 0 { snap.blocklist_rules = blocklist[:] } else { delete(blocklist) }
 	if len(roles) > 0 { snap.roles = roles[:] } else { delete(roles) }
+	if len(discovery_leads) > 0 { snap.discovery_leads = discovery_leads[:] } else { delete(discovery_leads) }
+	if len(discovery_memory) > 0 { snap.discovery_memory = discovery_memory[:] } else { delete(discovery_memory) }
 	cleanup = false
 	return snap, "", true
 }

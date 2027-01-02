@@ -5,11 +5,14 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:time"
+import "core:time/timezone"
 import "jatelo:platform"
 
 File_Pick_Target_Kind :: enum u8 {
 	None,
 	Resume,
+	Base_Cover_Letter,
 	Cover_Letter,
 	Offer_Vault,
 	Import_CSV,
@@ -87,6 +90,58 @@ portable_basename :: proc(path: string) -> string {
 		return trimmed[cut + 1:]
 	}
 	return trimmed
+}
+
+shortcut_mod_k :: proc() -> string {
+	when ODIN_OS == .Darwin {
+		return "Cmd+K"
+	} else {
+		return "Ctrl+K"
+	}
+}
+
+shortcut_mod_shift_v :: proc() -> string {
+	when ODIN_OS == .Darwin {
+		return "Cmd+Shift+V"
+	} else {
+		return "Ctrl+Shift+V"
+	}
+}
+
+local_timezone_info :: proc(allocator := context.temp_allocator) -> (offset_min: int, label: string) {
+	reg, ok := timezone.region_load("local", context.temp_allocator)
+	if !ok || reg == nil {
+		return 0, strings.clone("UTC", allocator)
+	}
+	defer timezone.region_destroy(reg, context.temp_allocator)
+
+	now_t := time.now()
+	utc_dt, utc_ok := time.time_to_datetime(now_t)
+	if !utc_ok {
+		return 0, strings.clone("UTC", allocator)
+	}
+	loc_dt, loc_ok := timezone.datetime_to_tz(utc_dt, reg)
+	if !loc_ok {
+		return 0, strings.clone("UTC", allocator)
+	}
+
+	loc_no_tz := loc_dt
+	loc_no_tz.tz = nil
+	loc_as_utc, t_ok := time.datetime_to_time(loc_no_tz)
+	if !t_ok {
+		return 0, strings.clone("UTC", allocator)
+	}
+
+	diff_sec := time.to_unix_seconds(loc_as_utc) - time.to_unix_seconds(now_t)
+	off_min := clamp(int(diff_sec / 60), -720, 840)
+
+	sn, sn_ok := timezone.shortname(loc_dt)
+	lbl := strings.trim_space(sn) if sn_ok else ""
+	if len(lbl) == 0 {
+		lbl = "UTC"
+	}
+	cloned := strings.clone(lbl, allocator)
+	return off_min, cloned
 }
 
 file_pick_arm :: proc(slot: ^File_Pick_Slot, kind: File_Pick_Target_Kind, profile_id: i64, role_id: i64) -> u64 {

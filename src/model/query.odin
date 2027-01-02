@@ -178,24 +178,51 @@ compute_stage_counts :: proc(roles: []Role) -> Stage_Counts {
 }
 
 @(private="file")
-DEVON_QUOTES := [3]string{
+DEVON_QUOTES := [12]string{
 	"One unhurried conversation beats fifty open tabs.",
-	"The right team values how you think before they ever ask for a slide deck.",
 	"Good roles take a minute to ripen. Start with the one that feels right.",
+	"Closing 14 tabs counts as progress.",
+	"You do not have to answer every recruiter ping before coffee.",
+	"The right team values how you think before they ever ask for a slide deck.",
+	"A calm follow-up beats a frantic midnight application.",
+	"Three strong roles on the counter beat thirty noise listings.",
+	"Read the mandate twice; skip the buzzwords once.",
+	"Protect your afternoon - step away once your top pick is sent.",
+	"Good negotiation starts with knowing your floor before the call.",
+	"A polite pass clears space for the role you actually want.",
+	"Steady beats frantic every single week of a search.",
 }
 
 @(private="file")
-MAYA_QUOTES := [3]string{
+MAYA_QUOTES := [12]string{
 	"Take it easy today - one thoughtful note beats twenty rushed clicks.",
+	"Good roles take a minute to ripen. Start with the one that feels right.",
+	"Closing 14 tabs counts as progress.",
+	"You do not have to answer every recruiter ping before coffee.",
 	"Great executive teams look for calm judgment, and your track record proves it.",
 	"You do not have to chase every listing. Focus on the teams that respect your craft.",
+	"One clear paragraph in a cover letter does more than a page of filler.",
+	"Preparation feels lighter when you practice one question at a time.",
+	"Keep your private notes honest; future you will thank you before final rounds.",
+	"An unhurried offer review catches details a quick yes misses.",
+	"A quiet morning desk is half the work of a good search.",
+	"Quality conversations compound faster than high-volume clicks.",
 }
 
 @(private="file")
-UNIVERSAL_QUOTES := [3]string{
+UNIVERSAL_QUOTES := [12]string{
 	"One calm, well-prepared conversation beats fifty rushed applications.",
+	"Good roles take a minute to ripen. Start with the one that feels right.",
+	"Closing 14 tabs counts as progress.",
+	"You do not have to answer every recruiter ping before coffee.",
 	"Protect your focus today - review the handful of roles that genuinely fit.",
-	"Good roles take a minute to ripen. Move at a steady, deliberate pace.",
+	"Read the real work behind the title before spending an hour tailoring.",
+	"One honest question in an interview reveals more than ten rehearsed answers.",
+	"A clear salary floor keeps every later call grounded.",
+	"Passing on a mismatch is still forward motion.",
+	"Draft when your head is clear, send when the note sounds like you.",
+	"Keep your search on one calm desk instead of twelve scattered sheets.",
+	"Good work takes a minute to land - move at a steady, deliberate pace.",
 }
 
 morning_quotes_for_profile :: proc(slug: string) -> []string {

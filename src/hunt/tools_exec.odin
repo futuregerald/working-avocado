@@ -100,7 +100,7 @@ execute_discovery_tool :: proc(
 	case "search_ats_board":
 		kind_str, kok := extract_json_string_arg(call.arguments_json, "kind", context.temp_allocator)
 		slug, sok := extract_json_string_arg(call.arguments_json, "slug", context.temp_allocator)
-		if !kok || !sok || !validate_board_slug(slug) {
+		if !kok || !sok {
 			return ai.Tool_Result{
 				tool_call_id = strings.clone(call.id, allocator),
 				content      = strings.clone("Invalid kind or board slug", allocator),
@@ -108,16 +108,40 @@ execute_discovery_tool :: proc(
 			}
 		}
 		kind_lower := strings.to_lower(strings.trim_space(kind_str), context.temp_allocator)
+		trimmed_slug := strings.trim_space(slug)
+		if kind_lower == "recruitee" || kind_lower == "pinpoint" {
+			if !validate_subdomain_slug(trimmed_slug) {
+				return ai.Tool_Result{
+					tool_call_id = strings.clone(call.id, allocator),
+					content      = strings.clone("Invalid subdomain board slug", allocator),
+					is_error     = true,
+				}
+			}
+		} else if !validate_board_slug(trimmed_slug) {
+			return ai.Tool_Result{
+				tool_call_id = strings.clone(call.id, allocator),
+				content      = strings.clone("Invalid kind or board slug", allocator),
+				is_error     = true,
+			}
+		}
 		roles: []Discovered_Role
 		err_msg := ""
 		ok := false
 		switch kind_lower {
 		case "ashby":
-			roles, err_msg, ok = fetch_ashby_board(slug, "", opts, context.temp_allocator)
+			roles, err_msg, ok = fetch_ashby_board(trimmed_slug, "", opts, context.temp_allocator)
 		case "greenhouse":
-			roles, err_msg, ok = fetch_greenhouse_board(slug, "", opts, context.temp_allocator)
+			roles, err_msg, ok = fetch_greenhouse_board(trimmed_slug, "", opts, context.temp_allocator)
 		case "lever":
-			roles, err_msg, ok = fetch_lever_board(slug, "", opts, context.temp_allocator)
+			roles, err_msg, ok = fetch_lever_board(trimmed_slug, "", opts, context.temp_allocator)
+		case "smartrecruiters":
+			roles, err_msg, ok = fetch_smartrecruiters_board(trimmed_slug, "", opts, context.temp_allocator)
+		case "workable":
+			roles, err_msg, ok = fetch_workable_board(trimmed_slug, "", opts, context.temp_allocator)
+		case "recruitee":
+			roles, err_msg, ok = fetch_recruitee_board(trimmed_slug, "", opts, context.temp_allocator)
+		case "pinpoint":
+			roles, err_msg, ok = fetch_pinpoint_board(trimmed_slug, "", opts, context.temp_allocator)
 		case:
 			return ai.Tool_Result{
 				tool_call_id = strings.clone(call.id, allocator),
@@ -177,7 +201,7 @@ execute_discovery_tool :: proc(
 			}
 		}
 		jd, _, err_msg, ok := fetch_and_parse_jd(url, opts, context.temp_allocator)
-		if !ok {
+		if !ok && !jd.captcha_detected && !jd.needs_browser && !jd.is_closed {
 			return ai.Tool_Result{
 				tool_call_id = strings.clone(call.id, allocator),
 				content      = strings.clone(err_msg if len(err_msg) > 0 else "Failed to fetch job description", allocator),
@@ -189,6 +213,19 @@ execute_discovery_tool :: proc(
 		fmt.sbprintf(&sb, "Title: %s\nCompany: %s\nWork Mode: %s\n", jd.title, jd.company, model.work_mode_label(jd.work_mode))
 		if len(jd.comp_display) > 0 {
 			fmt.sbprintf(&sb, "Comp: %s\n", jd.comp_display)
+		}
+		if len(jd.detected_platform) > 0 {
+			fmt.sbprintf(&sb, "Platform: %s\n", jd.detected_platform)
+		}
+		if len(jd.extraction_method) > 0 {
+			fmt.sbprintf(&sb, "Extraction: %s\n", jd.extraction_method)
+		}
+		if len(jd.hybrid_warnings) > 0 {
+			fmt.sbprintf(&sb, "Hybrid/Onsite Warnings: %s\n", jd.hybrid_warnings)
+		}
+		fmt.sbprintf(&sb, "Needs Browser: %v\nCAPTCHA Detected: %v\nClosed: %v\n", jd.needs_browser, jd.captcha_detected, jd.is_closed)
+		if !ok && len(err_msg) > 0 {
+			fmt.sbprintf(&sb, "Status Note: %s\n", err_msg)
 		}
 		if len(jd.mandate) > 0 {
 			fmt.sbprintf(&sb, "\nMandate:\n%s\n", jd.mandate)

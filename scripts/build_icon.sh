@@ -5,6 +5,12 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ICON_DIR="$ROOT_DIR/assets/icon"
 MASTER_PNG="$ICON_DIR/app_icon.png"
 
+mkdir -p "$ICON_DIR"
+
+if command -v swift >/dev/null 2>&1 && [[ -f "$ROOT_DIR/scripts/render_icon.swift" ]]; then
+  swift "$ROOT_DIR/scripts/render_icon.swift" "$MASTER_PNG"
+fi
+
 if [[ ! -f "$MASTER_PNG" ]]; then
   echo "ERROR: Missing master icon at $MASTER_PNG" >&2
   exit 1

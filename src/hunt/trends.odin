@@ -60,17 +60,19 @@ destroy_market_trends :: proc(mt: ^Market_Trends, alloc := context.allocator) {
 }
 
 Link_Check_Result :: struct {
-	role_id:  i64,
-	checked:  bool,
-	is_stale: bool,
-	reason:   string,
+	role_id:            i64,
+	checked:            bool,
+	is_stale:           bool,
+	needs_manual_check: bool,
+	reason:             string,
 }
 
 Stale_Audit_Outcome :: struct {
-	profile_id:    i64,
-	checked_count: int,
-	stale_count:   int,
-	updates:       []model.Stale_Audit_Update,
+	profile_id:         i64,
+	checked_count:      int,
+	stale_count:        int,
+	manual_check_count: int,
+	updates:            []model.Stale_Audit_Update,
 }
 
 destroy_stale_audit_outcome :: proc(o: ^Stale_Audit_Outcome, alloc := context.allocator) {
@@ -318,23 +320,71 @@ compute_market_trends :: proc(
 	return mt
 }
 
+Audit_Board_Cache_Entry :: struct {
+	ok:        bool,
+	not_found: bool,
+	status:    int,
+	body:      string,
+}
+
+Audit_Board_Cache :: struct {
+	entries:   map[string]Audit_Board_Cache_Entry,
+	allocator: mem.Allocator,
+}
+
+audit_board_cache_init :: proc(c: ^Audit_Board_Cache, allocator := context.temp_allocator) {
+	c.entries = make(map[string]Audit_Board_Cache_Entry, 16, allocator)
+	c.allocator = allocator
+}
+
+audit_board_cache_destroy :: proc(c: ^Audit_Board_Cache) {
+	if c == nil {
+		return
+	}
+	for k, v in c.entries {
+		if len(k) > 0 { delete(k, c.allocator) }
+		if len(v.body) > 0 { delete(v.body, c.allocator) }
+	}
+	delete(c.entries)
+	c.entries = nil
+}
+
 @(private="file")
-detect_closed_posting_copy :: proc(raw_html: string) -> (string, bool) {
+fetch_cached_ats_board :: proc(
+	cache: ^Audit_Board_Cache,
+	cache_key: string,
+	url: string,
+	opts: Fetch_Options,
+) -> Audit_Board_Cache_Entry {
+	if cache != nil {
+		if existing, has := cache.entries[cache_key]; has {
+			return existing
+		}
+	}
+	res := safe_http_get(url, opts, context.temp_allocator)
+	defer destroy_fetch_result(&res, context.temp_allocator)
+	alloc := cache.allocator if cache != nil else context.temp_allocator
+	ent := Audit_Board_Cache_Entry{
+		ok        = res.ok,
+		not_found = res.status_code == 404 || res.status_code == 410,
+		status    = res.status_code,
+		body      = strings.clone(res.body, alloc) if (res.ok && len(res.body) > 0) else "",
+	}
+	if cache != nil {
+		cache.entries[strings.clone(cache_key, alloc)] = ent
+	}
+	return ent
+}
+
+@(private="file")
+detect_closed_posting_copy :: proc(raw_html: string, has_jsonld_jd: bool) -> (string, bool) {
+	if has_jsonld_jd {
+		return "", false
+	}
 	plain, html_title, first_h1 := html_to_structured_text(raw_html, context.temp_allocator)
 	capped := truncate_utf8(plain, MAX_STALE_VISIBLE_BYTES, context.temp_allocator)
-	visible_lower := strings.to_lower(capped, context.temp_allocator)
-
-	closed_phrases := [5]string{
-		"no longer accepting",
-		"job not found",
-		"position has been filled",
-		"posting has closed",
-		"this job is no longer available",
-	}
-	for phrase in closed_phrases {
-		if strings.contains(visible_lower, phrase) {
-			return "Posting closed", true
-		}
+	if detect_closed_job_html(capped, false) {
+		return "Posting closed", true
 	}
 
 	title_h1_lower := strings.to_lower(fmt.tprintf("%s %s", html_title, first_h1), context.temp_allocator)
@@ -343,11 +393,142 @@ detect_closed_posting_copy :: proc(raw_html: string) -> (string, bool) {
 		if strings.contains(title_h1_lower, m) {
 			return "Page not found", true
 		}
-		if len(visible_lower) < 1500 && strings.contains(visible_lower, m) {
-			return "Page not found", true
-		}
 	}
 	return "", false
+}
+
+@(private="file")
+check_ats_link_stale :: proc(
+	role_id: i64,
+	ats: ATS_Posting_Ref,
+	opts: Fetch_Options,
+	cache: ^Audit_Board_Cache,
+	allocator: mem.Allocator,
+) -> (Link_Check_Result, bool) {
+	ats_opts := opts
+	ats_opts.max_bytes = MAX_FETCH_BYTES
+	if ats_opts.timeout_ms <= 0 {
+		ats_opts.timeout_ms = STALE_AUDIT_TIMEOUT_MS
+	}
+
+	#partial switch ats.kind {
+	case .Greenhouse:
+		url := fmt.tprintf("https://boards-api.greenhouse.io/v1/boards/%s/jobs/%s", ats.slug, ats.posting_id)
+		res := safe_http_get(url, ats_opts, context.temp_allocator)
+		defer destroy_fetch_result(&res, context.temp_allocator)
+		if res.ok {
+			return Link_Check_Result{role_id = role_id, checked = true, is_stale = false}, true
+		}
+		if res.status_code == 404 || res.status_code == 410 {
+			return Link_Check_Result{role_id = role_id, checked = true, is_stale = true, reason = strings.clone("Greenhouse posting closed", allocator)}, true
+		}
+		return Link_Check_Result{role_id = role_id, checked = false, is_stale = false, needs_manual_check = res.status_code == 403 || res.status_code == 429}, true
+
+	case .Lever:
+		url := fmt.tprintf("https://api.lever.co/v0/postings/%s/%s?mode=json", ats.slug, ats.posting_id)
+		res := safe_http_get(url, ats_opts, context.temp_allocator)
+		defer destroy_fetch_result(&res, context.temp_allocator)
+		if res.ok {
+			return Link_Check_Result{role_id = role_id, checked = true, is_stale = false}, true
+		}
+		if res.status_code == 404 || res.status_code == 410 {
+			return Link_Check_Result{role_id = role_id, checked = true, is_stale = true, reason = strings.clone("Lever posting closed", allocator)}, true
+		}
+		return Link_Check_Result{role_id = role_id, checked = false, is_stale = false, needs_manual_check = res.status_code == 403 || res.status_code == 429}, true
+
+	case .SmartRecruiters:
+		url := fmt.tprintf("https://api.smartrecruiters.com/v1/companies/%s/postings/%s", ats.slug, ats.posting_id)
+		res := safe_http_get(url, ats_opts, context.temp_allocator)
+		defer destroy_fetch_result(&res, context.temp_allocator)
+		if res.status_code == 404 || res.status_code == 410 {
+			return Link_Check_Result{role_id = role_id, checked = true, is_stale = true, reason = strings.clone("SmartRecruiters posting closed", allocator)}, true
+		}
+		if res.ok {
+			_, inactive, _ := parse_single_smartrecruiters_json(res.body, "", "", context.temp_allocator)
+			if inactive {
+				return Link_Check_Result{role_id = role_id, checked = true, is_stale = true, reason = strings.clone("SmartRecruiters posting inactive", allocator)}, true
+			}
+			return Link_Check_Result{role_id = role_id, checked = true, is_stale = false}, true
+		}
+		return Link_Check_Result{role_id = role_id, checked = false, is_stale = false, needs_manual_check = res.status_code == 403 || res.status_code == 429}, true
+
+	case .Recruitee:
+		if !validate_subdomain_slug(ats.slug) {
+			return Link_Check_Result{role_id = role_id}, false
+		}
+		url := fmt.tprintf("https://%s.recruitee.com/api/offers/%s", ats.slug, ats.posting_id)
+		res := safe_http_get(url, ats_opts, context.temp_allocator)
+		defer destroy_fetch_result(&res, context.temp_allocator)
+		if res.ok {
+			return Link_Check_Result{role_id = role_id, checked = true, is_stale = false}, true
+		}
+		if res.status_code == 404 || res.status_code == 410 {
+			return Link_Check_Result{role_id = role_id, checked = true, is_stale = true, reason = strings.clone("Recruitee offer closed", allocator)}, true
+		}
+		return Link_Check_Result{role_id = role_id, checked = false, is_stale = false, needs_manual_check = res.status_code == 403 || res.status_code == 429}, true
+
+	case .Ashby:
+		ck := fmt.tprintf("ashby:%s", ats.slug)
+		url := fmt.tprintf("https://api.ashbyhq.com/posting-api/job-board/%s", ats.slug)
+		ent := fetch_cached_ats_board(cache, ck, url, ats_opts)
+		if ent.not_found {
+			return Link_Check_Result{role_id = role_id, checked = true, is_stale = true, reason = strings.clone("Ashby board closed", allocator)}, true
+		}
+		if !ent.ok {
+			return Link_Check_Result{role_id = role_id, checked = false, is_stale = false, needs_manual_check = ent.status == 403 || ent.status == 429}, true
+		}
+		roles, pok := parse_ashby_json(ent.body, "", context.temp_allocator)
+		if !pok {
+			return Link_Check_Result{role_id = role_id, checked = false, is_stale = false}, true
+		}
+		for dr in roles {
+			if ats_role_matches_posting(dr.apply_url, ats) {
+				return Link_Check_Result{role_id = role_id, checked = true, is_stale = false}, true
+			}
+		}
+		return Link_Check_Result{role_id = role_id, checked = true, is_stale = true, reason = strings.clone("Ashby posting no longer listed", allocator)}, true
+
+	case .Pinpoint:
+		if !validate_subdomain_slug(ats.slug) {
+			return Link_Check_Result{role_id = role_id}, false
+		}
+		ck := fmt.tprintf("pinpoint:%s", ats.slug)
+		url := fmt.tprintf("https://%s.pinpointhq.com/postings.json", ats.slug)
+		ent := fetch_cached_ats_board(cache, ck, url, ats_opts)
+		if ent.not_found {
+			return Link_Check_Result{role_id = role_id, checked = true, is_stale = true, reason = strings.clone("Pinpoint board closed", allocator)}, true
+		}
+		if !ent.ok {
+			return Link_Check_Result{role_id = role_id, checked = false, is_stale = false, needs_manual_check = ent.status == 403 || ent.status == 429}, true
+		}
+		roles, pok := parse_pinpoint_json(ent.body, "", ats.slug, context.temp_allocator)
+		if !pok {
+			return Link_Check_Result{role_id = role_id, checked = false, is_stale = false}, true
+		}
+		for dr in roles {
+			if ats_role_matches_posting(dr.apply_url, ats) {
+				return Link_Check_Result{role_id = role_id, checked = true, is_stale = false}, true
+			}
+		}
+		return Link_Check_Result{role_id = role_id, checked = true, is_stale = true, reason = strings.clone("Pinpoint posting no longer listed", allocator)}, true
+
+	case .Workable:
+		ck := fmt.tprintf("workable:%s", ats.slug)
+		url := fmt.tprintf("https://apply.workable.com/api/v1/widget/accounts/%s", ats.slug)
+		ent := fetch_cached_ats_board(cache, ck, url, ats_opts)
+		if ent.ok {
+			roles, pok := parse_workable_json(ent.body, "", ats.slug, context.temp_allocator)
+			if pok {
+				for dr in roles {
+					if ats_role_matches_posting(dr.apply_url, ats) {
+						return Link_Check_Result{role_id = role_id, checked = true, is_stale = false}, true
+					}
+				}
+			}
+		}
+		return Link_Check_Result{role_id = role_id}, false
+	}
+	return Link_Check_Result{role_id = role_id}, false
 }
 
 check_single_link_stale :: proc(
@@ -355,10 +536,18 @@ check_single_link_stale :: proc(
 	apply_url: string,
 	opts: Fetch_Options,
 	allocator := context.allocator,
+	cache: ^Audit_Board_Cache = nil,
 ) -> Link_Check_Result {
 	trimmed := strings.trim_space(apply_url)
 	if len(trimmed) == 0 {
 		return Link_Check_Result{role_id = role_id, checked = false, is_stale = false}
+	}
+
+	ats := parse_ats_posting_url(trimmed, context.temp_allocator)
+	if ats.matched {
+		if ats_res, handled := check_ats_link_stale(role_id, ats, opts, cache, allocator); handled {
+			return ats_res
+		}
 	}
 
 	eff_opts := opts
@@ -382,6 +571,14 @@ check_single_link_stale :: proc(
 			checked  = true,
 			is_stale = true,
 			reason   = strings.clone("HTTP 410 Gone", allocator),
+		}
+	}
+	if head_res.status_code == 403 || head_res.status_code == 429 {
+		return Link_Check_Result{
+			role_id            = role_id,
+			checked            = false,
+			is_stale           = false,
+			needs_manual_check = true,
 		}
 	}
 
@@ -410,11 +607,38 @@ check_single_link_stale :: proc(
 			reason   = strings.clone("HTTP 410 Gone", allocator),
 		}
 	}
+	if get_res.status_code == 403 || get_res.status_code == 429 {
+		return Link_Check_Result{
+			role_id            = role_id,
+			checked            = false,
+			is_stale           = false,
+			needs_manual_check = true,
+		}
+	}
 	if !get_res.ok {
-		return Link_Check_Result{role_id = role_id, checked = false, is_stale = false}
+		plain_err, title_err, _ := html_to_structured_text(get_res.body, context.temp_allocator)
+		is_cap := detect_captcha_html(get_res.body, plain_err, title_err, false)
+		return Link_Check_Result{
+			role_id            = role_id,
+			checked            = false,
+			is_stale           = false,
+			needs_manual_check = is_cap,
+		}
 	}
 
-	if reason, closed := detect_closed_posting_copy(get_res.body); closed {
+	jp := extract_jsonld_job_posting(get_res.body, context.temp_allocator)
+	has_jsonld_jd := jp.found && len(jp.description) > 0
+	plain, html_title, _ := html_to_structured_text(get_res.body, context.temp_allocator)
+	if detect_captcha_html(get_res.body, plain, html_title, has_jsonld_jd) {
+		return Link_Check_Result{
+			role_id            = role_id,
+			checked            = false,
+			is_stale           = false,
+			needs_manual_check = true,
+		}
+	}
+
+	if reason, closed := detect_closed_posting_copy(get_res.body, has_jsonld_jd); closed {
 		return Link_Check_Result{
 			role_id  = role_id,
 			checked  = true,
@@ -430,10 +654,15 @@ audit_stale_links :: proc(
 	opts: Fetch_Options,
 	progress_checked: ^int = nil,
 	allocator := context.allocator,
+	out_manual_check: ^int = nil,
 ) -> []model.Stale_Audit_Update {
 	if len(roles) == 0 {
 		return nil
 	}
+	cache: Audit_Board_Cache
+	audit_board_cache_init(&cache, context.temp_allocator)
+	defer audit_board_cache_destroy(&cache)
+
 	out := make([dynamic]model.Stale_Audit_Update, 0, len(roles), allocator)
 	for r in roles {
 		if opts.cancel_flag != nil && sync.atomic_load(opts.cancel_flag) {
@@ -445,9 +674,12 @@ audit_stale_links :: proc(
 			}
 			continue
 		}
-		res := check_single_link_stale(r.id, r.apply_url, opts, allocator)
+		res := check_single_link_stale(r.id, r.apply_url, opts, allocator, &cache)
 		if progress_checked != nil {
 			sync.atomic_add(progress_checked, 1)
+		}
+		if res.needs_manual_check && out_manual_check != nil {
+			out_manual_check^ += 1
 		}
 		if res.checked {
 			append(&out, model.Stale_Audit_Update{
@@ -458,6 +690,10 @@ audit_stale_links :: proc(
 		} else if len(res.reason) > 0 {
 			delete(res.reason, allocator)
 		}
+	}
+	if len(out) == 0 {
+		delete(out)
+		return nil
 	}
 	return out[:]
 }

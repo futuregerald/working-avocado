@@ -6,6 +6,7 @@ import "jatelo:render"
 import "jatelo:scene"
 import "jatelo:ui"
 import "../model"
+import "../sys"
 
 @(private="file")
 on_open_palette :: proc(user: rawptr) {
@@ -65,9 +66,7 @@ on_open_shortcuts :: proc(user: rawptr) {
 @(private="file")
 on_wordmark_click :: proc(user: rawptr) {
 	st := cast(^App_State)user
-	st.view = .Workbench
-	st.filter.stage = nil
-	app_state_recompute_visible_roles(st)
+	st.view = .Home
 }
 
 @(private="file")
@@ -138,12 +137,12 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 	search_bdr := p.border if p.is_dark else p.ink
 	chip_bg := p.bg_muted if p.is_dark else p.bg_subtle
 	chip_bdr := p.border if p.is_dark else p.line
-	search_face := ui.pressable(
+	search_trigger := ui.pressable(
 		ui.icon_view(&fc.sctx, .Search, size = 14, color = p.fg_mute),
 		ui.text(search_lbl, st = ui.Style{font_size = ty.compact_button_label, color = p.fg_mute, font_id = fnt_semi}),
 		ui.flex_spacer(),
 		scene.row(
-			scene.text("Ctrl+K", size = 10.5, color = p.fg2, font = fnt_bold),
+			scene.text(sys.shortcut_mod_k(), size = 11.0, color = p.fg2, font = fnt_bold),
 			padding      = scene.pad_xy(6, 2),
 			bg           = chip_bg,
 			radius       = 5,
@@ -155,13 +154,13 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 		direction      = .Row,
 		st             = ui.Style{
 			width         = search_w,
-			height        = f32(32),
+			height        = f32(36),
 			padding_x     = f32(10),
 			gap           = f32(8),
 			align_items   = .Center,
 			background    = search_bg,
-			border_radius = f32(9),
-			border_width  = f32(1.5),
+			border_radius = f32(10),
+			border_width  = f32(1),
 			border_color  = search_bdr,
 		},
 		hover_style    = ui.Style{background = p.bg_subtle},
@@ -170,16 +169,6 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 		key            = "hdr-cmd-trigger",
 		burst_on_click = true,
 	)
-	search_trigger := scene.col(
-		search_face,
-		scene.spacer(3),
-		width        = search_w,
-		bg           = p.lip,
-		radius       = 9,
-		border_width = 1 if p.is_dark else 0,
-		border_color = p.border if p.is_dark else render.Color{},
-		cross_align  = .Stretch,
-	)
 
 	view_opts := [2]cav.Segmented_Tab_Option{
 		{label = "List"},
@@ -187,33 +176,43 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 	}
 	view_idx := 1 if st.view == .Kanban else 0
 
-	trailing := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
-	append(&trailing, cav.button(cav.Button_Props{
+	trailing_controls := make([dynamic]ui.Node, 0, 3, context.temp_allocator)
+	append(&trailing_controls, wa_button(cav.Button_Props{
 		key       = "hdr-add-role-btn",
-		label     = "+ Add Role",
+		label     = "Add Role",
+		icon      = .Plus,
 		variant   = .Secondary,
-		size      = .Compact,
+		size      = .Default,
 		on_header = true,
 		on_click  = ui.call(on_open_add_role, st),
 	}))
-	append(&trailing, cav.segmented_tabs(cav.Segmented_Tabs_Props{
+	append(&trailing_controls, cav.segmented_tabs(cav.Segmented_Tabs_Props{
 		key       = "hdr-view-seg",
 		options   = view_opts[:],
 		active    = view_idx,
 		on_change = ui.Int_Binding{on_change = on_header_view_seg, user = st},
-		height    = 32,
+		height    = 36,
 		min_tab_w = 56,
-		on_header = true,
+		on_header = false,
+		st        = ui.Style{
+			border_width  = f32(1),
+			border_color  = search_bdr,
+			border_radius = f32(11),
+		},
 	}))
-	append(&trailing, cav.button(cav.Button_Props{
-		key       = "hdr-ask-btn",
-		label     = "Ask Avocado",
-		icon      = .Sparkles,
-		variant   = .Ink,
-		size      = .Compact,
-		on_header = true,
-		on_click  = ui.call(on_toggle_ask_drawer, st),
+	append(&trailing_controls, wa_button(cav.Button_Props{
+		key        = "hdr-ask-btn",
+		label      = "Ask Avocado",
+		icon       = .Sparkles,
+		variant    = .Ink,
+		size       = .Default,
+		lip_height = f32(0),
+		on_header  = true,
+		on_click   = ui.call(on_toggle_ask_drawer, st),
 	}))
+	trailing_group := [1]ui.Node{
+		ui.row(..trailing_controls[:], st = ui.Style{gap = f32(10), align_items = .Center}),
+	}
 
 	return cav.header(cav.Header_Props{
 		key      = "wa-header",
@@ -225,7 +224,7 @@ build_top_header :: proc(st: ^App_State) -> ui.Node {
 			key           = "wa-wordmark",
 		}),
 		search   = search_trigger if len(st.profiles) > 0 else nil,
-		trailing = trailing[:] if len(st.profiles) > 0 else nil,
+		trailing = trailing_group[:] if len(st.profiles) > 0 else nil,
 	})
 }
 
@@ -311,7 +310,7 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 	fnt_semi := cav.resolve_font_semibold(r, th.fonts)
 	counts := model.compute_stage_counts(st.roles[:])
 
-	parts := make([dynamic]ui.Node, 0, 14, context.temp_allocator)
+	parts := make([dynamic]ui.Node, 0, 16, context.temp_allocator)
 
 	if len(st.profiles) >= 2 {
 		prof, _ := active_profile(st)
@@ -352,7 +351,20 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 		append(&parts, prof_card)
 	}
 
-	append(&parts, ui.text("YOUR DESK", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6), padding_x = f32(6)}))
+	append(&parts, ui.text("YOUR DESK", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6), padding_x = f32(6)}))
+
+	nav_home := new(Nav_Click_Ctx, context.temp_allocator)
+	nav_home^ = Nav_Click_Ctx{st = st, view = .Home}
+	append(&parts, rail_row_item(
+		"nav-home",
+		"Home",
+		-1,
+		st.view == .Home || (st.view == .Workbench && len(st.roles) == 0),
+		{},
+		false,
+		.Grid,
+		ui.call(on_rail_nav_click, nav_home),
+	))
 
 	nav_picks := new(Nav_Click_Ctx, context.temp_allocator)
 	nav_picks^ = Nav_Click_Ctx{st = st, view = .Workbench}
@@ -361,7 +373,7 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 		"rail-nav-picks",
 		"Today's Picks",
 		counts.total,
-		(st.view == .Workbench || st.view == .Kanban) && !has_stage_filter,
+		(st.view == .Workbench || st.view == .Kanban) && !has_stage_filter && len(st.roles) > 0,
 		{},
 		false,
 		.Sparkles,
@@ -415,7 +427,7 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 	))
 
 	append(&parts, scene.spacer(6))
-	append(&parts, ui.text("WHERE THINGS STAND", st = ui.Style{font_size = 10.5, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6), padding_x = f32(6)}))
+	append(&parts, ui.text("WHERE THINGS STAND", st = ui.Style{font_size = 11.0, font_id = fnt_bold, color = p.fg_mute, letter_spacing = f32(0.6), padding_x = f32(6)}))
 
 	stage_defs := [4]struct {
 		key:   string,
@@ -495,6 +507,18 @@ build_left_rail :: proc(st: ^App_State, rail_w: f32) -> ui.Node {
 		st = ui.Style{gap = f32(6), align_items = .Center},
 	)
 	append(&parts, footer_row)
+
+	ver_txt := model.app_version_display(context.temp_allocator)
+	ver_node, _ := scene.zone(
+		&fc.sctx,
+		ui.row(
+			ui.text(ver_txt, st = ui.Style{font_size = 11.0, color = p.fg_mute}),
+			ui.flex_spacer(),
+			st = ui.Style{padding_x = f32(6), padding_top = f32(2), align_items = .Center},
+		),
+		ui.scoped_id("rail-version-label") | scene.WIDGET_ID_EXPLICIT_BIT,
+	)
+	append(&parts, ver_node)
 
 	return ui.row(
 		scene.col(

@@ -527,3 +527,95 @@ test_v5_plaintext_migration_and_encrypted_profile_creation :: proc(t: ^testing.T
 	canaries := [2]string{legacy_cl_path, legacy_instr}
 	assert_file_has_no_canary(t, db_path, canaries[:])
 }
+
+@(test)
+test_v6_dual_column_profile_aead_migration_and_settings_guards :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	db_path := fmt.tprintf("/tmp/wa-v6-aead-%d.db", os.get_pid())
+	cleanup_db_files(db_path)
+	defer cleanup_db_files(db_path)
+
+	s_plain, err0 := open_store(db_path)
+	testing.expect(t, db.error_ok(err0))
+	ver, verr := schema_version(s_plain.conn)
+	testing.expect(t, db.error_ok(verr))
+	testing.expect_value(t, ver, CURRENT_SCHEMA_VERSION)
+
+	pid, perr := create_profile(s_plain, "Jordan Lee", "Director")
+	testing.expect(t, db.error_ok(perr))
+	can_instr := "CANARY_V6_INSTRUCTIONS_8801"
+	can_base_cl := "/tmp/CANARY_V6_BASE_CL_8802.pdf"
+	testing.expect(t, db.error_ok(update_profile_agent_instructions(s_plain, pid, can_instr)))
+	testing.expect(t, db.error_ok(set_profile_base_cover_letter_path(s_plain, pid, can_base_cl)))
+	close_store(s_plain)
+
+	cipher := make_test_cipher(0x7C)
+	defer sec.cipher_destroy(&cipher)
+	s_enc, err1 := open_store(db_path, nil, context.allocator, &cipher)
+	testing.expect(t, db.error_ok(err1))
+
+	mig_cnt, mig_err := migrate_encrypt_plaintext(s_enc)
+	testing.expect(t, db.error_ok(mig_err) && mig_cnt >= 1)
+
+	has_enc, herr := has_encrypted_rows(s_enc)
+	testing.expect(t, db.error_ok(herr) && has_enc)
+
+	can_instr2 := "CANARY_V6_INSTRUCTIONS_UPDATED_8803"
+	testing.expect(t, db.error_ok(update_profile_agent_instructions(s_enc, pid, can_instr2)))
+
+	profs1, lerr1 := list_profiles(s_enc)
+	testing.expect(t, db.error_ok(lerr1) && len(profs1) == 1)
+	testing.expect_value(t, profs1[0].agent_instructions, can_instr2)
+	testing.expect_value(t, profs1[0].base_cover_letter_path, can_base_cl)
+	model.destroy_profile(&profs1[0])
+	delete(profs1)
+
+	can_base_cl2 := "/tmp/CANARY_V6_BASE_CL_UPDATED_8804.pdf"
+	testing.expect(t, db.error_ok(set_profile_base_cover_letter_path(s_enc, pid, can_base_cl2)))
+
+	profs2, lerr2 := list_profiles(s_enc)
+	testing.expect(t, db.error_ok(lerr2) && len(profs2) == 1)
+	testing.expect_value(t, profs2[0].agent_instructions, can_instr2)
+	testing.expect_value(t, profs2[0].base_cover_letter_path, can_base_cl2)
+	model.destroy_profile(&profs2[0])
+	delete(profs2)
+
+	testing.expect(t, !db.error_ok(save_setting(s_enc, "ai_thinking_level", "ultra")))
+	testing.expect(t, !db.error_ok(save_setting(s_enc, "search_thinking_level", "extreme")))
+	testing.expect(t, !db.error_ok(save_setting(s_enc, "writing_thinking_level", "invalid")))
+	testing.expect(t, db.error_ok(save_setting(s_enc, "ai_thinking_level", "xhigh")))
+
+	bad_st := model.default_settings(context.allocator)
+	defer model.destroy_settings(&bad_st)
+	bad_st.search_thinking_level = strings.clone("bogus")
+	testing.expect(t, !db.error_ok(save_settings(s_enc, bad_st)))
+
+	secret_st := model.default_settings(context.allocator)
+	defer model.destroy_settings(&secret_st)
+	secret_st.writing_model = strings.concatenate({"sk-", "ant-", "api03-secret-1234567890123456"}, context.allocator)
+	testing.expect(t, !db.error_ok(save_settings(s_enc, secret_st)))
+
+	good_st := model.default_settings(context.allocator)
+	defer model.destroy_settings(&good_st)
+	good_st.ai_model = strings.clone("gemini-4-neon-high")
+	good_st.ai_thinking_level = strings.clone("medium")
+	good_st.search_model = strings.clone("gemini-helium-xhigh")
+	good_st.search_thinking_level = strings.clone("high")
+	good_st.writing_model = strings.clone("claude-sonnet-4-5")
+	good_st.writing_thinking_level = strings.clone("xhigh")
+	testing.expect(t, db.error_ok(save_settings(s_enc, good_st)))
+
+	loaded, load_err := load_settings(s_enc)
+	testing.expect(t, db.error_ok(load_err))
+	defer model.destroy_settings(&loaded)
+	testing.expect_value(t, loaded.ai_thinking_level, "medium")
+	testing.expect_value(t, loaded.search_model, "gemini-helium-xhigh")
+	testing.expect_value(t, loaded.search_thinking_level, "high")
+	testing.expect_value(t, loaded.writing_model, "claude-sonnet-4-5")
+	testing.expect_value(t, loaded.writing_thinking_level, "xhigh")
+
+	close_store(s_enc)
+	canaries := [4]string{can_instr, can_base_cl, can_instr2, can_base_cl2}
+	assert_file_has_no_canary(t, db_path, canaries[:])
+}

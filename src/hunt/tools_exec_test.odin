@@ -95,3 +95,109 @@ test_discovery_tool_executor_all_five_tools_and_ssrf_block :: proc(t: ^testing.T
 	testing.expect(t, !r_prep.is_error)
 	testing.expect(t, strings.contains(r_prep.content, "Acme Cloud"))
 }
+
+@(test)
+test_discovery_tool_executor_7ats_subdomain_validation_and_jd_signals :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://api.smartrecruiters.com/v1/companies/acme-sr/postings?limit=100&offset=0",
+		200,
+		`{"totalFound":1,"content":[{"id":"101","name":"Director of Data","company":{"name":"Acme SR"},"location":{"city":"Remote","remote":true},"ref":"https://jobs.smartrecruiters.com/acme-sr/101-director-data"}]}`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://apply.workable.com/api/v1/widget/accounts/acme-wk",
+		200,
+		`{"jobs":[{"title":"VP Platform","shortcode":"ABC123","url":"https://apply.workable.com/acme-wk/j/ABC123/","telecommuting":true,"city":"Remote"}]}`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://acme-rc.recruitee.com/api/offers/",
+		200,
+		`{"offers":[{"slug":"eng-dir","title":"Engineering Director","careers_url":"https://acme-rc.recruitee.com/o/eng-dir","remote":true,"location":"Remote"}]}`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://acme-pp.pinpointhq.com/postings.json",
+		200,
+		`{"data":[{"id":"pp1","title":"Head of Infra","url":"https://acme-pp.pinpointhq.com/postings/pp1","workplace_type":"remote","location":{"name":"Remote"},"compensation_minimum":290000,"compensation_maximum":340000,"compensation_currency":"USD","compensation_frequency":"yearly"}]}`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://careers.workday.example.com/jobs/42",
+		200,
+		`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Staff Systems Lead","hiringOrganization":{"name":"Northwind"},"jobLocationType":"TELECOMMUTE","description":"<p>Build reliable systems. Must be in office 3 days per week in Boston.</p>"}</script></head><body><h1>Staff Systems Lead</h1></body></html>`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://blocked.example.com/jobs/99",
+		403,
+		`<html><head><title>Just a moment...</title></head><body><div class="cf-turnstile">Verify you are human</div></body></html>`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://closed.example.com/jobs/77",
+		404,
+		`<html><body><h1>404 Not Found</h1></body></html>`,
+	)
+
+	ctx := Discovery_Tool_Ctx{
+		transport    = jnet.mock_transport_as_transport(&mt),
+		dns_resolver = exec_test_dns,
+	}
+	exec := make_discovery_tool_executor(&ctx)
+	cancel := false
+
+	for tc in ([4]struct{kind, slug, expect: string}{
+		{"smartrecruiters", "acme-sr", "Director of Data"},
+		{"workable", "acme-wk", "VP Platform"},
+		{"recruitee", "acme-rc", "Engineering Director"},
+		{"pinpoint", "acme-pp", "Head of Infra"},
+	}) {
+		args := strings.concatenate({`{"kind":"`, tc.kind, `","slug":"`, tc.slug, `"}`}, context.temp_allocator)
+		r := exec.execute(exec.user, ai.Tool_Call{id = tc.kind, name = "search_ats_board", arguments_json = args}, &cancel, context.allocator)
+		testing.expectf(t, !r.is_error, "%s failed: %s", tc.kind, r.content)
+		testing.expectf(t, strings.contains(r.content, tc.expect), "%s missing %s in %s", tc.kind, tc.expect, r.content)
+		ai.destroy_tool_result(&r)
+	}
+
+	r_bad_sub1 := exec.execute(exec.user, ai.Tool_Call{id = "bs1", name = "search_ats_board", arguments_json = `{"kind":"recruitee","slug":"bad.slug"}`}, &cancel, context.allocator)
+	testing.expect(t, r_bad_sub1.is_error)
+	ai.destroy_tool_result(&r_bad_sub1)
+
+	r_bad_sub2 := exec.execute(exec.user, ai.Tool_Call{id = "bs2", name = "search_ats_board", arguments_json = `{"kind":"pinpoint","slug":"bad_slug"}`}, &cancel, context.allocator)
+	testing.expect(t, r_bad_sub2.is_error)
+	ai.destroy_tool_result(&r_bad_sub2)
+
+	r_jd := exec.execute(exec.user, ai.Tool_Call{id = "jd1", name = "fetch_job_description", arguments_json = `{"url":"https://careers.workday.example.com/jobs/42"}`}, &cancel, context.allocator)
+	defer ai.destroy_tool_result(&r_jd)
+	testing.expect(t, !r_jd.is_error)
+	testing.expect(t, strings.contains(r_jd.content, "Platform:"))
+	testing.expect(t, strings.contains(r_jd.content, "Extraction: jsonld"))
+	testing.expect(t, strings.contains(r_jd.content, "Hybrid/Onsite Warnings:"))
+	testing.expect(t, strings.contains(r_jd.content, "Needs Browser: false"))
+	testing.expect(t, strings.contains(r_jd.content, "CAPTCHA Detected: false"))
+	testing.expect(t, strings.contains(r_jd.content, "Closed: false"))
+
+	r_cap := exec.execute(exec.user, ai.Tool_Call{id = "jd2", name = "fetch_job_description", arguments_json = `{"url":"https://blocked.example.com/jobs/99"}`}, &cancel, context.allocator)
+	defer ai.destroy_tool_result(&r_cap)
+	testing.expect(t, strings.contains(r_cap.content, "CAPTCHA Detected: true"))
+	testing.expect(t, strings.contains(r_cap.content, "Platform:"))
+
+	r_cl := exec.execute(exec.user, ai.Tool_Call{id = "jd3", name = "fetch_job_description", arguments_json = `{"url":"https://closed.example.com/jobs/77"}`}, &cancel, context.allocator)
+	defer ai.destroy_tool_result(&r_cl)
+	testing.expect(t, strings.contains(r_cl.content, "Closed: true"))
+}

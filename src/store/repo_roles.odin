@@ -2,29 +2,36 @@ package wa_store
 
 import "core:fmt"
 import "core:mem"
+import "core:strconv"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
 import "jatelo:db"
 import "../model"
 import "../sec"
+import "../sys"
 
 MAX_AGENT_INSTRUCTIONS_BYTES :: 8192
+MAX_PROFILE_SEARCH_PREF_BYTES :: 256
 
 @(private="file")
 Profile_Row :: struct {
-	id:                 i64,
-	slug:               string,
-	display_name:       string,
-	first_name:         string,
-	email:              string,
-	monogram:           string,
-	subtitle:           string,
-	agent_instructions: string,
-	enc_version:        int,
-	quote_idx:          int,
-	created_at:         string,
-	updated_at:         string,
+	id:                     i64,
+	slug:                   string,
+	display_name:           string,
+	first_name:             string,
+	email:                  string,
+	monogram:               string,
+	subtitle:               string,
+	agent_instructions:     string,
+	target_role:            string,
+	target_location:        string,
+	target_min_comp:        string,
+	base_cover_letter_path: string,
+	enc_version:            int,
+	quote_idx:              int,
+	created_at:             string,
+	updated_at:             string,
 }
 
 @(private="package")
@@ -192,7 +199,7 @@ list_profiles :: proc(s: ^Store, allocator := context.allocator) -> ([]model.Pro
 	rows, err := db.query(
 		Profile_Row,
 		s.conn,
-		"SELECT id, slug, display_name, first_name, email, monogram, subtitle, agent_instructions, enc_version, quote_idx, created_at, updated_at FROM profiles ORDER BY id ASC",
+		"SELECT id, slug, display_name, first_name, email, monogram, subtitle, agent_instructions, target_role, target_location, target_min_comp, base_cover_letter_path, enc_version, quote_idx, created_at, updated_at FROM profiles ORDER BY id ASC",
 		allocator = allocator,
 	)
 	if !db.error_ok(err) || len(rows) == 0 {
@@ -200,8 +207,11 @@ list_profiles :: proc(s: ^Store, allocator := context.allocator) -> ([]model.Pro
 	}
 	out := make([]model.Profile, len(rows), allocator)
 	for r, i in rows {
-		dec_instr, derr := decrypt_col(s.cipher, r.agent_instructions, r.enc_version, r.id, "profiles", "agent_instructions", allocator)
-		if !db.error_ok(derr) {
+		dec_instr, derr1 := decrypt_col(s.cipher, r.agent_instructions, r.enc_version, r.id, "profiles", "agent_instructions", allocator)
+		dec_base_cl, derr2 := decrypt_col(s.cipher, r.base_cover_letter_path, r.enc_version, r.id, "profiles", "base_cover_letter_path", allocator)
+		if !db.error_ok(derr1) || !db.error_ok(derr2) {
+			if len(dec_instr) > 0 { delete(dec_instr, allocator) }
+			if len(dec_base_cl) > 0 { delete(dec_base_cl, allocator) }
 			for k in 0 ..< i {
 				model.destroy_profile(&out[k], allocator)
 			}
@@ -210,25 +220,109 @@ list_profiles :: proc(s: ^Store, allocator := context.allocator) -> ([]model.Pro
 				db.free_row(Profile_Row, &rows[j], allocator)
 			}
 			delete(rows, allocator)
-			return nil, derr
+			return nil, derr1 if !db.error_ok(derr1) else derr2
 		}
 		if len(r.agent_instructions) > 0 { delete(r.agent_instructions, allocator) }
+		if len(r.base_cover_letter_path) > 0 { delete(r.base_cover_letter_path, allocator) }
 		out[i] = model.Profile{
-			id                 = r.id,
-			slug               = r.slug,
-			display_name       = r.display_name,
-			first_name         = r.first_name,
-			email              = r.email,
-			monogram           = r.monogram,
-			subtitle           = r.subtitle,
-			agent_instructions = dec_instr,
-			quote_idx          = r.quote_idx,
-			created_at         = r.created_at,
-			updated_at         = r.updated_at,
+			id                     = r.id,
+			slug                   = r.slug,
+			display_name           = r.display_name,
+			first_name             = r.first_name,
+			email                  = r.email,
+			monogram               = r.monogram,
+			subtitle               = r.subtitle,
+			agent_instructions     = dec_instr,
+			target_role            = r.target_role,
+			target_location        = r.target_location,
+			target_min_comp        = r.target_min_comp,
+			base_cover_letter_path = dec_base_cl,
+			quote_idx              = r.quote_idx,
+			created_at             = r.created_at,
+			updated_at             = r.updated_at,
 		}
 	}
 	delete(rows, allocator)
 	return out, {}
+}
+
+@(private="file")
+Existing_Profile_Enc_Row :: struct {
+	agent_instructions:     string,
+	base_cover_letter_path: string,
+	enc_version:            int,
+}
+
+@(private="file")
+Update_Profile_Enc_Ctx :: struct {
+	profile_id:             i64,
+	agent_instructions:     string,
+	base_cover_letter_path: string,
+	update_instructions:    bool,
+	update_base_cl:         bool,
+	cipher:                 ^sec.Cipher,
+}
+
+@(private="file")
+update_profile_enc_cols_tx :: proc(c: ^db.DB, u: rawptr) -> db.Error {
+	p := cast(^Update_Profile_Enc_Ctx)u
+	existing, found, qerr := db.query_one(
+		Existing_Profile_Enc_Row,
+		c,
+		"SELECT agent_instructions, base_cover_letter_path, enc_version FROM profiles WHERE id = ?",
+		db.arg(p.profile_id),
+		allocator = context.temp_allocator,
+	)
+	if !db.error_ok(qerr) {
+		return qerr
+	}
+	if !found {
+		return db.make_error(.Not_Found, "profile not found")
+	}
+	defer db.free_row(Existing_Profile_Enc_Row, &existing, context.temp_allocator)
+
+	final_instr := p.agent_instructions
+	if !p.update_instructions {
+		dec_i, e1 := decrypt_col(p.cipher, existing.agent_instructions, existing.enc_version, p.profile_id, "profiles", "agent_instructions", context.temp_allocator)
+		if !db.error_ok(e1) {
+			return e1
+		}
+		final_instr = dec_i
+	}
+
+	final_base_cl := p.base_cover_letter_path
+	if !p.update_base_cl {
+		dec_b, e2 := decrypt_col(p.cipher, existing.base_cover_letter_path, existing.enc_version, p.profile_id, "profiles", "base_cover_letter_path", context.temp_allocator)
+		if !db.error_ok(e2) {
+			return e2
+		}
+		final_base_cl = dec_b
+	}
+
+	enc_instr, enc_ver, ei_err := encrypt_col(p.cipher, final_instr, p.profile_id, "profiles", "agent_instructions", context.temp_allocator)
+	if !db.error_ok(ei_err) {
+		return ei_err
+	}
+	enc_base_cl, _, eb_err := encrypt_col(p.cipher, final_base_cl, p.profile_id, "profiles", "base_cover_letter_path", context.temp_allocator)
+	if !db.error_ok(eb_err) {
+		return eb_err
+	}
+
+	res, uerr := db.exec(
+		c,
+		"UPDATE profiles SET agent_instructions = ?, base_cover_letter_path = ?, enc_version = ?, updated_at = datetime('now') WHERE id = ?",
+		db.arg(enc_instr),
+		db.arg(enc_base_cl),
+		db.arg(enc_ver),
+		db.arg(p.profile_id),
+	)
+	if !db.error_ok(uerr) {
+		return uerr
+	}
+	if res.rows_affected == 0 {
+		return db.make_error(.Not_Found, "profile not found")
+	}
+	return {}
 }
 
 update_profile_agent_instructions :: proc(s: ^Store, profile_id: i64, instructions: string) -> db.Error {
@@ -239,24 +333,197 @@ update_profile_agent_instructions :: proc(s: ^Store, profile_id: i64, instructio
 	if len(trimmed) > MAX_AGENT_INSTRUCTIONS_BYTES {
 		return db.make_error(.Invalid_Arg, "agent instructions exceed 8192 byte limit")
 	}
-	enc_val, enc_ver, eerr := encrypt_col(s.cipher, trimmed, profile_id, "profiles", "agent_instructions", context.temp_allocator)
-	if !db.error_ok(eerr) {
-		return eerr
+	ctx := Update_Profile_Enc_Ctx{
+		profile_id          = profile_id,
+		agent_instructions  = trimmed,
+		update_instructions = true,
+		cipher              = s.cipher,
 	}
-	res, err := db.exec(
-		s.conn,
-		"UPDATE profiles SET agent_instructions = ?, enc_version = ?, updated_at = datetime('now') WHERE id = ?",
-		db.arg(enc_val),
-		db.arg(enc_ver),
-		db.arg(profile_id),
-	)
-	if !db.error_ok(err) {
-		return err
+	return db.tx_with_user(s.conn, &ctx, update_profile_enc_cols_tx)
+}
+
+set_profile_base_cover_letter_path :: proc(s: ^Store, profile_id: i64, file_path: string) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
 	}
-	if res.rows_affected == 0 {
-		return db.make_error(.Not_Found, "profile not found")
+	trimmed := strings.trim_space(file_path)
+	if len(trimmed) > 4096 || sys.has_control_bytes(trimmed) || sys.has_dotdot_segment(trimmed) {
+		return db.make_error(.Invalid_Arg, "invalid base cover letter file path")
 	}
-	return {}
+	ctx := Update_Profile_Enc_Ctx{
+		profile_id             = profile_id,
+		base_cover_letter_path = trimmed,
+		update_base_cl         = true,
+		cipher                 = s.cipher,
+	}
+	return db.tx_with_user(s.conn, &ctx, update_profile_enc_cols_tx)
+}
+
+@(private="file")
+parse_min_comp_k :: proc(raw: string) -> (int, bool) {
+	t := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	if len(t) == 0 {
+		return 0, false
+	}
+	digits: [16]u8
+	dn := 0
+	saw_k := false
+	for i in 0 ..< len(t) {
+		ch := t[i]
+		if ch >= '0' && ch <= '9' {
+			if dn < len(digits) {
+				digits[dn] = ch
+				dn += 1
+			}
+		} else if ch == 'k' && dn > 0 {
+			saw_k = true
+			break
+		} else if (ch == '-' || ch == ' ' || ch == '+') && dn > 0 {
+			break
+		}
+	}
+	if dn == 0 {
+		return 0, false
+	}
+	val, ok := strconv.parse_int(string(digits[:dn]))
+	if !ok || val <= 0 {
+		return 0, false
+	}
+	if !saw_k && val >= 10_000 {
+		val = val / 1000
+	}
+	if val > 5000 {
+		val = 5000
+	}
+	return val, true
+}
+
+@(private="file")
+infer_work_mode_from_location :: proc(loc: string) -> (model.Work_Mode, bool) {
+	low := strings.to_lower(strings.trim_space(loc), context.temp_allocator)
+	if len(low) == 0 {
+		return .Remote, false
+	}
+	if strings.contains(low, "remote") {
+		return .Remote, true
+	}
+	if strings.contains(low, "hybrid") {
+		return .Hybrid, true
+	}
+	if strings.contains(low, "onsite") || strings.contains(low, "on-site") || strings.contains(low, "in-office") {
+		return .Onsite, true
+	}
+	return .Remote, false
+}
+
+@(private="file")
+Update_Search_Prefs_Ctx :: struct {
+	profile_id:      i64,
+	target_role:     string,
+	target_location: string,
+	target_min_comp: string,
+	cipher:          ^sec.Cipher,
+}
+
+update_profile_search_prefs :: proc(
+	s: ^Store,
+	profile_id: i64,
+	target_role: string,
+	target_location: string,
+	target_min_comp: string,
+) -> db.Error {
+	if s == nil || s.conn == nil {
+		return db.make_error(.Closed, "store is closed")
+	}
+	tr := strings.trim_space(target_role)
+	tl := strings.trim_space(target_location)
+	tc := strings.trim_space(target_min_comp)
+	if len(tr) > MAX_PROFILE_SEARCH_PREF_BYTES || len(tl) > MAX_PROFILE_SEARCH_PREF_BYTES || len(tc) > MAX_PROFILE_SEARCH_PREF_BYTES {
+		return db.make_error(.Invalid_Arg, "search preference exceeds 256 byte limit")
+	}
+	if sys.has_control_bytes(tr) || sys.has_control_bytes(tl) || sys.has_control_bytes(tc) {
+		return db.make_error(.Invalid_Arg, "search preference cannot contain control characters")
+	}
+	ctx := Update_Search_Prefs_Ctx{
+		profile_id      = profile_id,
+		target_role     = tr,
+		target_location = tl,
+		target_min_comp = tc,
+		cipher          = s.cipher,
+	}
+	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
+		p := cast(^Update_Search_Prefs_Ctx)u
+		res, uerr := db.exec(
+			c,
+			"UPDATE profiles SET target_role = ?, target_location = ?, target_min_comp = ?, updated_at = datetime('now') WHERE id = ?",
+			db.arg(p.target_role),
+			db.arg(p.target_location),
+			db.arg(p.target_min_comp),
+			db.arg(p.profile_id),
+		)
+		if !db.error_ok(uerr) {
+			return uerr
+		}
+		if res.rows_affected == 0 {
+			return db.make_error(.Not_Found, "profile not found")
+		}
+
+		_, has_taste, terr := db.query_one(i64, c, "SELECT profile_id FROM profile_taste WHERE profile_id = ?", db.arg(p.profile_id))
+		if !db.error_ok(terr) {
+			return terr
+		}
+		wm, has_wm := infer_work_mode_from_location(p.target_location)
+		min_k, has_k := parse_min_comp_k(p.target_min_comp)
+		if !has_taste {
+			enc_ver := 1 if (p.cipher != nil && p.cipher.initialized) else 0
+			eff_wm := wm if has_wm else model.Work_Mode.Remote
+			eff_k := min_k if has_k else 0
+			_, ierr := db.exec(
+				c,
+				`INSERT INTO profile_taste(
+					profile_id, target_titles, preferred_work_mode, min_comp_k, enc_version, updated_at
+				) VALUES(?, ?, ?, ?, ?, datetime('now'))`,
+				db.arg(p.profile_id),
+				db.arg(p.target_role),
+				db.arg(model.work_mode_label(eff_wm)),
+				db.arg(eff_k),
+				db.arg(enc_ver),
+			)
+			return ierr
+		}
+
+		if len(p.target_role) > 0 {
+			if _, e1 := db.exec(
+				c,
+				"UPDATE profile_taste SET target_titles = ?, updated_at = datetime('now') WHERE profile_id = ?",
+				db.arg(p.target_role),
+				db.arg(p.profile_id),
+			); !db.error_ok(e1) {
+				return e1
+			}
+		}
+		if has_wm {
+			if _, e2 := db.exec(
+				c,
+				"UPDATE profile_taste SET preferred_work_mode = ?, updated_at = datetime('now') WHERE profile_id = ?",
+				db.arg(model.work_mode_label(wm)),
+				db.arg(p.profile_id),
+			); !db.error_ok(e2) {
+				return e2
+			}
+		}
+		if has_k {
+			if _, e3 := db.exec(
+				c,
+				"UPDATE profile_taste SET min_comp_k = ?, updated_at = datetime('now') WHERE profile_id = ?",
+				db.arg(min_k),
+				db.arg(p.profile_id),
+			); !db.error_ok(e3) {
+				return e3
+			}
+		}
+		return {}
+	})
 }
 
 @(private="package")

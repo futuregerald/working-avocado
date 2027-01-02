@@ -252,9 +252,42 @@ test_embedded_app_icon_png_decode_and_headless_noop :: proc(t: ^testing.T) {
 	testing.expect_value(t, h, i32(128))
 	testing.expect_value(t, len(pixels), 128 * 128 * 4)
 
+	alpha_at :: proc(buf: []u8, width: i32, x: i32, y: i32) -> u8 {
+		return buf[int((y * width + x) * 4 + 3)]
+	}
+	testing.expect_value(t, alpha_at(pixels, w, 0, 0), u8(0))
+	testing.expect_value(t, alpha_at(pixels, w, w - 1, 0), u8(0))
+	testing.expect_value(t, alpha_at(pixels, w, 0, h - 1), u8(0))
+	testing.expect_value(t, alpha_at(pixels, w, w - 1, h - 1), u8(0))
+	testing.expect_value(t, alpha_at(pixels, w, w / 2, h / 2), u8(255))
+
 	testing.expect(t, apply_app_window_icon(platform.Window_Handle{}))
 
 	testing.expect_value(t, portable_basename(`C:\Work\Docs\CoverLetter.pdf`), "CoverLetter.pdf")
 	testing.expect_value(t, portable_basename("/tmp/dir/Resume.pdf"), "Resume.pdf")
 	testing.expect_value(t, portable_basename("plain.pdf"), "plain.pdf")
+}
+
+@(test)
+test_shortcut_labels_and_local_timezone_info :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mod_k := shortcut_mod_k()
+	mod_shift_v := shortcut_mod_shift_v()
+	testing.expect(t, len(mod_k) > 0)
+	testing.expect(t, len(mod_shift_v) > 0)
+	testing.expect(t, !strings.contains(mod_k, "macOS"))
+	testing.expect(t, !strings.contains(mod_shift_v, "macOS"))
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, mod_k, "Cmd+K")
+		testing.expect_value(t, mod_shift_v, "Cmd+Shift+V")
+	} else {
+		testing.expect_value(t, mod_k, "Ctrl+K")
+		testing.expect_value(t, mod_shift_v, "Ctrl+Shift+V")
+	}
+
+	offset_min, tz_lbl := local_timezone_info(context.allocator)
+	defer delete(tz_lbl)
+	testing.expect(t, offset_min >= -720 && offset_min <= 840)
+	testing.expect(t, len(tz_lbl) > 0)
 }

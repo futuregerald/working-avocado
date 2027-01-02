@@ -718,7 +718,7 @@ test_add_role_url_import_and_spreadsheet_import_ui_and_tools :: proc(t: ^testing
 	jnet.mock_on(
 		&mt,
 		.Get,
-		"https://boards-api.greenhouse.io/v1/boards/cedar-cloud/jobs/8899?content=true",
+		"https://boards-api.greenhouse.io/v1/boards/cedar-cloud/jobs/8899?content=true&pay_transparency=true",
 		200,
 		`{"title":"Director of Cloud","absolute_url":"https://boards.greenhouse.io/cedar-cloud/jobs/8899","location":{"name":"Remote US"},"content":"<p>Lead cloud platform ($310k - $350k).</p>"}`,
 	)
@@ -799,4 +799,233 @@ test_blocklist_and_agent_instructions_ui_and_tool :: proc(t: ^testing.T) {
 	set_owned_str(&st.add_role_title_draft, "Director of Engineering", st.allocator)
 	testing.expect(t, !app_state_save_add_role_modal(&st))
 	testing.expect_value(t, len(st.roles), 0)
+}
+
+@(test)
+test_wave2_discovery_modals_7ats_layout_and_url_import_feedback :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	s, err := store.open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer store.close_store(s)
+	_, _ = store.create_profile(s, "Devon Park", "Engineering Director")
+
+	mock_plat: sys.Mock_Platform_Ops
+	sys.mock_platform_init(&mock_plat)
+	defer sys.mock_platform_destroy(&mock_plat)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://acme-pp.pinpointhq.com/postings.json",
+		200,
+		`{"data":[{"id":"p1","title":"Suppressed Role","url":"https://acme-pp.pinpointhq.com/postings/p1","workplace_type":"remote"},{"id":"p2","title":"Open Director","url":"https://acme-pp.pinpointhq.com/postings/p2","workplace_type":"remote"}]}`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://gate.example.com/jobs/cap",
+		403,
+		`<html><head><title>Just a moment...</title></head><body><div class="cf-turnstile">Verify you are human</div></body></html>`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://spa.example.com/jobs/js",
+		200,
+		`<html><head><title>Careers</title></head><body><noscript>Please enable JavaScript to view this page.</noscript><div id="root"></div></body></html>`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://gone.example.com/jobs/old",
+		404,
+		`<html><body><h1>404 Not Found</h1></body></html>`,
+	)
+	jnet.mock_on(
+		&mt,
+		.Get,
+		"https://hybrid.example.com/jobs/ok",
+		200,
+		`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Staff Platform Lead","hiringOrganization":{"name":"Cedarline"},"jobLocationType":"TELECOMMUTE","description":"<p>Own systems. Must be in office 3 days per week in Austin.</p>"}</script></head><body><h1>Staff Platform Lead</h1></body></html>`,
+	)
+
+	st: App_State
+	app_state_init(&st, s, sys.mock_platform_ops(&mock_plat), false, context.allocator, {}, jnet.mock_transport_as_transport(&mt))
+	defer app_state_destroy(&st)
+	st.ai_session.dns_resolver = disc_pub_dns
+	prof, _ := active_profile(&st)
+
+	_, _, _ = store.upsert_job_source(s, prof.id, model.Job_Source{kind = .SmartRecruiters, slug_or_url = "acme-sr", label = "Acme SR", enabled = true})
+	_, _, _ = store.upsert_job_source(s, prof.id, model.Job_Source{kind = .Workable, slug_or_url = "acme-wk", label = "Acme WK", enabled = true})
+	_, _, _ = store.upsert_job_source(s, prof.id, model.Job_Source{kind = .Recruitee, slug_or_url = "acme-rc", label = "Acme RC", enabled = true})
+	_, _, _ = store.upsert_job_source(s, prof.id, model.Job_Source{kind = .Pinpoint, slug_or_url = "acme-pp", label = "Acme PP", enabled = true})
+	_, _, _ = store.upsert_discovery_memory(s, prof.id, model.Discovery_Memory_Entry{
+		company = "Acme Pp",
+		title   = "Suppressed Role",
+		url     = "https://acme-pp.pinpointhq.com/postings/p1",
+		status  = .Rejected,
+		reason  = "Already reviewed",
+	}, 30)
+	app_state_reload_roles(&st)
+
+	st.find_roles_channel_idx = 7
+	set_owned_str(&st.find_roles_target_draft, "bad.slug", st.allocator)
+	testing.expect(t, !app_state_run_adhoc_native_search(&st))
+
+	set_owned_str(&st.find_roles_target_draft, "acme-pp", st.allocator)
+	st.find_roles_save_source = true
+	testing.expect(t, app_state_run_adhoc_native_search(&st))
+
+	tl_disc_state = &st
+	defer tl_disc_state = nil
+
+	viewports := [2][2]f32{{1440, 900}, {1024, 720}}
+	for dark in ([2]bool{false, true}) {
+		st.settings.dark_theme = dark
+		for vp in viewports {
+			ta: jatelo.Test_App
+			testing.expect(t, jatelo.test_app_init(&ta, jatelo.App{
+				title  = "Working Avocado",
+				tokens = cav.tokens_dark() if dark else cav.tokens_light(),
+				view   = disc_test_view,
+			}, viewport = vp))
+
+			if !dark && vp.x == 1440 {
+				step_until_hunt_idle(&ta, &st)
+				testing.expect_value(t, len(st.roles), 1)
+				testing.expect_value(t, st.roles[0].title, "Open Director")
+				found_pp_cnt := false
+				for js in st.job_sources {
+					if js.kind == .Pinpoint && js.slug_or_url == "acme-pp" && js.last_posting_count == 2 {
+						found_pp_cnt = true
+					}
+				}
+				testing.expect(t, found_pp_cnt)
+			}
+
+			st.find_roles_modal_open = true
+			st.find_roles_tab_idx = 0
+			st.find_roles_channel_idx = 4
+			step_frames(&ta, 3)
+			jatelo.test_app_expect_text(t, &ta, "AI-Guided Search")
+			testing.expect(t, !jatelo.test_app_has_text(&ta, "AI-Guided Multi-Channel Search"))
+			jatelo.test_app_expect_text(t, &ta, "SmartRecruiters")
+			if card_id, cok := jatelo.test_app_find_by_key(&ta, "find-roles-native-card"); cok {
+				if card_r, crok := jatelo.test_app_rect_for_id(&ta, card_id); crok {
+					if btn_id, bok := jatelo.test_app_find_by_key(&ta, "find-roles-native-search-btn"); bok {
+						if btn_r, brok := jatelo.test_app_rect_for_id(&ta, btn_id); brok {
+							testing.expectf(t, btn_r.x + btn_r.w <= card_r.x + card_r.w + 1, "tab0 native search overflow: btn_right=%.1f card_right=%.1f", btn_r.x + btn_r.w, card_r.x + card_r.w)
+						}
+					}
+				}
+			}
+
+			st.find_roles_tab_idx = 2
+			st.find_src_kind_idx = 3
+			step_frames(&ta, 3)
+			jatelo.test_app_expect_text(t, &ta, "SmartRecruiters")
+			jatelo.test_app_expect_text(t, &ta, "Workable")
+			jatelo.test_app_expect_text(t, &ta, "Recruitee")
+			jatelo.test_app_expect_text(t, &ta, "Pinpoint")
+			if card_id, cok := jatelo.test_app_find_by_key(&ta, "find-sources-add-card"); cok {
+				if card_r, crok := jatelo.test_app_rect_for_id(&ta, card_id); crok {
+					if add_id, aok := jatelo.test_app_find_by_key(&ta, "find-src-add-btn"); aok {
+						if add_r, arok := jatelo.test_app_rect_for_id(&ta, add_id); arok {
+							testing.expectf(t, add_r.x + add_r.w <= card_r.x + card_r.w + 1, "tab2 add source overflow: add_right=%.1f card_right=%.1f", add_r.x + add_r.w, card_r.x + card_r.w)
+						}
+					}
+				}
+			}
+			st.find_roles_modal_open = false
+
+			st.add_role_modal_open = true
+			if !dark && vp.x == 1440 {
+				set_owned_str(&st.add_role_company_draft, "Keep Manual Co", st.allocator)
+				set_owned_str(&st.add_role_title_draft, "Keep Manual Title", st.allocator)
+
+				set_owned_str(&st.add_role_url_draft, "https://gate.example.com/jobs/cap", st.allocator)
+				testing.expect(t, app_state_start_url_import(&st, st.add_role_url_draft))
+				step_until_hunt_idle(&ta, &st)
+				testing.expect(t, st.add_role_fetch_error)
+				testing.expect(t, strings.contains(st.add_role_fetch_status, "verification gate"))
+				testing.expect_value(t, st.add_role_company_draft, "Keep Manual Co")
+				testing.expect_value(t, st.add_role_title_draft, "Keep Manual Title")
+
+				set_owned_str(&st.add_role_url_draft, "https://spa.example.com/jobs/js", st.allocator)
+				testing.expect(t, app_state_start_url_import(&st, st.add_role_url_draft))
+				step_until_hunt_idle(&ta, &st)
+				testing.expect(t, st.add_role_fetch_error)
+				testing.expect(t, strings.contains(st.add_role_fetch_status, "browser"))
+				testing.expect_value(t, st.add_role_company_draft, "Keep Manual Co")
+
+				set_owned_str(&st.add_role_url_draft, "https://gone.example.com/jobs/old", st.allocator)
+				testing.expect(t, app_state_start_url_import(&st, st.add_role_url_draft))
+				step_until_hunt_idle(&ta, &st)
+				testing.expect(t, st.add_role_fetch_error)
+				testing.expect_value(t, st.add_role_fetch_status, "This posting appears closed; confirm on the company site or enter details manually.")
+				testing.expect_value(t, st.add_role_company_draft, "Keep Manual Co")
+
+				set_owned_str(&st.add_role_url_draft, "https://hybrid.example.com/jobs/ok", st.allocator)
+				testing.expect(t, app_state_start_url_import(&st, st.add_role_url_draft))
+				step_until_hunt_idle(&ta, &st)
+				testing.expect(t, !st.add_role_fetch_error)
+				testing.expect_value(t, st.add_role_company_draft, "Cedarline")
+				testing.expect_value(t, st.add_role_title_draft, "Staff Platform Lead")
+				testing.expect(t, strings.contains(st.add_role_fetch_status, "Prefilled from URL — check work-mode wording ("))
+				testing.expect(t, strings.contains(st.add_role_fetch_status, "days per week in"))
+			} else {
+				step_frames(&ta, 3)
+			}
+			if scroll_id, sok := jatelo.test_app_find_by_key(&ta, "add-role-modal-scroll"); sok {
+				if scroll_r, srok := jatelo.test_app_rect_for_id(&ta, scroll_id); srok {
+					if f_id, fok := jatelo.test_app_find_by_key(&ta, "add-role-fetch-btn"); fok {
+						if f_r, frok := jatelo.test_app_rect_for_id(&ta, f_id); frok {
+							testing.expectf(t, f_r.x + f_r.w <= scroll_r.x + scroll_r.w + 1, "add role fetch overflow: btn_right=%.1f scroll_right=%.1f", f_r.x + f_r.w, scroll_r.x + scroll_r.w)
+						}
+					}
+				}
+			}
+			st.add_role_modal_open = false
+			jatelo.test_app_destroy(&ta)
+		}
+	}
+}
+
+@(test)
+test_editor_pass_status_colors_placeholders_and_validation_copy :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	for dark in ([2]bool{false, true}) {
+		for vibe in ([2]model.Desk_Vibe{.Sunshine, .Quiet_Linen}) {
+			p := resolve_app_palette(dark, vibe)
+			testing.expect_value(t, add_role_fetch_status_color(p, true, false, "Fetching posting details..."), p.fg2)
+			testing.expect_value(t, add_role_fetch_status_color(p, false, true, "This posting appears closed; confirm on the company site or enter details manually."), p.coral_text)
+			testing.expect_value(t, add_role_fetch_status_color(p, false, false, "Prefilled from URL — check work-mode wording (3 days per week in office)."), p.ochre)
+			testing.expect_value(t, add_role_fetch_status_color(p, false, false, "Prefilled from URL. Review fields and click Save Role."), p.green_text)
+		}
+	}
+
+	testing.expect_value(t, job_source_input_placeholder(.HN_Algolia), "e.g. remote staff")
+	testing.expect_value(t, job_source_input_placeholder(.Ashby), "Board name, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Greenhouse), "Board name, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Lever), "Board name, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.SmartRecruiters), "Board name, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Workable), "Board name, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Recruitee), "Subdomain, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Pinpoint), "Subdomain, e.g. acme")
+	testing.expect_value(t, job_source_input_placeholder(.Careers_URL), "https://company.com/careers")
+	testing.expect_value(t, job_source_input_placeholder(.RSS_Blog), "https://company.com/feed.xml")
+
+	sub_msg, sub_ok := validate_job_source_input(.Pinpoint, "bad.slug")
+	testing.expect(t, !sub_ok)
+	testing.expect_value(t, sub_msg, "Enter just the company subdomain (letters, numbers, hyphens — e.g. acme)")
+
+	ats_msg, ats_ok := validate_job_source_input(.Ashby, "bad/slug")
+	testing.expect(t, !ats_ok)
+	testing.expect_value(t, ats_msg, "Enter just the board name (letters, numbers, hyphens — e.g. acme)")
 }

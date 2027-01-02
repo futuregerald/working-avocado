@@ -423,22 +423,20 @@ voice_mic_button :: proc(st: ^App_State, target: Voice_Target, id_str: string, c
 	hover_col := p.coral if is_active else (render.color_tint(p.bg_muted, 0.06) if p.is_dark else p.bg_subtle)
 	bdr_col: render.Color
 	if is_active {
-		if p.is_dark {
-			bdr_col = p.yellow if st.voice_listening else p.ochre
-		} else {
-			bdr_col = p.ink
-		}
+		bdr_col = render.rgb(0xFFFFFF) if p.is_dark else render.rgb(0x141414)
 	} else {
-		bdr_col = render.rgb(0x4A4A4A) if p.is_dark else render.rgb(0xB8B8B8)
+		bdr_col = control_border_color(p.is_dark)
 	}
+	active_ink := render.rgb(0x141414) if p.is_dark else render.rgb(0xFFFFFF)
+	active_accent := render.rgb(0xFFF8D6) if p.is_dark else bg_col
 
 	payload := new(Voice_Mic_Btn_Payload, context.temp_allocator)
 	payload^ = Voice_Mic_Btn_Payload{
 		bg          = bg_col,
 		hover_bg    = hover_col,
 		border      = bdr_col,
-		ink         = p.ink if is_active else p.fg,
-		accent      = p.yellow if is_active else bg_col,
+		ink         = active_ink if is_active else p.fg,
+		accent      = active_accent if is_active else bg_col,
 		focus_color = p.yellow if p.is_dark else p.ink,
 		listening   = is_active,
 		hovered     = hovered,
@@ -460,22 +458,61 @@ voice_mic_button :: proc(st: ^App_State, target: Voice_Target, id_str: string, c
 	)
 }
 
+format_voice_timer :: proc(
+	elapsed_ms: int,
+	max_ms := sys.AUDIO_MAX_SECONDS * 1000,
+	allocator := context.temp_allocator,
+) -> string {
+	cap_ms := max_ms if max_ms > 0 else 60_000
+	clamped_ms := clamp(elapsed_ms, 0, cap_ms)
+	el_s := clamped_ms / 1000
+	max_s := cap_ms / 1000
+	return fmt.aprintf("%d:%02d / %d:%02d", el_s / 60, el_s % 60, max_s / 60, max_s % 60, allocator = allocator)
+}
+
+voice_status_pill_colors :: proc(transcribing: bool) -> (bg: render.Color, fg: render.Color, border: render.Color) {
+	if transcribing {
+		return render.rgb(0xFFF3B0), render.rgb(0x141414), render.rgb(0x8C6000)
+	}
+	return render.rgb(0xC93518), render.rgb(0xFFFFFF), render.rgb(0x141414)
+}
+
 voice_status_pill :: proc(st: ^App_State, target: Voice_Target) -> (ui.Node, bool) {
 	if st == nil || st.voice_target != target || (!st.voice_listening && !st.voice_transcribing) {
 		return {}, false
 	}
+	fc := ui.current_ctx()
 	th := cav.use_theme()
-	p := th.palette
-	label := "Transcribing..." if st.voice_transcribing else fmt.tprintf("Listening %ds · Esc cancel", st.voice_elapsed_ms / 1000)
-	fg_col := p.ink if st.voice_listening else p.fg
-	bdr_col := p.ink if st.voice_listening else p.ochre
-	bar := voice_level_bar(st.voice_rms_level if st.voice_listening else 0.5, 42, 12, fg_col)
+	fnt_semi := cav.resolve_font_semibold(fc.sctx.renderer, th.fonts)
+	bg_col, fg_col, bdr_col := voice_status_pill_colors(st.voice_transcribing)
+
+	if st.voice_transcribing {
+		is_cloud := st.settings.voice_stt_mode == .Cloud && st.settings.voice_cloud_opt_in
+		label := "Transcribing via cloud..." if is_cloud else "Transcribing locally..."
+		leading := ui.icon_view(&fc.sctx, .Sparkles, size = 11, color = fg_col) if is_cloud else voice_lock_glyph(11, fg_col)
+		pill := scene.row(
+			leading,
+			ui.text(label, st = ui.Style{font_size = 11.0, font_id = fnt_semi, color = fg_col}),
+			spacing      = 6,
+			padding      = scene.pad_xy(10, 4),
+			bg           = bg_col,
+			radius       = 999,
+			border_width = 1,
+			border_color = bdr_col,
+			cross_align  = .Center,
+		)
+		return pill, true
+	}
+
+	timer_str := format_voice_timer(st.voice_elapsed_ms)
+	label := fmt.tprintf("Listening %s · Esc", timer_str)
+	bar := voice_level_bar(st.voice_rms_level, 42, 12, fg_col)
 	pill := scene.row(
 		bar,
-		ui.text(label, st = ui.Style{font_size = 11.0, color = fg_col}),
+		wa_tabular_text(label, 11.0, fg_col, fnt_semi),
 		spacing      = 8,
 		padding      = scene.pad_xy(10, 4),
-		bg           = p.yellow if st.voice_listening else p.yellow_soft,
+		bg           = bg_col,
 		radius       = 999,
 		border_width = 1,
 		border_color = bdr_col,

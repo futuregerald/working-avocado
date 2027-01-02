@@ -102,7 +102,7 @@ scrub_bearer_tokens :: proc(input: string, allocator: mem.Allocator) -> string {
 
 @(private="file")
 scrub_header_values :: proc(input: string, allocator: mem.Allocator) -> string {
-	headers := [7]string{
+	headers := [8]string{
 		"proxy-authorization",
 		"authorization",
 		"x-goog-api-key",
@@ -110,6 +110,7 @@ scrub_header_values :: proc(input: string, allocator: mem.Allocator) -> string {
 		"api-key",
 		"set-cookie",
 		"cookie",
+		"wa_mcp_ipc_token",
 	}
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, len(input) + 16, allocator)

@@ -1060,6 +1060,10 @@ Offer_Summary_Row :: struct {
 	base_salary:  i64,
 	annual_bonus: i64,
 	sign_on:      i64,
+	equity:       string,
+	benefits:     string,
+	deadline:     string,
+	work_mode:    string,
 	vault_total:  int,
 	vault_shared: int,
 }
@@ -1079,6 +1083,10 @@ list_offer_summaries :: proc(
 		        COALESCE(o.base_salary, 0) AS base_salary,
 		        COALESCE(o.annual_bonus, 0) AS annual_bonus,
 		        COALESCE(o.sign_on, 0) AS sign_on,
+		        COALESCE(o.equity, '') AS equity,
+		        COALESCE(o.benefits, '') AS benefits,
+		        COALESCE(o.deadline, '') AS deadline,
+		        COALESCE(r.work_mode, 'Remote') AS work_mode,
 		        COALESCE(v.vault_total, 0) AS vault_total,
 		        COALESCE(v.vault_shared, 0) AS vault_shared
 		 FROM roles r
@@ -1102,6 +1110,10 @@ list_offer_summaries :: proc(
 	}
 	out := make([]model.Offer_Summary, len(rows), allocator)
 	for r, i in rows {
+		wm := model.work_mode_from_label(r.work_mode)
+		if len(r.work_mode) > 0 {
+			delete(r.work_mode, allocator)
+		}
 		out[i] = model.Offer_Summary{
 			role_id      = r.role_id,
 			company      = r.company,
@@ -1109,6 +1121,10 @@ list_offer_summaries :: proc(
 			base_salary  = r.base_salary,
 			annual_bonus = r.annual_bonus,
 			sign_on      = r.sign_on,
+			equity       = r.equity,
+			benefits     = r.benefits,
+			deadline     = r.deadline,
+			work_mode    = wm,
 			vault_total  = r.vault_total,
 			vault_shared = r.vault_shared,
 		}

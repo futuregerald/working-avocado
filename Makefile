@@ -27,6 +27,10 @@ smoke: build
 	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
 	JATELO_THEME=dark  JATELO_WIDTH=1440 JATELO_HEIGHT=900 JATELO_SMOKE_FRAMES=15 JATELO_DUMP_PPM=/tmp/wa-dark-1440.ppm  ./$(BIN) --demo --db=/tmp/wa-smoke.db
 	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
+	JATELO_VIBE=quiet_linen JATELO_THEME=light JATELO_WIDTH=1440 JATELO_HEIGHT=900 JATELO_SMOKE_FRAMES=15 JATELO_DUMP_PPM=/tmp/wa-linen-light-1440.ppm ./$(BIN) --demo --db=/tmp/wa-smoke.db
+	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
+	JATELO_VIBE=quiet_linen JATELO_THEME=dark  JATELO_WIDTH=1440 JATELO_HEIGHT=900 JATELO_SMOKE_FRAMES=15 JATELO_DUMP_PPM=/tmp/wa-linen-dark-1440.ppm  ./$(BIN) --demo --db=/tmp/wa-smoke.db
+	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
 	JATELO_THEME=light JATELO_WIDTH=1440 JATELO_HEIGHT=900 JATELO_SMOKE_FRAMES=20 JATELO_DUMP_PPM=/tmp/wa-ask-light-1440.ppm ./$(BIN) --demo --open-ask --db=/tmp/wa-smoke.db
 	rm -f /tmp/wa-smoke.db /tmp/wa-smoke.db-wal /tmp/wa-smoke.db-shm
 	JATELO_THEME=dark  JATELO_WIDTH=1440 JATELO_HEIGHT=900 JATELO_SMOKE_FRAMES=20 JATELO_DUMP_PPM=/tmp/wa-ask-dark-1440.ppm  ./$(BIN) --demo --open-ask --db=/tmp/wa-smoke.db

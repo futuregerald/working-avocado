@@ -147,7 +147,7 @@ has_encrypted_rows :: proc(s: ^Store) -> (bool, db.Error) {
 		"SELECT 1 FROM offer_details WHERE enc_version >= 1 OR notes LIKE 'waenc1:%' LIMIT 1",
 		"SELECT 1 FROM offer_vault_items WHERE enc_version >= 1 OR file_path LIKE 'waenc1:%' OR content LIKE 'waenc1:%' LIMIT 1",
 		"SELECT 1 FROM profile_taste WHERE enc_version >= 1 OR learned_boosts LIKE 'waenc1:%' OR learned_penalties LIKE 'waenc1:%' LIMIT 1",
-		"SELECT 1 FROM profiles WHERE enc_version >= 1 OR agent_instructions LIKE 'waenc1:%' LIMIT 1",
+		"SELECT 1 FROM profiles WHERE enc_version >= 1 OR agent_instructions LIKE 'waenc1:%' OR base_cover_letter_path LIKE 'waenc1:%' LIMIT 1",
 	}
 	for q in queries {
 		_, found, err := db.query_one(int, s.conn, q)
@@ -190,8 +190,9 @@ Mig_Letter_Row :: struct {
 
 @(private="file")
 Mig_Profile_Row :: struct {
-	id:                 i64,
-	agent_instructions: string,
+	id:                     i64,
+	agent_instructions:     string,
+	base_cover_letter_path: string,
 }
 
 @(private="file")
@@ -315,7 +316,7 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 		prof_rows, pferr := db.query(
 			Mig_Profile_Row,
 			c,
-			"SELECT id, agent_instructions FROM profiles WHERE enc_version = 0",
+			"SELECT id, agent_instructions, base_cover_letter_path FROM profiles WHERE enc_version = 0",
 			allocator = context.temp_allocator,
 		)
 		if !db.error_ok(pferr) {
@@ -324,16 +325,28 @@ migrate_encrypt_plaintext :: proc(s: ^Store) -> (int, db.Error) {
 		defer db.free_rows(Mig_Profile_Row, prof_rows, context.temp_allocator)
 		for row in prof_rows {
 			ei := row.agent_instructions
+			did_mig := false
 			if len(ei) > 0 {
 				enc_v, _, e1 := encrypt_col(p.cipher, ei, row.id, "profiles", "agent_instructions", context.temp_allocator)
 				if !db.error_ok(e1) { return e1 }
 				ei = enc_v
+				did_mig = true
+			}
+			ebl := row.base_cover_letter_path
+			if len(ebl) > 0 {
+				enc_v, _, e2 := encrypt_col(p.cipher, ebl, row.id, "profiles", "base_cover_letter_path", context.temp_allocator)
+				if !db.error_ok(e2) { return e2 }
+				ebl = enc_v
+				did_mig = true
+			}
+			if did_mig {
 				p.migrated += 1
 			}
 			if _, uerr := db.exec(
 				c,
-				"UPDATE profiles SET agent_instructions = ?, enc_version = 1 WHERE id = ?",
+				"UPDATE profiles SET agent_instructions = ?, base_cover_letter_path = ?, enc_version = 1 WHERE id = ?",
 				db.arg(ei),
+				db.arg(ebl),
 				db.arg(row.id),
 			); !db.error_ok(uerr) {
 				return uerr
@@ -571,6 +584,25 @@ setting_value_looks_like_secret :: proc(val: string) -> bool {
 }
 
 @(private="file")
+is_thinking_level_setting_key :: proc(key: string) -> bool {
+	switch strings.to_lower(strings.trim_space(key), context.temp_allocator) {
+	case "ai_thinking_level", "search_thinking_level", "writing_thinking_level":
+		return true
+	}
+	return false
+}
+
+@(private="file")
+is_valid_thinking_level_setting :: proc(val: string) -> bool {
+	t := strings.to_lower(strings.trim_space(val), context.temp_allocator)
+	switch t {
+	case "", "default", "off", "low", "medium", "high", "xhigh":
+		return true
+	}
+	return false
+}
+
+@(private="file")
 replace_owned_setting :: proc(dst: ^string, val: string, allocator: mem.Allocator) {
 	if len(dst^) > 0 {
 		delete(dst^, allocator)
@@ -597,6 +629,8 @@ load_settings :: proc(s: ^Store, allocator := context.allocator) -> (model.App_S
 		switch r.key {
 		case "theme":
 			out.dark_theme = r.value == "dark"
+		case "desk_vibe":
+			out.desk_vibe = model.desk_vibe_from_label(r.value)
 		case "reduced_motion":
 			out.reduced_motion = r.value == "1" || r.value == "true"
 		case "cap_60hz":
@@ -624,6 +658,16 @@ load_settings :: proc(s: ^Store, allocator := context.allocator) -> (model.App_S
 			}
 		case "ai_model":
 			replace_owned_setting(&out.ai_model, r.value, allocator)
+		case "ai_thinking_level":
+			replace_owned_setting(&out.ai_thinking_level, r.value, allocator)
+		case "search_model":
+			replace_owned_setting(&out.search_model, r.value, allocator)
+		case "search_thinking_level":
+			replace_owned_setting(&out.search_thinking_level, r.value, allocator)
+		case "writing_model":
+			replace_owned_setting(&out.writing_model, r.value, allocator)
+		case "writing_thinking_level":
+			replace_owned_setting(&out.writing_thinking_level, r.value, allocator)
 		case "custom_acp_cmd":
 			replace_owned_setting(&out.custom_acp_cmd, r.value, allocator)
 		case "custom_base_url":
@@ -666,6 +710,9 @@ save_setting :: proc(s: ^Store, key: string, value: string) -> db.Error {
 	if setting_value_looks_like_secret(value) {
 		return db.make_error(.Invalid_Arg, "value appears to contain secret credentials")
 	}
+	if is_thinking_level_setting_key(key) && !is_valid_thinking_level_setting(value) {
+		return db.make_error(.Invalid_Arg, "invalid thinking level setting")
+	}
 	if strings.to_lower(strings.trim_space(key), context.temp_allocator) == "op_secret_ref" {
 		trimmed_ref := strings.trim_space(value)
 		if len(trimmed_ref) > 0 {
@@ -693,11 +740,17 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 	if s == nil || s.conn == nil {
 		return db.make_error(.Closed, "store is closed")
 	}
+	if !is_valid_thinking_level_setting(settings.ai_thinking_level) ||
+		!is_valid_thinking_level_setting(settings.search_thinking_level) ||
+		!is_valid_thinking_level_setting(settings.writing_thinking_level) {
+		return db.make_error(.Invalid_Arg, "invalid thinking level setting")
+	}
 	ctx := Save_Settings_Ctx{settings = settings}
 	return db.tx_with_user(s.conn, &ctx, proc(c: ^db.DB, u: rawptr) -> db.Error {
 		p := cast(^Save_Settings_Ctx)u
-		pairs := [20][2]string{
+		pairs := [26][2]string{
 			{"theme", "dark" if p.settings.dark_theme else "light"},
+			{"desk_vibe", model.desk_vibe_label(p.settings.desk_vibe)},
 			{"reduced_motion", "1" if p.settings.reduced_motion else "0"},
 			{"cap_60hz", "1" if p.settings.cap_60hz else "0"},
 			{"active_profile_id", fmt.tprintf("%d", p.settings.active_profile_id)},
@@ -707,6 +760,11 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 			{"ai_engine", p.settings.ai_engine if len(p.settings.ai_engine) > 0 else "acp-claude"},
 			{"provider_mode", p.settings.provider_mode if len(p.settings.provider_mode) > 0 else "acp"},
 			{"ai_model", p.settings.ai_model},
+			{"ai_thinking_level", strings.to_lower(strings.trim_space(p.settings.ai_thinking_level), context.temp_allocator)},
+			{"search_model", p.settings.search_model},
+			{"search_thinking_level", strings.to_lower(strings.trim_space(p.settings.search_thinking_level), context.temp_allocator)},
+			{"writing_model", p.settings.writing_model},
+			{"writing_thinking_level", strings.to_lower(strings.trim_space(p.settings.writing_thinking_level), context.temp_allocator)},
 			{"custom_acp_cmd", p.settings.custom_acp_cmd},
 			{"custom_base_url", p.settings.custom_base_url},
 			{"allow_local_endpoint", "1" if p.settings.allow_local_endpoint else "0"},
@@ -719,6 +777,9 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 			{"voice_whisper_bin", p.settings.voice_whisper_bin},
 		}
 		for kv in pairs {
+			if setting_value_looks_like_secret(kv[1]) {
+				return db.make_error(.Invalid_Arg, "settings value appears to contain secret credentials")
+			}
 			_, err := db.exec(
 				c,
 				`INSERT INTO app_settings(key, value, updated_at) VALUES(?, ?, datetime('now'))
@@ -731,6 +792,9 @@ save_settings :: proc(s: ^Store, settings: model.App_Settings) -> db.Error {
 			}
 		}
 		trimmed_ref := strings.trim_space(p.settings.op_secret_ref)
+		if setting_value_looks_like_secret(trimmed_ref) {
+			return db.make_error(.Invalid_Arg, "op_secret_ref appears to contain secret credentials")
+		}
 		ref_ok := len(trimmed_ref) == 0
 		if !ref_ok {
 			_, perr := sec.parse_op_uri(trimmed_ref, context.temp_allocator)

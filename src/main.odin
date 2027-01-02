@@ -2,6 +2,7 @@ package main
 
 import "core:crypto"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -64,6 +65,12 @@ g_open_trends_on_start: bool
 g_run_scheduled: bool
 
 @(private="file")
+g_show_version: bool
+
+@(private="file")
+g_mcp_server_mode: bool
+
+@(private="file")
 g_schedule_force: bool
 
 @(private="file")
@@ -74,6 +81,9 @@ g_profile_filter: string
 
 @(private="file")
 g_dark_override: Maybe(bool)
+
+@(private="file")
+g_vibe_override: Maybe(model.Desk_Vibe)
 
 @(private="file")
 parse_env_dim :: proc(name: string, fallback: i32) -> i32 {
@@ -113,6 +123,10 @@ parse_cli_args :: proc() {
 			g_open_trends_on_start = true
 		} else if arg == "--run-scheduled" {
 			g_run_scheduled = true
+		} else if arg == "--version" || arg == "-v" {
+			g_show_version = true
+		} else if arg == "--mcp-server" {
+			g_mcp_server_mode = true
 		} else if arg == "--force" {
 			g_schedule_force = true
 		} else if strings.has_prefix(arg, "--schedule-id=") {
@@ -161,6 +175,9 @@ app_on_window_open :: proc(w: platform.Window_Handle) {
 app_init :: proc() {
 	if g_dark_override != nil {
 		g_state.settings.dark_theme = g_dark_override.?
+	}
+	if g_vibe_override != nil {
+		g_state.settings.desk_vibe = g_vibe_override.?
 	}
 	wa_ui.app_state_apply_theme_and_motion(&g_state)
 	ai.session_set_wake(&g_state.ai_session, ai_wake_cb, nil)
@@ -341,10 +358,12 @@ run_scheduled_cli :: proc(
 				dns_resolver_user = dns_user,
 			}
 
+			sup_urls, sup_keys, _ := store.list_active_suppressed_memory(s, prof.id, context.temp_allocator)
 			started_at := eff_now
+			eff_target := strings.trim_space(prof.target_role) if len(strings.trim_space(prof.target_role)) > 0 else prof.subtitle
 			batch := hunt.run_hunt_sync(
 				prof.id,
-				prof.subtitle,
+				eff_target,
 				resume_txt,
 				taste,
 				sources,
@@ -355,6 +374,10 @@ run_scheduled_cli :: proc(
 				sched.id,
 				context.allocator,
 				bl_rules,
+				nil,
+				nil,
+				sup_urls,
+				sup_keys,
 			)
 			for i in 0 ..< len(existing_roles) {
 				model.destroy_role(&existing_roles[i])
@@ -364,8 +387,9 @@ run_scheduled_cli :: proc(
 			src_updates := make([]store.Source_Status_Update, len(batch.source_outcomes), context.temp_allocator)
 			for oc, idx in batch.source_outcomes {
 				src_updates[idx] = store.Source_Status_Update{
-					source_id  = oc.source_id,
-					last_error = oc.err_msg,
+					source_id     = oc.source_id,
+					last_error    = oc.err_msg,
+					posting_count = oc.posting_count,
 				}
 			}
 
@@ -439,14 +463,87 @@ app_view :: proc() -> ui.Node {
 	return wa_ui.workbench_view(&g_state)
 }
 
+@(private="file")
+IPC_Proxy_Ctx :: struct {
+	addr:  string,
+	token: string,
+}
+
+@(private="file")
+ipc_proxy_mcp_tool_handler :: proc(
+	user: rawptr,
+	tool_name: string,
+	args_json: string,
+	allocator: mem.Allocator,
+) -> (content: string, is_error: bool) {
+	p := cast(^IPC_Proxy_Ctx)user
+	if p == nil {
+		return strings.clone("IPC proxy unavailable", allocator), true
+	}
+	req_line := ai.mcp_encode_ipc_request(p.token, tool_name, args_json, context.temp_allocator)
+	raw, ok := sys.ipc_client_call(p.addr, req_line, sys.IPC_DEFAULT_TIMEOUT_MS, nil, context.temp_allocator)
+	if !ok {
+		return strings.clone("Failed to reach Working Avocado GUI IPC bridge", allocator), true
+	}
+	resp, dec_ok := ai.mcp_decode_ipc_response(raw, context.temp_allocator)
+	if !dec_ok {
+		return strings.clone("Invalid IPC bridge response", allocator), true
+	}
+	if !resp.ok {
+		msg := resp.err_msg if len(resp.err_msg) > 0 else (resp.content if len(resp.content) > 0 else "IPC bridge rejected tool call")
+		return strings.clone(msg, allocator), true
+	}
+	return strings.clone(resp.content, allocator), resp.is_error
+}
+
+@(private="file")
+cleanup_cli_globals :: proc() {
+	if len(g_db_path) > 0 {
+		delete(g_db_path)
+		g_db_path = ""
+	}
+	if len(g_profile_filter) > 0 {
+		delete(g_profile_filter)
+		g_profile_filter = ""
+	}
+}
+
 main :: proc() {
 	parse_cli_args()
+
+	if g_show_version {
+		fmt.println(model.app_version_cli_line(context.temp_allocator))
+		cleanup_cli_globals()
+		os.exit(0)
+	}
+
+	if g_mcp_server_mode {
+		ipc_addr := strings.trim_space(os.get_env("WA_MCP_IPC_ADDR", context.allocator))
+		ipc_token := strings.trim_space(os.get_env("WA_MCP_IPC_TOKEN", context.allocator))
+		if len(ipc_addr) > 0 && len(ipc_token) > 0 {
+			proxy := IPC_Proxy_Ctx{addr = ipc_addr, token = ipc_token}
+			ai.mcp_serve_stdio(os.stdin, os.stdout, ipc_proxy_mcp_tool_handler, &proxy)
+			sys.ipc_wipe_string(&ipc_token, context.allocator)
+			delete(ipc_addr, context.allocator)
+			cleanup_cli_globals()
+			os.exit(0)
+		}
+		if len(ipc_addr) > 0 { delete(ipc_addr, context.allocator) }
+		if len(ipc_token) > 0 { sys.ipc_wipe_string(&ipc_token, context.allocator) }
+	}
 
 	theme_env := strings.to_lower(strings.trim_space(os.get_env("JATELO_THEME", context.temp_allocator)), context.temp_allocator)
 	if theme_env == "dark" {
 		g_dark_override = true
 	} else if theme_env == "light" {
 		g_dark_override = false
+	}
+
+	vibe_env := strings.to_lower(strings.trim_space(os.get_env("JATELO_VIBE", context.temp_allocator)), context.temp_allocator)
+	if vibe_env == "quiet_linen" || vibe_env == "quiet-linen" || vibe_env == "linen" {
+		g_vibe_override = .Quiet_Linen
+	} else if vibe_env == "sunshine" {
+		g_vibe_override = .Sunshine
 	}
 
 	bypass_keychain := g_demo_mode ||
@@ -488,29 +585,38 @@ main :: proc() {
 		crypto.zero_explicit(&ephem_key, len(ephem_key))
 	} else {
 		secrets = sec.production_secret_store()
-		cerr := sec.cipher_init_or_create(&g_cipher, secrets)
-		if cerr == .None {
-			cipher_ptr = &g_cipher
-		} else {
-			fmt.eprintln("warning: System Keychain unavailable; local database encryption paused for this session")
-		}
 	}
 
 	s, err := store.open_store(g_db_path, nil, context.allocator, cipher_ptr)
 	if !db.error_ok(err) {
 		e := err
 		fmt.eprintf("failed to open database %s: %s\n", g_db_path, db.error_msg(&e))
+		cleanup_cli_globals()
 		os.exit(1)
 	}
 	g_store = s
 
-	if !bypass_keychain && cipher_ptr == nil {
+	if !bypass_keychain {
 		has_enc, he_err := store.has_encrypted_rows(g_store)
-		if !db.error_ok(he_err) || has_enc {
-			fmt.eprintln("error: System Keychain is locked or unavailable and this database contains encrypted records; unlock System Keychain before opening")
+		if !db.error_ok(he_err) {
+			e := he_err
+			fmt.eprintf("error: failed to inspect database encryption state: %s\n", db.error_msg(&e))
 			store.close_store(g_store)
 			g_store = nil
+			cleanup_cli_globals()
 			os.exit(1)
+		}
+		if has_enc {
+			cerr := sec.cipher_init_existing(&g_cipher, secrets)
+			if cerr != .None {
+				fmt.eprintln("error: System Keychain is locked or unavailable and this database contains encrypted records; unlock System Keychain before opening")
+				sec.cipher_destroy(&g_cipher)
+				store.close_store(g_store)
+				g_store = nil
+				cleanup_cli_globals()
+				os.exit(1)
+			}
+			store.attach_cipher(g_store, &g_cipher)
 		}
 	}
 
@@ -535,6 +641,20 @@ main :: proc() {
 		if db.error_ok(perr) && len(existing) == 0 {
 			_ = store.seed_demo_profiles(g_store)
 		}
+	}
+
+	if g_mcp_server_mode {
+		_, _ = db.exec(g_store.conn, "PRAGMA busy_timeout = 5000;")
+		wa_ui.run_headless_mcp_server(g_store, os.stdin, os.stdout, jnet.default_transport(), nil, nil, secrets)
+		store.close_store(g_store)
+		g_store = nil
+		sec.cipher_destroy(&g_cipher)
+		if g_use_demo_secrets {
+			sec.mock_secret_store_destroy(&g_demo_secrets)
+			g_use_demo_secrets = false
+		}
+		cleanup_cli_globals()
+		os.exit(0)
 	}
 
 	if g_run_scheduled {
@@ -584,14 +704,19 @@ main :: proc() {
 		voice.production_stt_engine(),
 	)
 
+	if g_vibe_override != nil {
+		g_state.settings.desk_vibe = g_vibe_override.?
+	}
+
 	init_dark := g_state.settings.dark_theme
+	init_vibe := g_state.settings.desk_vibe
 	win_w := parse_env_dim("JATELO_WIDTH", 1440)
 	win_h := parse_env_dim("JATELO_HEIGHT", 900)
 
 	jatelo.run(jatelo.App{
 		title          = "Working Avocado",
 		size           = {win_w, win_h},
-		tokens         = cav.tokens_dark() if init_dark else cav.tokens_light(),
+		tokens         = wa_ui.resolve_app_tokens(init_dark, init_vibe),
 		window         = platform.Window_Config{resizable = .Enabled, live_reflow = true, min_size = {960, 640}},
 		max_fps        = 60 if g_state.settings.cap_60hz else 0,
 		init           = app_init,

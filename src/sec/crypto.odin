@@ -26,6 +26,30 @@ cipher_init_from_key :: proc(c: ^Cipher, raw_key: []u8) -> Sec_Error {
 	return .None
 }
 
+cipher_init_existing :: proc(c: ^Cipher, store: Secret_Store) -> Sec_Error {
+	if c == nil {
+		return .Invalid_Input
+	}
+	if store.get == nil {
+		return .Backend_Unavailable
+	}
+	encoded, gerr := store.get(store.user, SERVICE_NAME, MASTER_KEY_ACCOUNT, context.temp_allocator)
+	if gerr != .None {
+		return gerr
+	}
+	defer {
+		enc_mut := encoded
+		wipe_bytes(transmute([]u8)enc_mut)
+	}
+	decoded, derr := base64.decode(encoded, base64.DEC_URL_TABLE, context.temp_allocator, {.Strict, .No_Padding})
+	if derr != nil || len(decoded) != MASTER_KEY_BYTES {
+		wipe_bytes(decoded)
+		return .Crypto_Failed
+	}
+	defer wipe_bytes(decoded)
+	return cipher_init_from_key(c, decoded)
+}
+
 cipher_init_or_create :: proc(c: ^Cipher, store: Secret_Store) -> Sec_Error {
 	if c == nil {
 		return .Invalid_Input
@@ -33,19 +57,9 @@ cipher_init_or_create :: proc(c: ^Cipher, store: Secret_Store) -> Sec_Error {
 	if store.get == nil || store.set == nil {
 		return .Backend_Unavailable
 	}
-	encoded, gerr := store.get(store.user, SERVICE_NAME, MASTER_KEY_ACCOUNT, context.temp_allocator)
+	gerr := cipher_init_existing(c, store)
 	if gerr == .None {
-		defer {
-			enc_mut := encoded
-			wipe_bytes(transmute([]u8)enc_mut)
-		}
-		decoded, derr := base64.decode(encoded, base64.DEC_URL_TABLE, context.temp_allocator, {.Strict, .No_Padding})
-		if derr != nil || len(decoded) != MASTER_KEY_BYTES {
-			wipe_bytes(decoded)
-			return .Crypto_Failed
-		}
-		defer wipe_bytes(decoded)
-		return cipher_init_from_key(c, decoded)
+		return .None
 	}
 	if gerr != .Not_Found {
 		return gerr

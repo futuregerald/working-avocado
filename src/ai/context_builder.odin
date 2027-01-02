@@ -6,27 +6,30 @@ import "core:strings"
 import "../model"
 
 Role_Prompt_Context :: struct {
-	profile:                model.Profile,
-	agent_instructions:     string,
-	blocklist_rules:        []model.Blocklist_Rule,
-	job_sources:            []model.Job_Source,
-	role:                   model.Role,
-	has_role:               bool,
-	resume:                 model.Resume_Record,
-	has_resume:             bool,
-	resume_file_name:       string,
-	cover_letter:           model.Cover_Letter,
-	has_cover_letter:       bool,
-	cover_letter_file_name: string,
-	notes:                  []model.Role_Note,
-	vault_items:            []model.Offer_Vault_Item,
-	taste_summary:          string,
+	profile:                    model.Profile,
+	agent_instructions:         string,
+	blocklist_rules:            []model.Blocklist_Rule,
+	job_sources:                []model.Job_Source,
+	role:                       model.Role,
+	has_role:                   bool,
+	resume:                     model.Resume_Record,
+	has_resume:                 bool,
+	resume_file_name:           string,
+	base_cover_letter_file_name: string,
+	cover_letter:               model.Cover_Letter,
+	has_cover_letter:           bool,
+	cover_letter_file_name:     string,
+	notes:                      []model.Role_Note,
+	vault_items:                []model.Offer_Vault_Item,
+	taste_summary:              string,
 }
 
 Built_Context :: struct {
-	system_prompt:      string,
-	shared_notes_count: int,
-	shared_vault_count: int,
+	system_prompt:          string,
+	static_system_prompt:   string,
+	volatile_system_prompt: string,
+	shared_notes_count:     int,
+	shared_vault_count:     int,
 }
 
 @(private="file")
@@ -46,12 +49,11 @@ build_role_prompt_context :: proc(
 	case .Ask_Avocado:
 		strings.write_string(&sb, "You are Working Avocado, a calm, candid job search assistant with full workspace Q&A and app-control tools.\n")
 		strings.write_string(&sb, "Give concise, grounded advice without hype or fabrication. Prefer deterministic built-in tools over prose.\n")
-		strings.write_string(&sb, "Tool routing: call search_app_docs for any question about Working Avocado features, settings, shortcuts, or troubleshooting; call import_role_from_url for direct job posting URLs; call run_stale_link_audit for stale-link checks; call get_agent_context, update_agent_instructions, or manage_blocklist for profile rules; and when importing spreadsheets (.csv/.tsv/.xlsx/.json), ALWAYS call inspect_import_file first followed by import_spreadsheet_file (never row-by-row create_role).\n")
-		strings.write_string(&sb, "When running over ACP without native function calling, emit a tool action as <working_avocado_action>{\"name\":\"<tool>\",\"arguments\":{...}}</working_avocado_action> and wait for <working_avocado_action_result>.\n")
+		strings.write_string(&sb, "Tool routing: call search_app_docs for any question about Working Avocado features, settings, shortcuts, or troubleshooting; call search_discovery_memory before searching and record_discovery_memory after checking leads or rejecting/holding roles; call search_ats_board across all 7 ATS providers (Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, Pinpoint); call import_role_from_url for direct job posting URLs; call run_stale_link_audit for stale-link checks; call get_agent_context, update_agent_instructions, update_profile_search_prefs, or manage_blocklist for profile rules; and when importing spreadsheets (.csv/.tsv/.xlsx/.json), ALWAYS call inspect_import_file first followed by import_spreadsheet_file (never row-by-row create_role).\n")
 	case .Job_Search:
-		strings.write_string(&sb, "You are Working Avocado running an active multi-channel job search grounded in the candidate's resume, custom instructions, and blocklist.\n")
-		strings.write_string(&sb, "Prefer deterministic built-in tools: search_ats_board, search_hn_threads, discover_company_sources, fetch_job_description, import_role_from_url, create_role, run_stale_link_audit, get_agent_context, manage_blocklist, update_agent_instructions, search_app_docs, and inspect_import_file + import_spreadsheet_file for spreadsheets (never row-by-row create_role).\n")
-		strings.write_string(&sb, "When running over ACP without native function calling, emit a tool action as <working_avocado_action>{\"name\":\"<tool>\",\"arguments\":{...}}</working_avocado_action> and wait for <working_avocado_action_result>.\n\n")
+		strings.write_string(&sb, "You are Working Avocado running an active multi-channel job search grounded in the candidate's resume, saved target role, custom instructions, and blocklist.\n")
+		strings.write_string(&sb, "Prefer deterministic built-in tools: search_discovery_memory, record_discovery_memory, search_ats_board (Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, Pinpoint), search_hn_threads, discover_company_sources, fetch_job_description, import_role_from_url, create_role, run_stale_link_audit, get_agent_context, manage_blocklist, update_agent_instructions, update_profile_search_prefs, search_app_docs, and inspect_import_file + import_spreadsheet_file for spreadsheets (never row-by-row create_role).\n")
+		strings.write_string(&sb, "INCREMENTAL SAVING RULE: As soon as you verify each qualifying role, immediately save it with create_role or import_role_from_url so it appears live on the candidate's desk right away—never wait until the end of the search to batch saves.\n\n")
 		strings.write_string(&sb, JOB_SEARCH_PLAYBOOK_MD)
 		strings.write_string(&sb, "\n\n")
 	case .Cover_Letter:
@@ -70,6 +72,16 @@ build_role_prompt_context :: proc(
 			fmt.sbprintf(&sb, " (%s)", ctx.profile.subtitle)
 		}
 		strings.write_byte(&sb, '\n')
+	}
+
+	if len(strings.trim_space(ctx.profile.target_role)) > 0 {
+		fmt.sbprintf(&sb, "Saved Target Role: %s\n", neutralize_untrusted_tags(ctx.profile.target_role, context.temp_allocator))
+	}
+	if len(strings.trim_space(ctx.profile.target_location)) > 0 {
+		fmt.sbprintf(&sb, "Saved Target Location: %s\n", neutralize_untrusted_tags(ctx.profile.target_location, context.temp_allocator))
+	}
+	if len(strings.trim_space(ctx.profile.target_min_comp)) > 0 {
+		fmt.sbprintf(&sb, "Saved Minimum Comp: %s\n", neutralize_untrusted_tags(ctx.profile.target_min_comp, context.temp_allocator))
 	}
 
 	eff_instr := strings.trim_space(ctx.agent_instructions)
@@ -121,14 +133,20 @@ build_role_prompt_context :: proc(
 	if len(strings.trim_space(ctx.resume_file_name)) > 0 {
 		fmt.sbprintf(&sb, "Attached Resume File: %s\n", neutralize_untrusted_tags(ctx.resume_file_name, context.temp_allocator))
 	}
-	if len(strings.trim_space(ctx.cover_letter_file_name)) > 0 {
-		fmt.sbprintf(&sb, "Attached Cover Letter File: %s\n", neutralize_untrusted_tags(ctx.cover_letter_file_name, context.temp_allocator))
+	if len(strings.trim_space(ctx.base_cover_letter_file_name)) > 0 {
+		fmt.sbprintf(&sb, "Attached Base Cover Letter File: %s\n", neutralize_untrusted_tags(ctx.base_cover_letter_file_name, context.temp_allocator))
 	}
 
 	if ctx.has_resume && len(strings.trim_space(ctx.resume.body_text)) > 0 {
 		strings.write_string(&sb, "\nCandidate Resume:\n")
 		strings.write_string(&sb, neutralize_untrusted_tags(ctx.resume.body_text, context.temp_allocator))
 		strings.write_byte(&sb, '\n')
+	}
+
+	static_end := strings.builder_len(sb)
+
+	if len(strings.trim_space(ctx.cover_letter_file_name)) > 0 {
+		fmt.sbprintf(&sb, "Attached Cover Letter File: %s\n", neutralize_untrusted_tags(ctx.cover_letter_file_name, context.temp_allocator))
 	}
 
 	if ctx.has_cover_letter && len(strings.trim_space(ctx.cover_letter.body)) > 0 {
@@ -197,9 +215,35 @@ build_role_prompt_context :: proc(
 		shared_vault += 1
 	}
 
+	full := strings.to_string(sb)
 	return Built_Context{
-		system_prompt      = strings.to_string(sb),
-		shared_notes_count = shared_notes,
-		shared_vault_count = shared_vault,
+		system_prompt          = full,
+		static_system_prompt   = full[:static_end],
+		volatile_system_prompt = strings.trim_left(full[static_end:], "\n"),
+		shared_notes_count     = shared_notes,
+		shared_vault_count     = shared_vault,
 	}
+}
+
+build_acp_turn_prompt :: proc(
+	system_prompt: string,
+	user_prompt: string,
+	is_first_turn: bool,
+	selection_delta: string = "",
+	allocator := context.allocator,
+) -> string {
+	sb: strings.Builder
+	cap_hint := len(user_prompt) + len(selection_delta) + (len(system_prompt) if is_first_turn else 0) + 64
+	strings.builder_init_len_cap(&sb, 0, cap_hint, allocator)
+	if is_first_turn && len(strings.trim_space(system_prompt)) > 0 {
+		strings.write_string(&sb, "<workspace_context>\n")
+		strings.write_string(&sb, system_prompt)
+		strings.write_string(&sb, "\n</workspace_context>\n\n")
+	} else if !is_first_turn && len(strings.trim_space(selection_delta)) > 0 {
+		strings.write_string(&sb, "<selection_context>\n")
+		strings.write_string(&sb, selection_delta)
+		strings.write_string(&sb, "\n</selection_context>\n\n")
+	}
+	strings.write_string(&sb, user_prompt)
+	return strings.to_string(sb)
 }

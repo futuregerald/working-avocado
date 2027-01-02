@@ -46,7 +46,7 @@ test_schema_v2_fresh_and_v1_upgrade :: proc(t: ^testing.T) {
 	ver, verr := schema_version(s_fresh.conn)
 	testing.expect(t, db.error_ok(verr))
 	testing.expect_value(t, ver, CURRENT_SCHEMA_VERSION)
-	testing.expect_value(t, CURRENT_SCHEMA_VERSION, 5)
+	testing.expect_value(t, CURRENT_SCHEMA_VERSION, 7)
 
 	db_path := fmt.tprintf("/tmp/wa-v1-upgrade-%d.db", os.get_pid())
 	_ = os.remove(db_path)
@@ -487,4 +487,229 @@ test_delete_profile_cascades_and_plaintext_taste_migration :: proc(t: ^testing.T
 	taste_cnt, _, tc_err := db.query_one(int, s_plain.conn, "SELECT COUNT(*) FROM profile_taste WHERE profile_id = ?", db.arg(pid))
 	testing.expect(t, db.error_ok(tc_err))
 	testing.expect_value(t, taste_cnt, 0)
+}
+
+@(test)
+test_schema_v6_to_v7_upgrade_and_discovery_memory_lifecycle :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	db_path := fmt.tprintf("/tmp/wa-v6-to-v7-%d.db", os.get_pid())
+	_ = os.remove(db_path)
+	_ = os.remove(strings.concatenate({db_path, "-wal"}, context.temp_allocator))
+	_ = os.remove(strings.concatenate({db_path, "-shm"}, context.temp_allocator))
+	defer {
+		_ = os.remove(db_path)
+		_ = os.remove(strings.concatenate({db_path, "-wal"}, context.temp_allocator))
+		_ = os.remove(strings.concatenate({db_path, "-shm"}, context.temp_allocator))
+	}
+
+	raw_conn, oerr := db.open(db_path, db.Open_Options{}, context.allocator)
+	testing.expect(t, db.error_ok(oerr))
+	testing.expect(t, db.error_ok(db.exec_ddl(raw_conn, `
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+		CREATE TABLE profiles (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			slug TEXT UNIQUE NOT NULL,
+			display_name TEXT NOT NULL,
+			first_name TEXT NOT NULL,
+			email TEXT NOT NULL DEFAULT '',
+			monogram TEXT NOT NULL DEFAULT 'WA',
+			subtitle TEXT NOT NULL DEFAULT '',
+			agent_instructions TEXT NOT NULL DEFAULT '',
+			target_role TEXT NOT NULL DEFAULT '',
+			target_location TEXT NOT NULL DEFAULT '',
+			target_min_comp TEXT NOT NULL DEFAULT '',
+			base_cover_letter_path TEXT NOT NULL DEFAULT '',
+			enc_version INTEGER NOT NULL DEFAULT 0,
+			quote_idx INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE job_sources (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL DEFAULT 'ashby',
+			slug_or_url TEXT NOT NULL,
+			label TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+			auto_discovered INTEGER NOT NULL DEFAULT 0 CHECK (auto_discovered IN (0, 1)),
+			last_checked_at TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			UNIQUE(profile_id, kind, slug_or_url)
+		);
+		INSERT INTO schema_migrations(version, applied_at) VALUES(6, datetime('now'));
+		INSERT INTO profiles(slug, display_name, first_name) VALUES('v6-user', 'V6 User', 'V6');
+		INSERT INTO job_sources(profile_id, kind, slug_or_url, label) VALUES(1, 'ashby', 'northstar', 'Northstar');
+	`)))
+	db.close(raw_conn)
+
+	s_up, uerr := open_store(db_path)
+	testing.expect(t, db.error_ok(uerr))
+	defer close_store(s_up)
+
+	ver, verr := schema_version(s_up.conn)
+	testing.expect(t, db.error_ok(verr))
+	testing.expect_value(t, ver, 7)
+
+	up_srcs, up_serr := list_job_sources(s_up, 1)
+	testing.expect(t, db.error_ok(up_serr) && len(up_srcs) == 1)
+	testing.expect_value(t, up_srcs[0].last_posting_count, 0)
+	free_job_sources(up_srcs)
+
+	s, err := open_store(":memory:")
+	testing.expect(t, db.error_ok(err))
+	defer close_store(s)
+
+	pid_a, _ := create_profile(s, "Memory User A", "Director")
+	pid_b, _ := create_profile(s, "Memory User B", "Principal")
+
+	src_id, _, serr := upsert_job_source(s, pid_a, model.Job_Source{
+		kind        = .SmartRecruiters,
+		slug_or_url = "northstar-co",
+		label       = "Northstar",
+		enabled     = true,
+	})
+	testing.expect(t, db.error_ok(serr) && src_id > 0)
+
+	su_ok := [1]Source_Status_Update{{source_id = src_id, last_error = "", posting_count = 42}}
+	_, _, berr1 := apply_hunt_batch(s, pid_a, su_ok[:], nil, nil)
+	testing.expect(t, db.error_ok(berr1))
+
+	srcs1, _ := list_job_sources(s, pid_a)
+	testing.expect_value(t, srcs1[0].last_posting_count, 42)
+	free_job_sources(srcs1)
+
+	su_fail := [1]Source_Status_Update{{source_id = src_id, last_error = "HTTP 503", posting_count = 0}}
+	_, _, berr2 := apply_hunt_batch(s, pid_a, su_fail[:], nil, nil)
+	testing.expect(t, db.error_ok(berr2))
+
+	srcs2, _ := list_job_sources(s, pid_a)
+	testing.expect_value(t, srcs2[0].last_posting_count, 42)
+	testing.expect_value(t, srcs2[0].last_error, "HTTP 503")
+	free_job_sources(srcs2)
+
+	lid1, lins1, lerr1 := upsert_discovery_lead(s, pid_a, model.Discovery_Lead{
+		lead_key            = "hn-apr-2027-100%",
+		channel             = "hn",
+		source              = "HN Who is Hiring",
+		title               = "100% Remote Platform Lead_Org",
+		url                 = "https://news.ycombinator.com/item?id=1001&utm_source=feed",
+		summary             = "Discussed distributed teams",
+		companies_mentioned = "Northstar, Cedar",
+	})
+	testing.expect(t, db.error_ok(lerr1) && lins1 && lid1 > 0)
+
+	lid2, lins2, lerr2 := upsert_discovery_lead(s, pid_b, model.Discovery_Lead{
+		lead_key = "hn-apr-2027-100%",
+		channel  = "hn",
+		title    = "Other Profile Lead",
+	})
+	testing.expect(t, db.error_ok(lerr2) && lins2 && lid2 != lid1)
+
+	mid_rej, mins_rej, merr_rej := upsert_discovery_memory(s, pid_a, model.Discovery_Memory_Entry{
+		company = "Northstar",
+		title   = "Director of Platform",
+		url     = "https://jobs.smartrecruiters.com/northstar/12345-director?utm_medium=x",
+		status  = .Rejected,
+		reason  = "100% onsite_only",
+	}, 30)
+	testing.expect(t, db.error_ok(merr_rej) && mins_rej && mid_rej > 0)
+
+	mid_closed, mins_closed, merr_closed := upsert_discovery_memory(s, pid_a, model.Discovery_Memory_Entry{
+		company = "Cedar Cloud",
+		title   = "VP Engineering",
+		url     = "https://cedar.pinpointhq.com/postings/999",
+		status  = .Closed,
+		reason  = "HTTP 404",
+	}, 0)
+	testing.expect(t, db.error_ok(merr_closed) && mins_closed && mid_closed > 0)
+
+	mid_exp, _, merr_exp := upsert_discovery_memory(s, pid_a, model.Discovery_Memory_Entry{
+		company = "Expired Co",
+		title   = "Staff Engineer",
+		url     = "https://expired.recruitee.com/o/staff-eng",
+		status  = .Rejected,
+		reason  = "Old rejection",
+	}, 1)
+	testing.expect(t, db.error_ok(merr_exp) && mid_exp > 0)
+	_, _ = db.exec(s.conn, "UPDATE discovery_memory SET recheck_after = datetime('now', '-2 days') WHERE id = ?", db.arg(mid_exp))
+
+	mid_held, _, merr_held := upsert_discovery_memory(s, pid_a, model.Discovery_Memory_Entry{
+		company = "Stretch Labs",
+		title   = "Head of Infrastructure",
+		url     = "https://apply.workable.com/stretch-labs/j/ABC12345",
+		status  = .Held_Reach,
+		reason  = "Holding until next sprint",
+	}, 14)
+	testing.expect(t, db.error_ok(merr_held) && mid_held > 0)
+	_, _ = db.exec(s.conn, "UPDATE discovery_memory SET recheck_after = datetime('now', '-1 day') WHERE id = ?", db.arg(mid_held))
+
+	_, _, merr_b := upsert_discovery_memory(s, pid_b, model.Discovery_Memory_Entry{
+		company = "Northstar",
+		title   = "Other Role",
+		url     = "https://jobs.smartrecruiters.com/northstar/99999",
+		status  = .Rejected,
+		reason  = "Profile B rejection",
+	}, 30)
+	testing.expect(t, db.error_ok(merr_b))
+
+	sup_urls, sup_keys, sup_err := list_active_suppressed_memory(s, pid_a)
+	testing.expect(t, db.error_ok(sup_err))
+	defer {
+		for u in sup_urls { delete(u) }
+		delete(sup_urls)
+		for k in sup_keys { delete(k) }
+		delete(sup_keys)
+	}
+	joined_urls := strings.join(sup_urls, "\n", context.temp_allocator)
+	testing.expect(t, strings.contains(joined_urls, "https://jobs.smartrecruiters.com/northstar/12345-director"))
+	testing.expect(t, strings.contains(joined_urls, "https://cedar.pinpointhq.com/postings/999"))
+	testing.expect(t, !strings.contains(joined_urls, "expired.recruitee.com"))
+	testing.expect(t, !strings.contains(joined_urls, "stretch-labs"))
+	testing.expect(t, !strings.contains(joined_urls, "99999"))
+
+	due_held, dh_err := list_due_held_memory(s, pid_a)
+	testing.expect(t, db.error_ok(dh_err))
+	defer {
+		for i in 0 ..< len(due_held) { model.destroy_discovery_memory_entry(&due_held[i]) }
+		delete(due_held)
+	}
+	testing.expect_value(t, len(due_held), 1)
+	testing.expect_value(t, due_held[0].company, "Stretch Labs")
+
+	_, _, _ = upsert_job_source(s, pid_a, model.Job_Source{
+		kind        = .Careers_URL,
+		slug_or_url = "https://careers.example.com/jobs",
+		label       = "Example Careers",
+		enabled     = true,
+	})
+	due_careers, dc_err := list_due_careers_sources(s, pid_a, 7)
+	testing.expect(t, db.error_ok(dc_err))
+	defer free_job_sources(due_careers)
+	testing.expect_value(t, len(due_careers), 1)
+	testing.expect_value(t, due_careers[0].slug_or_url, "https://careers.example.com/jobs")
+
+	_, _ = create_role(s, pid_a, model.Role{company = "Northstar", title = "Tracked 100% Role"})
+
+	res_pct, sp_err := search_discovery_memory(s, pid_a, "100%")
+	testing.expect(t, db.error_ok(sp_err))
+	defer destroy_discovery_memory_search_result(&res_pct)
+	testing.expect_value(t, len(res_pct.leads), 1)
+	testing.expect_value(t, len(res_pct.memory_roles), 1)
+	testing.expect_value(t, len(res_pct.tracked_roles), 1)
+
+	res_wild, sw_err := search_discovery_memory(s, pid_a, "%")
+	testing.expect(t, db.error_ok(sw_err))
+	defer destroy_discovery_memory_search_result(&res_wild)
+	testing.expect_value(t, len(res_wild.memory_roles), 1)
+	testing.expect_value(t, res_wild.memory_roles[0].company, "Northstar")
+
+	testing.expect(t, db.error_ok(delete_profile(s, pid_a)))
+	lead_cnt, _, _ := db.query_one(int, s.conn, "SELECT COUNT(*) FROM discovery_leads WHERE profile_id = ?", db.arg(pid_a))
+	mem_cnt, _, _ := db.query_one(int, s.conn, "SELECT COUNT(*) FROM discovery_memory WHERE profile_id = ?", db.arg(pid_a))
+	b_mem_cnt, _, _ := db.query_one(int, s.conn, "SELECT COUNT(*) FROM discovery_memory WHERE profile_id = ?", db.arg(pid_b))
+	testing.expect_value(t, lead_cnt, 0)
+	testing.expect_value(t, mem_cnt, 0)
+	testing.expect_value(t, b_mem_cnt, 1)
 }

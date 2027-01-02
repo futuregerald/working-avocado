@@ -6,6 +6,7 @@ import "core:net"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import llm "jatelo:llm"
 import jnet "jatelo:net"
 
 @(private="file")
@@ -13,6 +14,8 @@ Loop_Collector :: struct {
 	mu:       sync.Mutex,
 	deltas:   [dynamic]string,
 	tools:    [dynamic]Tool_Call,
+	usage:    llm.Usage,
+	done_cnt: int,
 	got_done: bool,
 	got_err:  bool,
 	err_msg:  string,
@@ -32,7 +35,11 @@ loop_sink :: proc(user: rawptr, ev: Stream_Event) {
 			name           = strings.clone(ev.tool_call.name),
 			arguments_json = strings.clone(ev.tool_call.arguments_json),
 		})
+	case .Progress, .Session_Options:
+	case .Usage:
+		llm.usage_add(&c.usage, ev.usage)
 	case .Done:
+		c.done_cnt += 1
 		c.got_done = true
 	case .Error:
 		c.got_err = true
@@ -343,4 +350,64 @@ test_tool_loop_caps_per_round_tool_calls :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(sh.captured_bodies), 2)
 	testing.expect(t, strings.contains(sh.captured_bodies[1], `"tool_use_id":"tu_11"`))
 	testing.expect(t, strings.contains(sh.captured_bodies[1], `"is_error":true`))
+}
+
+@(test)
+test_tool_loop_preserves_anthropic_thinking_blocks_and_accumulates_usage :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	mt: jnet.Mock_Transport
+	jnet.mock_transport_init(&mt)
+	defer jnet.mock_transport_destroy(&mt)
+
+	resps := [2]string{
+		`{"id":"m1","content":[{"type":"thinking","thinking":"Checking taste first.","signature":"sig_round_1_abc"},{"type":"tool_use","id":"tu_th1","name":"get_taste_profile","input":{}}],"usage":{"input_tokens":200,"cache_creation_input_tokens":1000,"cache_read_input_tokens":0,"output_tokens":60}}`,
+		`{"id":"m2","content":[{"type":"text","text":"Synthesized answer with preserved thinking."}],"usage":{"input_tokens":50,"cache_creation_input_tokens":0,"cache_read_input_tokens":1200,"output_tokens":90}}`,
+	}
+	sh := Scripted_Handler_State{responses = resps[:]}
+	defer destroy_scripted_state(&sh)
+	jnet.mock_on_handler(&mt, .Post, "https://api.anthropic.com/v1/messages", scripted_http_handler, &sh)
+
+	exec_st := Mock_Exec_State{}
+	col: Loop_Collector
+	defer destroy_loop_collector(&col)
+	msgs := [1]Chat_Message{{role = .User, content = "Analyze my taste"}}
+	fake_key := strings.concatenate({"sk-", "ant-", "think-loop-0123456789"}, context.temp_allocator)
+	cancel := false
+
+	direct_run_prompt_with_tools(
+		Inference_Config{provider = .Direct_Anthropic, api_key = fake_key, model = "claude-sonnet-4-20250514", thinking_level = "low"},
+		Prompt_Request{
+			system_prompt          = "STATIC_DESK\nVOLATILE_ROLE",
+			static_system_prompt   = "STATIC_DESK",
+			volatile_system_prompt = "VOLATILE_ROLE",
+			cache_enabled          = true,
+			messages               = msgs[:],
+			tools                  = discovery_tool_defs(context.temp_allocator),
+			max_tokens             = 512,
+		},
+		jnet.mock_transport_as_transport(&mt),
+		&cancel,
+		loop_sink,
+		&col,
+		Tool_Executor{user = &exec_st, execute = mock_tool_exec},
+		DEFAULT_MAX_TOOL_ROUNDS,
+		loop_pub_dns,
+		nil,
+	)
+
+	testing.expect(t, col.got_done && !col.got_err)
+	testing.expect_value(t, col.done_cnt, 1)
+	testing.expect_value(t, len(sh.captured_bodies), 2)
+	testing.expect_value(t, col.usage.input_tokens, 2450)
+	testing.expect_value(t, col.usage.cache_creation_input_tokens, 1000)
+	testing.expect_value(t, col.usage.cache_read_input_tokens, 1200)
+	testing.expect_value(t, col.usage.output_tokens, 150)
+	testing.expect_value(t, col.usage.total_tokens, 2600)
+
+	req2 := sh.captured_bodies[1]
+	testing.expect(t, strings.contains(req2, `"thinking":{"type":"enabled","budget_tokens":2048}`))
+	testing.expect(t, strings.contains(req2, `"signature":"sig_round_1_abc"`))
+	testing.expect(t, strings.contains(req2, `"type":"thinking"`))
+	testing.expect(t, strings.count(req2, `"cache_control":{"type":"ephemeral"}`) <= 4)
 }
